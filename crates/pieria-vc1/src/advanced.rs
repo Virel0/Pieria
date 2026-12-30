@@ -20,9 +20,12 @@ pub(crate) fn frame(
     let Some((_, first)) = units.first() else {
         return Ok(());
     };
+    // `FCM` 11b: two field pictures.
+    if coding.interlace && first.first().is_some_and(|b| b >> 6 == 3) {
+        return decoder.field_frame(coding, units, meta, out);
+    }
     let header = match vc1::parse_picture(first, coding, decoder.limits()) {
         Ok(h) => h,
-        // What isn't decoded (interlaced field pictures) stops the stream, as do the limits.
         Err(e @ (Error::TooLarge { .. } | Error::Unsupported { .. })) => return Err(e),
         Err(_) => {
             decoder.count_dropped();

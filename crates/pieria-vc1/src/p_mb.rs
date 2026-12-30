@@ -3,7 +3,7 @@
 use pieria_headers::vc1::MvMode;
 
 use crate::block::Damaged;
-use crate::inter::{ADVANCED, SIMPLE_MAIN, Scans};
+use crate::inter::{ADVANCED, INTERLACE, SIMPLE_MAIN, Scans};
 use crate::intra::Rule;
 use crate::mv::{MvData, chroma_mv, median3, median4, read_mv_data, smod};
 use crate::pic::Pic;
@@ -14,7 +14,9 @@ impl Pic<'_> {
     /// The scans of the picture's inter blocks, and of its intra blocks.
     #[inline]
     pub(crate) fn scans(&self) -> &'static Scans {
-        if self.advanced() {
+        if self.field.is_some() {
+            &INTERLACE
+        } else if self.advanced() {
             &ADVANCED
         } else {
             &SIMPLE_MAIN

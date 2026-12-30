@@ -35,7 +35,7 @@ fn frame_mv(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) {
 }
 
 /// `CBPCY` of an interlaced P or B picture.
-fn interlace_cbp(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) -> u32 {
+pub(super) fn interlace_cbp(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) -> u32 {
     let cbp = 1 + rng.below(63);
     let (codes, lens): (&[u32], &[u8]) = match p.cbptab {
         0 => (&cbp::CBPCY_INTERLACE0_CODES, &cbp::CBPCY_INTERLACE0_LENS),
@@ -103,7 +103,7 @@ fn frame_intra(w: &mut Writer, p: &Pic<'_>, s: &mut State, rng: &mut Rng) {
 }
 
 /// What ends an interlaced frame picture's inter macroblock: `MQDIFF`, `TTMB` and the blocks.
-fn frame_residual(w: &mut Writer, p: &Pic<'_>, s: &mut State, cbp: u32, rng: &mut Rng) {
+pub(super) fn frame_residual(w: &mut Writer, p: &Pic<'_>, s: &mut State, cbp: u32, rng: &mut Rng) {
     if cbp != 0 {
         mquant(w, p, rng);
         inter_blocks(w, p, s, cbp, rng);

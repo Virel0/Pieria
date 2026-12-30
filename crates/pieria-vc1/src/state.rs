@@ -93,6 +93,8 @@ pub(crate) struct Mb {
     pub(crate) slice: u16,
     /// The vector its colour difference blocks were predicted with.
     pub(crate) chroma_mv: (i16, i16),
+    /// Field pictures: whether that vector refers to the field of opposite parity.
+    pub(crate) chroma_opposite: bool,
     /// Interlaced frame pictures: how its vectors are laid out ([`MvType`]).
     pub(crate) mv_type: MvType,
     /// Interlaced frame pictures: whether its luma blocks hold alternate lines (`FIELDTX`).

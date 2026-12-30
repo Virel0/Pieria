@@ -5,6 +5,7 @@ use pieria_headers::vc1::{Coding, PictureHeader, PictureType, Plane, Profile};
 
 use crate::bits::Bits;
 use crate::block::{Damaged, Escape};
+use crate::field::FieldPic;
 use crate::frame::{Frame, Lines};
 use crate::overlap::Rows;
 use crate::state::{Mb, Mv, Quant, State};
@@ -38,6 +39,8 @@ pub(crate) struct Pic<'a> {
     /// The later anchor's vector for each macroblock, for a B picture's direct mode; empty
     /// where that anchor has none (an I picture or a skipped one).
     pub(crate) colocated: &'a [Mv],
+    /// What an interlaced field picture holds besides.
+    pub(crate) field: Option<FieldPic<'a>>,
 }
 
 impl Pic<'_> {

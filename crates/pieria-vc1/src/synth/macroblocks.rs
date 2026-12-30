@@ -68,6 +68,10 @@ pub(super) fn rows(w: &mut Writer, p: &Pic<'_>, s: &mut State, rows: Range<usize
         for mbx in 0..mb_w {
             match (p.fcm, p.kind) {
                 (_, PictureType::I | PictureType::Bi) => intra_mb(w, p, s, (mbx, mby), rng),
+                (FrameCoding::FieldInterlace, PictureType::P) => {
+                    super::field::p_mb(w, p, s, (mbx, mby), rng);
+                }
+                (FrameCoding::FieldInterlace, _) => super::field::b_mb(w, p, s, rng),
                 (FrameCoding::Progressive, PictureType::P) => p_mb(w, p, s, (mbx, mby), rng),
                 (FrameCoding::Progressive, _) => b_mb(w, p, s, rng),
                 (_, PictureType::P) => super::frame::p_mb(w, p, s, rng),

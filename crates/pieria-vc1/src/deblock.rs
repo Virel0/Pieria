@@ -141,6 +141,9 @@ pub(crate) struct Picture<'a> {
     pub(crate) pquant: i32,
     /// Whether edges are chosen by the blocks' coding (P pictures), not all filtered.
     pub(crate) by_block: bool,
+    /// Whether every edge between blocks is filtered though those inside them are chosen by
+    /// the blocks' coding (B field pictures, clause 10.10.3).
+    pub(crate) between_all: bool,
 }
 
 /// The plane and size in samples of block `blk`'s plane's macroblock part.
@@ -186,9 +189,11 @@ impl Picture<'_> {
 
     /// The vector of block `blk` of the macroblock at (`mbx`, `mby`): a luma block's own, a
     /// colour difference block's the one it was predicted with.
-    fn vector(&self, mbx: usize, mby: usize, blk: usize) -> (i16, i16) {
+    fn vector(&self, mbx: usize, mby: usize, blk: usize) -> (i16, i16, bool) {
         if blk >= 4 {
-            return self.mb(mbx, mby).map_or((0, 0), |m| m.chroma_mv);
+            return self.mb(mbx, mby).map_or((0, 0, false), |m| {
+                (m.chroma_mv.0, m.chroma_mv.1, m.chroma_opposite)
+            });
         }
         let (bx, by) = (mbx * 2 + (blk & 1), mby * 2 + (blk >> 1));
         let mv = self
@@ -196,7 +201,8 @@ impl Picture<'_> {
             .get(by * self.mb_w * 2 + bx)
             .copied()
             .unwrap_or_default();
-        (mv.x, mv.y)
+        // A field picture's vectors are the same only into the same field (clause 10.10.2).
+        (mv.x, mv.y, mv.opposite)
     }
 
     /// Whether the two halves (bit 0 the first, bit 1 the second) of the edge between block
@@ -205,7 +211,7 @@ impl Picture<'_> {
         let Some((nx, ny, nblk)) = self.neighbour(mbx, mby, blk, left) else {
             return 0;
         };
-        if !self.by_block {
+        if !self.by_block || self.between_all {
             return 3;
         }
         let (Some(a), Some(b)) = (self.mb(nx, ny), self.mb(mbx, mby)) else {

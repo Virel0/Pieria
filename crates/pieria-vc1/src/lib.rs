@@ -3,11 +3,11 @@
 //!
 //! A [`Decoder`] takes a stream a unit at a time and gives out pictures in display order
 //! ([`Picture`]): the Simple, Main and Advanced profiles' progressive pictures and the Advanced
-//! profile's interlaced frame pictures; I, P, B, BI and skipped pictures; every motion vector
-//! mode and transform size; intensity compensation, overlap smoothing, the loop filter, slices,
-//! range reduction and range mapping. Interlaced field pictures and pictures coded at a
-//! smaller size (`RESPIC`) are refused as unsupported. Damage doesn't stop it: what a damaged
-//! slice hides is concealed and counted.
+//! profile's interlaced frame and field pictures; I, P, B, BI and skipped pictures; every
+//! motion vector mode and transform size; intensity compensation, overlap smoothing, the loop
+//! filter, slices, range reduction and range mapping. Pictures coded at a smaller size
+//! (`RESPIC`) are refused as unsupported. Damage doesn't stop it: what a damaged slice hides is
+//! concealed and counted.
 //!
 //! [`decode_threaded`] runs a decoder whose B pictures decode on worker threads.
 //!
@@ -24,6 +24,10 @@ mod deblock;
 mod deblock_frame;
 mod decoder;
 mod drive;
+mod field;
+mod field_b;
+mod field_mc;
+mod field_mv;
 mod frame;
 mod frame_b;
 mod frame_mb;

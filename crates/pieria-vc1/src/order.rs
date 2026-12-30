@@ -14,6 +14,7 @@ use pieria_headers::vc1::{Coding, FrameCoding, PictureHeader, PictureType, Profi
 use crate::block::Escape;
 use crate::decoder::{Decoder, Sink};
 use crate::drive::Slice;
+use crate::field::Motion;
 use crate::frame::{Frame, Lines};
 use crate::output::{Meta, Picture};
 use crate::overlap::Rows;
@@ -21,6 +22,8 @@ use crate::pic::Pic;
 use crate::state::{Mv, State};
 use crate::tables::TABLES;
 use crate::threaded::Workers;
+
+mod fields;
 
 /// One slice of a picture to decode: which of the picture's units holds it, where its
 /// macroblock layer starts there, and the macroblock rows it spans.
@@ -46,6 +49,8 @@ pub(crate) struct Work {
     pub(crate) colocated: Arc<Vec<Mv>>,
     /// The frame to fill.
     pub(crate) cur: Frame,
+    /// What a frame coded as two fields needs besides.
+    pub(crate) pair: Option<fields::Pair>,
 }
 
 /// What decoding a picture uses besides, kept from one to the next.
@@ -53,6 +58,8 @@ pub(crate) struct Work {
 pub(crate) struct Scratch {
     pub(crate) state: State,
     pub(crate) rows: Rows,
+    /// A frame as its first field left it, for the second to predict from.
+    pub(crate) first: Frame,
 }
 
 /// A decoded picture: its frame, the macroblocks concealed and the slices cut short.
@@ -60,6 +67,9 @@ pub(crate) type Done = (Frame, u32, u32);
 
 /// Decodes one picture.
 pub(crate) fn run(work: Work, scratch: &mut Scratch) -> Done {
+    if work.pair.is_some() {
+        return fields::run_pair(work, scratch);
+    }
     let Work {
         coding,
         header,
@@ -69,6 +79,7 @@ pub(crate) fn run(work: Work, scratch: &mut Scratch) -> Done {
         bwd,
         colocated,
         mut cur,
+        pair: _,
     } = work;
     let (mb_w, mb_h) = coding.macroblocks();
     let (mb_w, mb_h) = (mb_w as usize, mb_h as usize);
@@ -111,6 +122,7 @@ pub(crate) fn run(work: Work, scratch: &mut Scratch) -> Done {
         mb_w,
         mb_h,
         colocated: &colocated,
+        field: None,
     };
     let (concealed, damaged) = pic.decode(&slices);
     (cur, concealed, damaged)
@@ -125,6 +137,11 @@ struct Anchor {
     linked: bool,
     /// Whether its samples stand at half range (`RANGEREDFRM`).
     reduced: bool,
+    /// The frame as it is shown, where intensity compensation by its own second field
+    /// changed what later pictures predict from (clause 10.3.8).
+    shown: Option<Arc<Frame>>,
+    /// `REFDIST` of a frame coded as two fields.
+    distance: u8,
 }
 
 /// A picture on its way out: decoded already, or being decoded by a worker.
@@ -151,6 +168,8 @@ pub(crate) struct Order {
     spare: Vec<Frame>,
     /// The last anchor's vectors, for direct mode (clauses 8.4.5.4 and 10.8.6.6).
     colocated: Arc<Vec<Mv>>,
+    /// The last anchor's vectors by field, top then bottom, where it was coded as two fields.
+    motion: Arc<[Motion; 2]>,
     scratch: Scratch,
     /// A picture's samples changed on their way out (range reduction or mapping).
     changed: Frame,
@@ -195,8 +214,7 @@ impl Decoder {
         out: &mut Sink<'_>,
     ) -> Result<(), Error> {
         let b = matches!(header.kind, PictureType::B | PictureType::Bi);
-        let (mb_w, mb_h) = coding.macroblocks();
-        let (mb_w, mb_h) = (mb_w as usize, mb_h as usize);
+        let (mb_w, mb_h) = fields::buffer_macroblocks(coding);
         // What the picture predicts from: frames of its own size only.
         let usable = |a: &Option<Anchor>| a.clone().filter(|a| a.frame.fits(mb_w, mb_h));
         let order = &mut self.order;
@@ -227,6 +245,7 @@ impl Decoder {
                 order.last = Some(Anchor { meta, ..last });
                 order.waiting = true;
                 order.colocated = Arc::default();
+                order.motion = Arc::default();
             }
             return self.drain(out, false);
         }
@@ -241,28 +260,11 @@ impl Decoder {
             bwd: bwd.map(|a| a.frame),
             colocated: Arc::clone(&self.order.colocated),
             cur,
+            pair: None,
         };
         self.stats.pictures += 1;
-        let id = self.order.next_id;
-        self.order.next_id += 1;
         if b {
-            // Nothing predicts from it: a worker may decode it while the next anchor is.
-            let mut leaving = Leaving {
-                meta,
-                frame: None,
-                id,
-            };
-            let work = match self.order.workers.as_mut() {
-                Some(workers) => workers.submit(id, work)?,
-                None => Some(work),
-            };
-            if let Some(work) = work {
-                let (frame, concealed, damaged) = run(work, &mut self.order.scratch);
-                self.count(concealed, damaged);
-                leaving.meta.concealed = concealed;
-                leaving.frame = Some(Arc::new(frame));
-            }
-            self.order.leaving.push_back(leaving);
+            self.send_b(work, meta)?;
         } else {
             let kind = work.header.kind;
             let interlaced = work.header.fcm == FrameCoding::FrameInterlace;
@@ -270,20 +272,51 @@ impl Decoder {
             self.count(concealed, damaged);
             meta.concealed = concealed;
             self.keep_motion(coding, kind, interlaced);
-            let order = &mut self.order;
-            if let Some(old) = order.previous.take() {
-                order.recycle(old.frame);
-            }
-            order.previous = order.last.take();
-            order.last = Some(Anchor {
+            self.keep_anchor(Anchor {
                 frame: Arc::new(frame),
                 meta,
                 linked: true,
                 reduced: meta.range_reduced,
+                shown: None,
+                distance: 0,
             });
-            order.waiting = true;
         }
         self.drain(out, false)
+    }
+
+    /// Decodes a B picture, here or on a worker: nothing predicts from it, so a worker may
+    /// decode it while the next anchor is.
+    fn send_b(&mut self, work: Work, meta: Meta) -> Result<(), Error> {
+        let id = self.order.next_id;
+        self.order.next_id += 1;
+        let mut leaving = Leaving {
+            meta,
+            frame: None,
+            id,
+        };
+        let work = match self.order.workers.as_mut() {
+            Some(workers) => workers.submit(id, work)?,
+            None => Some(work),
+        };
+        if let Some(work) = work {
+            let (frame, concealed, damaged) = run(work, &mut self.order.scratch);
+            self.count(concealed, damaged);
+            leaving.meta.concealed = concealed;
+            leaving.frame = Some(Arc::new(frame));
+        }
+        self.order.leaving.push_back(leaving);
+        Ok(())
+    }
+
+    /// Makes `anchor` the last anchor, which waits to be given out.
+    fn keep_anchor(&mut self, anchor: Anchor) {
+        let order = &mut self.order;
+        if let Some(old) = order.previous.take() {
+            order.recycle(old.frame);
+        }
+        order.previous = order.last.take();
+        order.last = Some(anchor);
+        order.waiting = true;
     }
 
     /// Counts what decoding a picture found.
@@ -329,6 +362,7 @@ impl Decoder {
     /// before it (clauses 8.4.5.4 and 10.8.6.6): each macroblock's four, which for a
     /// progressive anchor are all the one its blocks' vectors give.
     fn keep_motion(&mut self, coding: &Coding, kind: PictureType, interlaced: bool) {
+        self.order.motion = Arc::default();
         if kind != PictureType::P {
             self.order.colocated = Arc::default();
             return;
@@ -386,7 +420,7 @@ impl Decoder {
         {
             order.leaving.push_back(Leaving {
                 meta: last.meta,
-                frame: Some(Arc::clone(&last.frame)),
+                frame: Some(Arc::clone(last.shown.as_ref().unwrap_or(&last.frame))),
                 id: u64::MAX,
             });
         }

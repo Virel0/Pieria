@@ -10,6 +10,8 @@ use crate::{Stats, decode_threaded};
 
 use PictureType::{B, Bi, I, P};
 
+mod fields;
+
 /// FNV-1a over a picture's planes, line by line.
 fn checksum(hash: &mut u64, p: &crate::Picture<'_>) {
     for plane in 0..3 {
@@ -410,23 +412,4 @@ fn threads_agree_on_streams_whose_settings_were_changed() {
         assert_eq!(one, decode("changed", &changed, 3), "bit {bit}");
         assert_eq!(one, decode("changed", &changed, 2), "bit {bit}");
     }
-}
-
-#[test]
-fn field_pictures_are_refused() {
-    let config = Config {
-        interlace: true,
-        fcm: FrameCoding::FrameInterlace,
-        ..Config::new(Profile::Advanced, (96, 64), 12)
-    };
-    let mut units = synth::stream(&config, &[I]);
-    // FCM 11b: the frame is two field pictures.
-    units[2][1] |= 0xC0;
-    let mut d = crate::Decoder::new(Limits::default());
-    let pushed: Result<(), _> = units.iter().try_for_each(|u| d.push(u, &mut |_| {}));
-    let refused = pushed.and_then(|()| d.finish(&mut |_| {}));
-    assert!(matches!(
-        refused,
-        Err(pieria_core::Error::Unsupported { .. })
-    ));
 }

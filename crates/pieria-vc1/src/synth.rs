@@ -8,9 +8,11 @@
 //! a differential; pictures without hybrid prediction code any.
 
 mod blocks;
+mod field;
 mod frame;
 mod layers;
 mod macroblocks;
+mod start;
 
 use pieria_headers::vc1::{FrameCoding, PictureType, Profile};
 
@@ -129,6 +131,14 @@ pub(crate) struct Config {
     pub(crate) pqindex: u8,
     /// Whether slices are cut (Advanced).
     pub(crate) slices: bool,
+    /// `REFDIST_FLAG`, `EXTENDED_DMV` and `PULLDOWN` (Advanced, streams of field pictures).
+    pub(crate) refdist: bool,
+    pub(crate) extended_dmv: bool,
+    pub(crate) pulldown: bool,
+    /// Whether a stream of field pictures has frames coded otherwise among them.
+    pub(crate) mix: bool,
+    /// Whether slices of field pictures repeat the picture header (`PIC_HEADER_FLAG`).
+    pub(crate) repeat_headers: bool,
 }
 
 impl Config {
@@ -152,6 +162,11 @@ impl Config {
             fcm: FrameCoding::Progressive,
             pqindex: 0,
             slices: false,
+            refdist: false,
+            extended_dmv: false,
+            pulldown: false,
+            mix: false,
+            repeat_headers: false,
         }
     }
 
@@ -173,10 +188,11 @@ impl Config {
 /// code.
 pub(crate) fn stream(config: &Config, pictures: &[PictureType]) -> Vec<Vec<u8>> {
     let mut rng = Rng::new(config.seed);
-    let mut units = layers::start(config, pictures.len());
-    let mut reduced = false;
+    let mut units = start::start(config, pictures.len());
+    // Whether the last anchor was range reduced, and how it was coded.
+    let mut anchor = (false, config.fcm);
     for (n, &kind) in pictures.iter().enumerate() {
-        units.extend(layers::picture(config, kind, n, &mut reduced, &mut rng));
+        units.extend(layers::picture(config, kind, n, &mut anchor, &mut rng));
     }
     units
 }

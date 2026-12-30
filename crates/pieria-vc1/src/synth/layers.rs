@@ -4,7 +4,8 @@
 use pieria_headers::vc1::{FrameCoding, PictureType, Profile};
 
 use super::macroblocks;
-use super::{Config, Rng, Writer, escaped};
+use super::start::unit;
+use super::{Config, Rng, Writer};
 
 /// Table 36's `PQUANT` by `PQINDEX` where the quantizer is implicit.
 const IMPLICIT: [u8; 32] = [
@@ -48,101 +49,16 @@ pub(crate) struct Pic<'a> {
     pub(crate) two_mv_bp_tab: u8,
     pub(crate) four_mv_bp_tab: u8,
     pub(crate) bfraction: u8,
+    /// Field pictures: `NUMREF` (always so in a B field) and `DMVRANGE`.
+    pub(crate) two_references: bool,
+    pub(crate) dmvrange: u8,
+    /// Field P pictures: whether vectors stay small, so that `HYBRIDPRED` is never coded;
+    /// otherwise every other macroblock is intra, which rules it out too.
+    pub(crate) calm: bool,
 }
 
-/// The units before the first picture.
-pub(super) fn start(c: &Config, frames: usize) -> Vec<Vec<u8>> {
-    if !c.advanced() {
-        let mut w = Writer::default();
-        w.put(if c.profile == Profile::Main { 4 } else { 0 }, 4);
-        w.put(7, 3); // FRMRTQ_POSTPROC
-        w.put(31, 5); // BITRTQ_POSTPROC
-        w.bit(c.loop_filter);
-        w.bit(false); // Reserved3
-        w.bit(false); // MULTIRES
-        w.bit(true); // Reserved4
-        w.bit(c.fast_uv_mc);
-        w.bit(c.extended_mv);
-        w.put(u32::from(c.dquant), 2);
-        w.bit(c.vstransform);
-        w.bit(false); // Reserved5
-        w.bit(c.overlap);
-        w.bit(false); // SYNCMARKER
-        w.bit(c.range_reduction);
-        w.put(u32::from(c.max_b_frames), 3);
-        w.put(u32::from(c.quantizer), 2);
-        w.bit(false); // FINTERPFLAG
-        w.bit(true); // Reserved6
-        let mut layer = Vec::new();
-        layer.extend((0xC500_0000u32 | frames as u32).to_le_bytes());
-        layer.extend(4u32.to_le_bytes());
-        layer.extend(&w.bytes);
-        layer.extend(c.size.1.to_le_bytes());
-        layer.extend(c.size.0.to_le_bytes());
-        layer.extend(12u32.to_le_bytes());
-        layer.extend([0u8; 8]);
-        layer.extend(25u32.to_le_bytes());
-        return vec![layer];
-    }
-    let mut seq = Writer::default();
-    seq.put(3, 2); // PROFILE
-    seq.put(3, 3); // LEVEL
-    seq.put(1, 2); // COLORDIFF_FORMAT
-    seq.put(7, 3);
-    seq.put(31, 5);
-    seq.bit(false); // POSTPROCFLAG
-    seq.put((c.size.0 - 2) / 2, 12);
-    seq.put((c.size.1 - 2) / 2, 12);
-    seq.bit(false); // PULLDOWN
-    seq.bit(c.interlace);
-    seq.bit(false); // TFCNTRFLAG
-    seq.bit(false); // FINTERPFLAG
-    seq.bit(true); // RESERVED
-    seq.bit(false); // PSF
-    seq.bit(false); // DISPLAY_EXT
-    seq.bit(false); // HRD_PARAM_FLAG
-    seq.stop();
-    let mut entry = Writer::default();
-    entry.bit(false); // BROKEN_LINK
-    entry.bit(true); // CLOSED_ENTRY
-    entry.bit(false); // PANSCAN_FLAG
-    entry.bit(false); // REFDIST_FLAG
-    entry.bit(c.loop_filter);
-    entry.bit(c.fast_uv_mc);
-    entry.bit(c.extended_mv);
-    entry.put(u32::from(c.dquant), 2);
-    entry.bit(c.vstransform);
-    entry.bit(c.overlap);
-    entry.put(u32::from(c.quantizer), 2);
-    entry.bit(false); // CODED_SIZE_FLAG
-    if c.extended_mv {
-        entry.bit(false); // EXTENDED_DMV
-    }
-    for map in c.range_map {
-        entry.bit(map.is_some());
-        if let Some(m) = map {
-            entry.put(u32::from(m), 3);
-        }
-    }
-    entry.stop();
-    vec![unit(0x0F, &seq.bytes), unit(0x0E, &entry.bytes)]
-}
-
-/// A BDU: its suffix and its payload, emulation prevented.
-fn unit(suffix: u8, payload: &[u8]) -> Vec<u8> {
-    let mut out = vec![suffix];
-    out.extend(escaped(payload));
-    out
-}
-
-/// One picture's units: a frame, or a frame BDU and its slices.
-pub(super) fn picture(
-    c: &Config,
-    kind: PictureType,
-    n: usize,
-    reduced: &mut bool,
-    rng: &mut Rng,
-) -> Vec<Vec<u8>> {
+/// What a picture of `kind` chooses at random before its header is written.
+pub(super) fn new_pic<'a>(c: &'a Config, kind: PictureType, rng: &mut Rng) -> Pic<'a> {
     // Where the quantizer may vary, none below 3: the DC's extra bits then never depend on
     // which macroblocks take the other quantizer.
     let pqindex = match (c.pqindex, c.dquant) {
@@ -155,7 +71,7 @@ pub(super) fn picture(
     } else {
         pqindex
     };
-    let mut p = Pic {
+    Pic {
         c,
         kind,
         fcm: if c.advanced() {
@@ -182,14 +98,47 @@ pub(super) fn picture(
         two_mv_bp_tab: rng.below(4) as u8,
         four_mv_bp_tab: rng.below(4) as u8,
         bfraction: rng.below(7) as u8,
-    };
+        two_references: false,
+        dmvrange: 0,
+        calm: false,
+    }
+}
+
+/// One picture's units: a frame, or a frame BDU and its slices.
+pub(super) fn picture(
+    c: &Config,
+    kind: PictureType,
+    n: usize,
+    (reduced, anchor): &mut (bool, FrameCoding),
+    rng: &mut Rng,
+) -> Vec<Vec<u8>> {
+    let b = matches!(kind, PictureType::B | PictureType::Bi);
+    let mut other = None;
+    if c.advanced() && c.fcm == FrameCoding::FieldInterlace {
+        // A B frame is coded as its later anchor is: one of two fields has to be (clause
+        // 10.4.1), and the direct mode of the others is defined for an anchor of their kind.
+        if !b && c.mix {
+            *anchor = [
+                FrameCoding::FieldInterlace,
+                FrameCoding::FieldInterlace,
+                FrameCoding::Progressive,
+                FrameCoding::FrameInterlace,
+            ][rng.below(4) as usize];
+        }
+        if *anchor == FrameCoding::FieldInterlace {
+            return super::field::frame(c, kind, n == 0, rng);
+        }
+        other = Some(*anchor);
+    }
+    let mut p = new_pic(c, kind, rng);
+    p.fcm = other.unwrap_or(p.fcm);
     let mut w = Writer::default();
     if c.advanced() {
         advanced_header(&mut w, &mut p, rng);
     } else {
         // An anchor chooses whether it is range reduced; the B pictures after it in the
         // stream, which lie before it in time, take its choice (clause 8.4.4.14).
-        if !matches!(kind, PictureType::B | PictureType::Bi) {
+        if !b {
             *reduced = rng.one_in(2);
         }
         simple_main_header(&mut w, &mut p, (n, *reduced), rng);
@@ -224,7 +173,7 @@ pub(super) fn picture(
 }
 
 /// `PQINDEX`, `HALFQP` and `PQUANTIZER`.
-fn quantizer(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) {
+pub(super) fn quantizer(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) {
     w.put(u32::from(p.pqindex), 5);
     if p.pqindex <= 8 {
         w.bit(rng.one_in(2)); // HALFQP
@@ -235,7 +184,7 @@ fn quantizer(w: &mut Writer, p: &Pic<'_>, rng: &mut Rng) {
 }
 
 /// `MVRANGE`, where the stream has it.
-fn mvrange(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
+pub(super) fn mvrange(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
     if p.c.extended_mv {
         p.mvrange = rng.below(4) as u8;
         w.ones(u32::from(p.mvrange), 3);
@@ -248,7 +197,7 @@ fn bfraction(w: &mut Writer, p: &Pic<'_>) {
 }
 
 /// A bitplane left to the macroblock layer: `INVERT`, then `IMODE` raw.
-fn raw_plane(w: &mut Writer) {
+pub(super) fn raw_plane(w: &mut Writer) {
     w.bit(false);
     w.code("0000");
 }
@@ -341,7 +290,7 @@ fn progressive_b(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
 
 /// `VOPDQUANT`, `TTMBF`, `TTFRM`, `TRANSACFRM` and `TRANSDCTAB`, which end every P and B
 /// picture's header.
-fn transform(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
+pub(super) fn transform(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
     if p.c.dquant != 0 {
         vopdquant(w, p, rng);
     }
@@ -392,6 +341,24 @@ fn vopdquant(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
     }
 }
 
+/// The rest of an Advanced profile I or BI picture's header from `ACPRED` on.
+pub(super) fn intra_header(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
+    raw_plane(w); // ACPRED
+    if p.c.overlap && p.pquant <= 8 {
+        p.condover = [0, 2, 3][rng.below(3) as usize];
+        w.code(["0", "", "10", "11"][usize::from(p.condover)]);
+        if p.condover == 3 {
+            raw_plane(w); // OVERFLAGS
+        }
+    }
+    w.ones(u32::from(p.transacfrm), 2);
+    w.ones(u32::from(p.transacfrm2), 2);
+    w.bit(p.transdctab);
+    if p.c.dquant != 0 {
+        vopdquant(w, p, rng);
+    }
+}
+
 /// An Advanced profile frame header (tables 18, 20, 22 and 82 to 84).
 fn advanced_header(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
     let c = p.c;
@@ -406,6 +373,10 @@ fn advanced_header(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
         PictureType::Bi => "1110",
         PictureType::Skipped => "1111",
     });
+    if c.pulldown {
+        w.bit(c.seed & 1 == 0); // TFF
+        w.bit(rng.one_in(2)); // RFF
+    }
     if p.kind == PictureType::Skipped {
         return;
     }
@@ -425,20 +396,7 @@ fn advanced_header(w: &mut Writer, p: &mut Pic<'_>, rng: &mut Rng) {
             if !progressive {
                 raw_plane(w); // FIELDTX
             }
-            raw_plane(w); // ACPRED
-            if c.overlap && p.pquant <= 8 {
-                p.condover = [0, 2, 3][rng.below(3) as usize];
-                w.code(["0", "", "10", "11"][usize::from(p.condover)]);
-                if p.condover == 3 {
-                    raw_plane(w); // OVERFLAGS
-                }
-            }
-            w.ones(u32::from(p.transacfrm), 2);
-            w.ones(u32::from(p.transacfrm2), 2);
-            w.bit(p.transdctab);
-            if c.dquant != 0 {
-                vopdquant(w, p, rng);
-            }
+            intra_header(w, p, rng);
         }
         (PictureType::P, true) => {
             mvrange(w, p, rng);

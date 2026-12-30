@@ -6,6 +6,8 @@ use crate::vlc::Vlc;
 
 pub(crate) mod cbp;
 pub(crate) mod dc;
+pub(crate) mod field;
+pub(crate) mod field_modes;
 mod high_motion_inter;
 mod high_motion_intra;
 mod high_rate_inter;
@@ -17,6 +19,7 @@ mod mid_rate_intra;
 pub(crate) mod modes;
 pub(crate) mod mv;
 pub(crate) mod mv_one;
+pub(crate) mod mv_two;
 pub(crate) mod scan;
 pub(crate) mod small;
 
@@ -94,6 +97,8 @@ pub(crate) struct Tables {
     pub(crate) mv_one_ref: [Vlc; 4],
     /// The macroblock mode and block pattern tables of interlaced frame pictures.
     pub(crate) modes: Modes,
+    /// The tables only interlaced field pictures use.
+    pub(crate) field: field::FieldTables,
     /// `TTMB` by rate (tables 54 to 56).
     pub(crate) ttmb: [Vlc; 3],
     /// `TTBLK` by rate (tables 62 to 64).
@@ -171,6 +176,7 @@ fn build() -> Tables {
             Vlc::new(&mv_one::MV_ONE_REF3_CODES, &mv_one::MV_ONE_REF3_LENS),
         ],
         modes: modes(),
+        field: field::build(),
         ttmb: small::ttmb(),
         ttblk: small::ttblk(),
         subblkpat: small::subblkpat(),

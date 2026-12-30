@@ -160,7 +160,10 @@ impl Pic<'_> {
         let last = mbx + 1 == self.mb_w;
         let get = |dx: isize, dy: isize| self.candidate(grid, bx + dx, by + dy);
         if whole {
-            let b = if last { get(-1, -1) } else { get(2, -1) };
+            // In a row's last macroblock B is the block above to the left: its block 3, or
+            // in a field picture its block 2 (clause 10.3.5.4.3.2).
+            let left = if self.field.is_some() { -2 } else { -1 };
+            let b = if last { get(left, -1) } else { get(2, -1) };
             return [get(0, -1), b, get(-1, 0)];
         }
         match blk {

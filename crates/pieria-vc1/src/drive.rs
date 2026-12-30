@@ -32,6 +32,7 @@ impl<'a> Pic<'a> {
         }
         let concealed = self.conceal();
         if self.c.loop_filter {
+            let b_field = self.field.is_some() && self.h.kind == PictureType::B;
             let filter = deblock::Picture {
                 mbs: &self.st.mbs,
                 mv: &self.st.mv,
@@ -39,7 +40,8 @@ impl<'a> Pic<'a> {
                 mb_h: self.mb_h,
                 lines: self.lines,
                 pquant: i32::from(self.h.pquant),
-                by_block: self.h.kind == PictureType::P,
+                by_block: self.h.kind == PictureType::P || b_field,
+                between_all: b_field,
             };
             if self.h.fcm == FrameCoding::FrameInterlace {
                 filter.filter_interlaced(self.cur);
@@ -131,6 +133,11 @@ impl<'a> Pic<'a> {
             }
             (FrameCoding::FrameInterlace, PictureType::P) => self.frame_p_mb(mbx, mby),
             (FrameCoding::FrameInterlace, PictureType::B) => self.frame_b_mb(mbx, mby),
+            (FrameCoding::FieldInterlace, PictureType::I | PictureType::Bi) => {
+                self.intra_mb(mbx, mby)
+            }
+            (FrameCoding::FieldInterlace, PictureType::P) => self.field_p_mb(mbx, mby),
+            (FrameCoding::FieldInterlace, PictureType::B) => self.field_b_mb(mbx, mby),
             _ => Err(Damaged),
         }
     }
