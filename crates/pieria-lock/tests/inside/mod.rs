@@ -13,6 +13,7 @@ pub(crate) const CHECKS: &[Check] = &[
     ("writes-only-in-its-folder", Needs::Files, folder),
     ("opens-nothing-of-other-processes", Needs::Files, processes),
     ("keeps-what-was-open", Needs::Files, open_before),
+    ("opens-again-what-was-open", Needs::Files, open_again),
     ("opens-no-socket", Needs::Calls, sockets),
     ("starts-no-program", Needs::Calls, programs),
     ("threads-are-locked-too", Needs::Calls, threads),
@@ -183,6 +184,22 @@ fn open_before(folder: &Path) {
     assert_eq!(held, b"input");
     written.write_all(b"output").unwrap();
     refused("opening it again", File::open(&input));
+}
+
+/// By its number, though its name has come to mean another file.
+fn open_again(folder: &Path) {
+    use std::os::fd::AsRawFd;
+    let [input, _, other, _] = laid_out(folder);
+    let held = File::open(&input).unwrap();
+    fs::rename(&other, &input).unwrap();
+    lock_files(&Files {
+        open: vec![held.try_clone().unwrap()],
+        ..Files::default()
+    });
+    let number = format!("/proc/self/fd/{}", held.as_raw_fd());
+    assert_eq!(fs::read(&number).unwrap(), b"input");
+    refused("writing it", File::create(&number));
+    refused("the file that took its name", File::open(&input));
 }
 
 fn lock_calls() {
