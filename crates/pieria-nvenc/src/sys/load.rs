@@ -19,6 +19,10 @@ pub(super) struct Cuda {
     pub(super) mem_alloc_pitch: cuda::MemAllocPitch,
     pub(super) mem_free: cuda::MemFree,
     pub(super) memcpy_2d: cuda::Memcpy2d,
+    pub(super) stream_synchronize: cuda::StreamSynchronize,
+    pub(super) module_load_data: cuda::ModuleLoadData,
+    pub(super) module_get_function: cuda::ModuleGetFunction,
+    pub(super) launch_kernel: cuda::LaunchKernel,
 }
 
 /// The NVDEC functions Pieria calls.
@@ -55,7 +59,7 @@ pub(super) struct Nvenc {
 /// Looks up `name` in `library` as a `T`.
 fn symbol<T: Copy>(library: &Library, name: &[u8], what: &'static str) -> Result<T, Error> {
     // SAFETY: each `T` asked for is the signature NVIDIA documents for `name` (in `ffi`), and
-    // the pointer is only called while `Nvidia` keeps `library` loaded.
+    // the pointer is only called while a `Context` keeps `library` loaded.
     unsafe { library.get::<T>(name) }
         .map(|f| *f)
         .map_err(|_| Error::NoDriver(what))
@@ -88,6 +92,10 @@ impl Cuda {
             mem_alloc_pitch: symbol(lib, b"cuMemAllocPitch_v2\0", missing)?,
             mem_free: symbol(lib, b"cuMemFree_v2\0", missing)?,
             memcpy_2d: symbol(lib, b"cuMemcpy2D_v2\0", missing)?,
+            stream_synchronize: symbol(lib, b"cuStreamSynchronize\0", missing)?,
+            module_load_data: symbol(lib, b"cuModuleLoadData\0", missing)?,
+            module_get_function: symbol(lib, b"cuModuleGetFunction\0", missing)?,
+            launch_kernel: symbol(lib, b"cuLaunchKernel\0", missing)?,
         })
     }
 }

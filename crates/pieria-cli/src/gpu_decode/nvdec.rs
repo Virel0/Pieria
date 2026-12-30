@@ -163,10 +163,12 @@ pub(crate) fn open_decoder<'g>(
 }
 
 /// The exit status and message for an NVDEC error: as for Vulkan's decoders where the stream
-/// stopped it, 4 where the machine has no NVDEC to use, 5 where the driver failed.
+/// stopped it, 4 where the machine has no NVDEC to use, 5 where the driver failed. Pictures of another
+/// size than those to be kept on the GPU are said to have can still be decoded to host memory.
 pub(crate) fn failure(e: pieria_nvenc::Error) -> Failure {
     match e {
         pieria_nvenc::Error::Decode(e) => decode_failure(e),
+        e @ pieria_nvenc::Error::OtherSize { .. } => Failure::new(4, e.to_string()).by_driver(true),
         e if e.unavailable() => Failure::new(4, e.to_string()),
         e => Failure::new(5, e.to_string()),
     }

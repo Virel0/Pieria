@@ -7,6 +7,7 @@
 //! (docs/decisions/nvdec.md).
 
 mod av1;
+mod handing;
 mod layout;
 #[cfg(test)]
 mod test_streams;
@@ -19,11 +20,14 @@ use pieria_core::Limits;
 use pieria_gpu::decode::av1::{Av1Step, Job, SLOTS, Stream};
 use pieria_gpu::decode::{DecodeError, Format, Frame, Stats, Step};
 
+use handing::{Due, Handing};
+
 use crate::Error;
 use crate::ffi::cuvid;
 use crate::sys::{Nvdec, Params, Submission};
 
 pub(crate) use av1::{starts_inside, tiles_inside};
+pub use handing::{Lend, Lending};
 pub use layout::{Av1Layout, DeviceSizes};
 pub use vc1::Vc1Decoder;
 pub use vp9::Vp9Decoder;
@@ -63,14 +67,13 @@ struct Session {
 
 /// Decodes AV1 on an NVIDIA GPU through NVDEC.
 pub struct Av1Decoder {
-    device: u32,
     limits: Limits,
     stream: Stream,
     steps: Vec<Av1Step>,
     session: Option<Session>,
     setup: Duration,
     broken: bool,
-    picture: Vec<u8>,
+    handing: Handing,
 }
 
 impl Av1Decoder {
@@ -78,15 +81,19 @@ impl Av1Decoder {
     /// frame comes.
     pub fn new(device: u32, limits: &Limits) -> Self {
         Self {
-            device,
             limits: *limits,
             stream: Stream::new(limits),
             steps: Vec::new(),
             session: None,
             setup: Duration::ZERO,
             broken: false,
-            picture: Vec::new(),
+            handing: Handing::new(device),
         }
+    }
+
+    /// Keeps pictures on the GPU as `lending` says; to be called before the first is decoded.
+    pub fn set_lending(&mut self, lending: Lending) {
+        self.handing.lend(lending);
     }
 
     /// The device's name, once the decoder is open.
@@ -131,7 +138,7 @@ impl Av1Decoder {
         self.guarded(|d| {
             d.run(sink)?;
             match d.session.as_mut() {
-                Some(s) => s.check(true),
+                Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, true),
                 None => Ok(()),
             }
         })
@@ -155,14 +162,14 @@ impl Av1Decoder {
                     let Some(s) = self.session.as_mut() else {
                         continue;
                     };
-                    s.read(slot, &mut self.picture)?;
-                    let frame = Frame {
+                    let due = Due {
+                        slot,
                         size: s.layout.size(),
-                        data: &self.picture,
                         order,
                         tag,
                     };
-                    sink(&frame).map_err(|e| DecodeError::Write(e.kind()))?;
+                    let decoded = (&mut s.nvdec, &mut s.unchecked);
+                    self.handing.hand_on(decoded, &due, None, sink)?;
                 }
                 Step::Conceal { .. } => {
                     return Err(DecodeError::Internal("a concealment step in AV1").into());
@@ -178,7 +185,7 @@ impl Av1Decoder {
             Some(session) => session,
             None => {
                 let started = Instant::now();
-                let session = Session::open(self.device, job, &self.limits)?;
+                let session = Session::open(&self.handing, job, &self.limits)?;
                 self.setup = started.elapsed();
                 self.session.insert(session)
             }
@@ -188,10 +195,10 @@ impl Av1Decoder {
 }
 
 impl Session {
-    /// Opens NVDEC on `device` for the stream of `job`, its first frame, refusing a format or
+    /// Opens NVDEC on `handing`'s device for the stream of `job`, its first frame, refusing a format or
     /// size NVDEC doesn't decode there before creating the decoder.
-    fn open(device: u32, job: &Job, limits: &Limits) -> Result<Self, Error> {
-        let mut nvdec = Nvdec::open(device)?;
+    fn open(handing: &Handing, job: &Job, limits: &Limits) -> Result<Self, Error> {
+        let mut nvdec = Nvdec::open(handing.device)?;
         let depth = job.format.bit_depth;
         let caps = nvdec
             .caps(cuvid::CODEC_AV1, depth)?
@@ -203,7 +210,8 @@ impl Session {
             macroblocks: caps.max_macroblocks,
         };
         let layout = Av1Layout::new(job, device, limits)?;
-        nvdec.create(cuvid::CODEC_AV1, depth, layout.surface(), SLOTS)?;
+        let target = handing.target((layout.size(), depth), limits)?;
+        nvdec.create(cuvid::CODEC_AV1, depth, (layout.surface(), SLOTS), target)?;
         Ok(Self {
             nvdec,
             layout,
@@ -217,7 +225,7 @@ impl Session {
         // A surface about to be decoded into again has the status of its last decode read
         // first.
         if self.unchecked.contains(&job.slot) {
-            self.check(true)?;
+            check_statuses(&mut self.nvdec, &mut self.unchecked, true)?;
         }
         self.nvdec.decode(&Submission {
             slot: job.slot,
@@ -235,32 +243,14 @@ impl Session {
         self.unchecked.push(job.slot);
         Ok(())
     }
-
-    /// Copies the frame in `slot` into `out`, then reads the status of the decodes done by
-    /// then, the frame's among them.
-    fn read(&mut self, slot: u8, out: &mut Vec<u8>) -> Result<(), Error> {
-        self.nvdec.read(slot, self.layout.size(), out)?;
-        self.check(false)
-    }
-
-    /// Reads the status of the decodes not yet checked, as [`check_statuses`] does.
-    fn check(&mut self, all: bool) -> Result<(), Error> {
-        check_statuses(
-            &mut self.nvdec,
-            &mut self.unchecked,
-            self.layout.size(),
-            all,
-        )
-    }
 }
 
 /// Reads the status of the decodes into the surfaces `unchecked` lists, failing at the first
 /// that failed; those still in progress are kept there for later, unless `all`, which waits
-/// for them by copying them out at `size`.
+/// for them by copying them out.
 pub(crate) fn check_statuses(
     nvdec: &mut Nvdec,
     unchecked: &mut Vec<u8>,
-    size: [u32; 2],
     all: bool,
 ) -> Result<(), Error> {
     let mut left = Vec::new();
@@ -268,7 +258,7 @@ pub(crate) fn check_statuses(
         let mut status = nvdec.status(slot)?;
         if all && status == Some(cuvid::STATUS_IN_PROGRESS) {
             // Copying a surface out waits for its decode.
-            nvdec.read(slot, size, &mut Vec::new())?;
+            nvdec.read(slot, nvdec.output(), &mut Vec::new())?;
             status = nvdec.status(slot)?;
         }
         match status {

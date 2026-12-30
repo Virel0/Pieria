@@ -35,6 +35,26 @@ pub(crate) type MemAllocPitch =
     unsafe extern "C" fn(*mut DevicePtr, *mut usize, usize, usize, u32) -> u32;
 pub(crate) type MemFree = unsafe extern "C" fn(DevicePtr) -> u32;
 pub(crate) type Memcpy2d = unsafe extern "C" fn(*const Memcpy2D) -> u32;
+/// Null names the context's default stream.
+pub(crate) type StreamSynchronize = unsafe extern "C" fn(*mut c_void) -> u32;
+pub(crate) type ModuleLoadData = unsafe extern "C" fn(*mut *mut c_void, *const c_void) -> u32;
+pub(crate) type ModuleGetFunction =
+    unsafe extern "C" fn(*mut *mut c_void, *mut c_void, *const c_char) -> u32;
+/// The function, the grid's blocks and a block's threads in three dimensions each, the shared memory,
+/// the stream, a pointer to each parameter, and extra options.
+pub(crate) type LaunchKernel = unsafe extern "C" fn(
+    *mut c_void,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    u32,
+    *mut c_void,
+    *mut *const c_void,
+    *mut *mut c_void,
+) -> u32;
 
 /// `CUDA_MEMCPY2D_v2`.
 #[repr(C)]

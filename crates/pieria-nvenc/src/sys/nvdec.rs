@@ -1,29 +1,30 @@
-//! Decoding through NVDEC: [`Nvdec`] loads `libcuda.so.1` and `libnvcuvid.so.1`, makes a CUDA
-//! context, asks what the GPU decodes, creates a decoder, decodes pictures into its surfaces and
-//! copies surfaces out to host memory. Every value the driver hands back is checked before it is
-//! used: the decoder handle, each mapped surface's address and row pitch, and every status.
+//! Decoding through NVDEC: [`Nvdec`] loads `libnvcuvid.so.1`, asks what the GPU decodes, creates a
+//! decoder in a CUDA context ([`Context`]), decodes pictures into its surfaces and copies them out to
+//! host memory, or into pictures that stay on the GPU ([`Target`]). Every value the driver hands back
+//! is checked before it is used: the decoder handle, each mapped surface's address and row pitch, and every status.
 //! Everything is freed by `Drop`, on every path: a mapped surface is unmapped before its call
-//! returns, then the decoder is destroyed with its context current, then the context.
+//! returns, then the decoder is destroyed with its context current, then the context if nothing else
+//! holds it.
 
-use std::ffi::{CStr, c_char, c_void};
+use std::ffi::c_void;
 use std::ptr;
+use std::sync::Arc;
 
-use libloading::Library;
+use pieria_core::Limits;
 
-use super::load::{Cuda, Cuvid, load};
-use super::{Current, create_context, cuda_ok};
+use super::context::Context;
+use super::load::{Cuvid, load};
+use super::picture::{GpuPicture, Pool, Shape};
+use super::{CUDA_LIBRARY, MAX_PITCH, cuda_ok};
 use crate::Error;
 use crate::ffi::cuda;
 use crate::ffi::cuvid::{self, Av1PicParams, CodecSpecific, PicParams, Vc1PicParams, Vp9PicParams};
 use crate::nvdec::{starts_inside, tiles_inside};
 
-const CUDA_LIBRARY: &str = "libcuda.so.1";
 const CUVID_LIBRARY: &str = "libnvcuvid.so.1";
-/// The widest row pitch taken from `cuvidMapVideoFrame64`, beyond any 8,192-sample row's at
-/// two bytes a sample.
-const MAX_PITCH: usize = 1 << 16;
-/// Room for the device's name; CUDA's are well under this.
-const NAME_BYTES: usize = 256;
+
+const NO_SURFACE: Error =
+    Error::Driver("cuvidMapVideoFrame64 gave no surface or a pitch out of bounds");
 
 /// What NVDEC decodes for one codec and bit depth, as `cuvidGetDecoderCaps` answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,20 +64,32 @@ pub(crate) enum Params {
     Vp9(Box<Vp9PicParams>),
 }
 
+/// How a decoder puts its pictures out where they stay on the GPU.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Target {
+    /// How much of its surfaces is shown, from their top left corner: even.
+    pub(crate) shown: [u32; 2],
+    /// The size NVDEC scales that to: even.
+    pub(crate) size: [u32; 2],
+    /// Whether they come as P010: never of 8 bits. Of 10, others are narrowed to NV12 after NVDEC,
+    /// which was seen not to put them out so (`docs/observations/nvdec-kept-pictures.md`).
+    pub(crate) ten_bit: bool,
+}
+
 /// An NVDEC decoder on one CUDA device.
 pub(crate) struct Nvdec {
-    cuda: Cuda,
     cuvid: Cuvid,
-    context: *mut c_void,
+    /// It keeps NVDEC's library loaded too.
+    context: Context,
     decoder: *mut c_void,
     name: String,
-    /// The surfaces' width and height, and bytes per sample, once the decoder is created.
-    surface: [u32; 2],
+    /// The width and height it puts pictures out at, its surfaces' or the [`Target`]'s, and bytes per
+    /// sample, once the decoder is created.
+    output: [u32; 2],
     sample_bytes: usize,
     surfaces: u8,
-    // Dropped after `drop` has freed what was made through them.
-    _cuvid_library: Library,
-    _cuda_library: Library,
+    /// Where the pictures that stay on the GPU come from.
+    pool: Option<Arc<Pool>>,
 }
 
 /// Whether NVIDIA's libraries for NVDEC, `libcuda.so.1` and `libnvcuvid.so.1`, load here. No
@@ -87,35 +100,21 @@ pub(crate) fn libraries_load() -> bool {
 }
 
 impl Nvdec {
-    /// Loads NVIDIA's driver and makes a CUDA context on the device numbered `device` from 0, in
-    /// CUDA's order; one past the last gives [`Error::NoDevice`].
+    /// Loads NVIDIA's driver for a decoder on the CUDA device numbered `device` from 0; one past the
+    /// last gives [`Error::NoDevice`].
     pub(crate) fn open(device: u32) -> Result<Self, Error> {
-        let cuda_library = load(CUDA_LIBRARY, "libcuda.so.1 couldn't be loaded")?;
-        let cuvid_library = load(CUVID_LIBRARY, "libnvcuvid.so.1 couldn't be loaded")?;
-        let mut nvdec = Self {
-            cuda: Cuda::load(&cuda_library)?,
-            cuvid: Cuvid::load(&cuvid_library)?,
-            context: ptr::null_mut(),
+        let library = load(CUVID_LIBRARY, "libnvcuvid.so.1 couldn't be loaded")?;
+        let context = Context::on(device)?;
+        Ok(Self {
+            cuvid: Cuvid::load(&library)?,
+            name: context.name()?,
+            context: context.keeping(CUVID_LIBRARY, library),
             decoder: ptr::null_mut(),
-            name: String::new(),
-            surface: [0; 2],
+            output: [0; 2],
             sample_bytes: 1,
             surfaces: 0,
-            _cuvid_library: cuvid_library,
-            _cuda_library: cuda_library,
-        };
-        let handle = create_context(&nvdec.cuda, device, &mut nvdec.context)?;
-        let mut name = [0 as c_char; NAME_BYTES];
-        // SAFETY: the driver writes at most `NAME_BYTES` bytes, NUL included, into the live
-        // local; `handle` came from cuDeviceGet.
-        let code = unsafe { (nvdec.cuda.device_get_name)(name.as_mut_ptr(), 256, handle) };
-        cuda_ok(code, "cuDeviceGetName")?;
-        let bytes: Vec<u8> = name.iter().map(|&c| c as u8).collect();
-        nvdec.name = CStr::from_bytes_until_nul(&bytes)
-            .map_err(|_| Error::Driver("cuDeviceGetName gave no ending"))?
-            .to_string_lossy()
-            .into_owned();
-        Ok(nvdec)
+            pool: None,
+        })
     }
 
     /// The device's name.
@@ -123,21 +122,15 @@ impl Nvdec {
         &self.name
     }
 
-    /// Makes the context current on this thread until the guard is dropped.
-    fn make_current(&self) -> Result<Current, Error> {
-        // SAFETY: the context `open` made and nothing has destroyed; pushing it only changes
-        // which context this thread's CUDA calls use, until the guard pops it.
-        cuda_ok(
-            unsafe { (self.cuda.ctx_push)(self.context) },
-            "cuCtxPushCurrent",
-        )?;
-        Ok(Current(self.cuda.ctx_pop))
+    /// The size it puts pictures out at, once created.
+    pub(crate) fn output(&self) -> [u32; 2] {
+        self.output
     }
 
     /// What NVDEC decodes of `codec` (a `cudaVideoCodec`) in 4:2:0 at `bit_depth`, or None if
     /// nothing.
     pub(crate) fn caps(&self, codec: u32, bit_depth: u8) -> Result<Option<Caps>, Error> {
-        let _current = self.make_current()?;
+        let _current = self.context.make_current()?;
         let mut caps = cuvid::DecodeCaps {
             codec_type: codec,
             chroma_format: cuvid::CHROMA_420,
@@ -177,18 +170,29 @@ impl Nvdec {
     }
 
     /// Creates the decoder: `surfaces` surfaces of `size` (even) for `codec` at `bit_depth`,
-    /// put out as NV12 or P016 at the same size.
+    /// put out as NV12 or P016 at the same size, or on the GPU as `target` says.
     pub(crate) fn create(
         &mut self,
         codec: u32,
         bit_depth: u8,
-        size: [u32; 2],
-        surfaces: u8,
+        (size, surfaces): ([u32; 2], u8),
+        target: Option<(Target, &Limits)>,
     ) -> Result<(), Error> {
         if !self.decoder.is_null() || size.iter().any(|s| s % 2 != 0) {
             return Err(Error::Driver("a decoder created twice or at an odd size"));
         }
+        let output = target.map_or(size, |(t, _)| t.size);
+        let shown = target.map_or(size, |(t, _)| t.shown);
+        let ten_bit = bit_depth > 8;
+        if let Some((target, limits)) = target {
+            let shape = Shape {
+                size: target.size,
+                ten_bit: target.ten_bit,
+            };
+            self.pool = Some(Pool::new(&self.context, shape, limits)?);
+        }
         let [width, height] = size.map(u64::from);
+        let [target_width, target_height] = output.map(u64::from);
         let mut info = cuvid::DecodeCreateInfo {
             width,
             height,
@@ -201,22 +205,22 @@ impl Nvdec {
             max_width: width,
             max_height: height,
             reserved1: 0,
-            display_area: cuvid::Rect::default(),
-            output_format: if bit_depth > 8 {
+            display_area: area(shown, size)?,
+            output_format: if ten_bit {
                 cuvid::SURFACE_P016
             } else {
                 cuvid::SURFACE_NV12
             },
             deinterlace_mode: cuvid::DEINTERLACE_WEAVE,
-            target_width: width,
-            target_height: height,
+            target_width,
+            target_height,
             num_output_surfaces: 1,
             vid_lock: ptr::null_mut(),
             target_rect: cuvid::Rect::default(),
             enable_histogram: 0,
             reserved2: [0; 4],
         };
-        let _current = self.make_current()?;
+        let _current = self.context.make_current()?;
         let mut decoder = ptr::null_mut();
         // SAFETY: a live CUVIDDECODECREATEINFO with every reserved field zero, the handle
         // written to a live local, with this decoder's context current.
@@ -227,8 +231,8 @@ impl Nvdec {
         if decoder.is_null() {
             return Err(Error::Driver("cuvidCreateDecoder gave no decoder"));
         }
-        self.surface = size;
-        self.sample_bytes = if bit_depth > 8 { 2 } else { 1 };
+        self.output = output;
+        self.sample_bytes = if ten_bit { 2 } else { 1 };
         self.surfaces = surfaces;
         Ok(())
     }
@@ -274,7 +278,7 @@ impl Nvdec {
             reserved: [0; 30],
             codec_specific: codec,
         };
-        let _current = self.make_current()?;
+        let _current = self.context.make_current()?;
         // SAFETY: a created decoder and a live CUVIDPICPARAMS whose bitstream pointer and length
         // are a live slice's, and whose offsets are inside it, `slices` pairs (AV1) or
         // `slices` single offsets (VC-1, VP9), both living until
@@ -297,7 +301,7 @@ impl Nvdec {
             reserved: [0; 31],
             p_reserved: [0; 8],
         };
-        let _current = self.make_current()?;
+        let _current = self.context.make_current()?;
         // SAFETY: a created decoder, a surface index below its surfaces, and a live structure
         // for the answer.
         let code = unsafe { (self.cuvid.status)(self.decoder, i32::from(slot), &mut status) };
@@ -317,7 +321,7 @@ impl Nvdec {
         out: &mut Vec<u8>,
     ) -> Result<(), Error> {
         let [w, h] = size.map(|s| s as usize);
-        let [sw, sh] = self.surface.map(|s| s as usize);
+        let [sw, sh] = self.output.map(|s| s as usize);
         if self.decoder.is_null() || slot >= self.surfaces || w > sw || h > sh || w == 0 {
             return Err(Error::Driver("a picture read from outside the surfaces"));
         }
@@ -325,7 +329,49 @@ impl Nvdec {
         let chroma_rows = h.div_ceil(2);
         out.clear();
         out.resize(luma_row * h + chroma_row * chroma_rows, 0);
-        let _current = self.make_current()?;
+        let _current = self.context.make_current()?;
+        let (device, pitch) = self.map(slot)?;
+        let copied = self.copy(device, pitch, [luma_row, chroma_row], [h, chroma_rows], out);
+        self.unmap(device, copied)
+    }
+
+    /// The picture in `slot` as a [`GpuPicture`], waiting for its decode: only from a decoder created
+    /// with a [`Target`].
+    pub(crate) fn lend(&mut self, slot: u8) -> Result<GpuPicture, Error> {
+        let pool = self.pool.as_ref().ok_or(Error::Driver(
+            "a picture kept on the GPU by a decoder that reads out",
+        ))?;
+        if self.decoder.is_null() || slot >= self.surfaces {
+            return Err(Error::Driver("a picture taken from outside the surfaces"));
+        }
+        let row = self.output[0] as usize * self.sample_bytes;
+        let narrows = self.sample_bytes == 2 && !pool.shape().ten_bit;
+        let mut picture = pool.take()?;
+        let _current = self.context.make_current()?;
+        let (device, pitch) = self.map(slot)?;
+        let copied = if device == 0 || !(row..=MAX_PITCH).contains(&pitch) {
+            Err(NO_SURFACE)
+        } else {
+            // SAFETY: the surface mapped, put out at the pool's size (`create`), and at its bit depth
+            // unless `narrows`: its luma rows then half as many of chroma, `pitch` bytes apart. NVDEC writes it again only once it's
+            // unmapped, after the wait below.
+            let queued = unsafe {
+                match narrows {
+                    true => picture.narrow_from(device, pitch),
+                    false => picture.copy_from(device, pitch),
+                }
+            };
+            // Also where that failed: part of it may be on its way.
+            let done = self.context.wait();
+            queued.and(done)
+        };
+        self.unmap(device, copied)?;
+        Ok(picture)
+    }
+
+    /// Maps the picture in `slot`, a surface of the decoder's, with the context current: its address and
+    /// row pitch, both to be checked.
+    fn map(&self, slot: u8) -> Result<(u64, usize), Error> {
         let mut params = cuvid::ProcParams {
             progressive_frame: 1,
             second_field: 0,
@@ -346,14 +392,13 @@ impl Nvdec {
             )
         };
         cuda_ok(code, "cuvidMapVideoFrame64")?;
-        let copied = self.copy(
-            device,
-            pitch as usize,
-            [luma_row, chroma_row],
-            [h, chroma_rows],
-            out,
-        );
-        // SAFETY: unmaps the surface mapped above, once.
+        Ok((device, pitch as usize))
+    }
+
+    /// Unmaps the surface [`Self::map`] gave the address of, once, and gives `copied`'s failure first.
+    fn unmap(&self, device: u64, copied: Result<(), Error>) -> Result<(), Error> {
+        // SAFETY: a surface of this decoder mapped by the caller, which doesn't use it any more, with
+        // the context current.
         let code = unsafe { (self.cuvid.unmap)(self.decoder, device) };
         copied?;
         cuda_ok(code, "cuvidUnmapVideoFrame64")
@@ -369,11 +414,9 @@ impl Nvdec {
         rows: [usize; 2],
         out: &mut [u8],
     ) -> Result<(), Error> {
-        let surface_rows = self.surface[1] as usize;
+        let surface_rows = self.output[1] as usize;
         if device == 0 || pitch < row[0].max(row[1]) || pitch > MAX_PITCH {
-            return Err(Error::Driver(
-                "cuvidMapVideoFrame64 gave no surface or a pitch out of bounds",
-            ));
+            return Err(NO_SURFACE);
         }
         let luma_bytes = row[0] * rows[0];
         let planes = [
@@ -406,24 +449,53 @@ impl Nvdec {
             // `src_y`, within its luma plane of `surface_rows` rows or the chroma plane of half
             // that after it, each row inside its pitch; the destination is `dst`, exactly
             // `width` x `height` bytes, live and not otherwise borrowed during the copy.
-            cuda_ok(unsafe { (self.cuda.memcpy_2d)(&copy) }, "cuMemcpy2D")?;
+            let code = unsafe { (self.context.cuda().memcpy_2d)(&copy) };
+            cuda_ok(code, "cuMemcpy2D")?;
         }
         Ok(())
+    }
+}
+
+/// The `display_area` for `shown` of surfaces of `size`: all zero, which means all, unless it's less.
+fn area(shown: [u32; 2], size: [u32; 2]) -> Result<cuvid::Rect, Error> {
+    if shown == size {
+        return Ok(cuvid::Rect::default());
+    }
+    let inside = shown.iter().zip(size).all(|(&s, of)| s > 0 && s <= of);
+    match shown.map(i16::try_from) {
+        [Ok(right), Ok(bottom)] if inside => Ok(cuvid::Rect {
+            left: 0,
+            top: 0,
+            right,
+            bottom,
+        }),
+        _ => Err(Error::Driver("a picture shown from outside its surface")),
     }
 }
 
 impl Drop for Nvdec {
     fn drop(&mut self) {
         if !self.decoder.is_null()
-            && let Ok(_current) = self.make_current()
+            && let Ok(_current) = self.context.make_current()
         {
             // SAFETY: the decoder this made, destroyed once, with its context current; the
             // status is ignored, as nothing more can be done.
             unsafe { (self.cuvid.destroy)(self.decoder) };
         }
-        if !self.context.is_null() {
-            // SAFETY: the context `open` made, destroyed once, after the decoder.
-            unsafe { (self.cuda.ctx_destroy)(self.context) };
-        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::area;
+
+    #[test]
+    fn what_is_shown_is_the_whole_surface_or_less() {
+        let of = |shown, size| area(shown, size).map(|r| [r.left, r.top, r.right, r.bottom]);
+        assert_eq!(of([1920, 818], [1920, 818]), Ok([0; 4]));
+        assert_eq!(of([254, 142], [256, 144]), Ok([0, 0, 254, 142]));
+        assert!(of([258, 144], [256, 144]).is_err());
+        assert!(of([0, 144], [256, 144]).is_err());
+        assert!(of([40_000, 144], [50_000, 144]).is_err());
     }
 }

@@ -99,7 +99,7 @@
 use std::cell::{Cell, OnceCell};
 use std::ffi::OsString;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
@@ -110,13 +110,13 @@ use pieria_probe::Details;
 #[cfg(test)]
 use pieria_remux::File;
 use pieria_remux::Tracks;
-use pieria_vaapi::Picture;
 use serde::Serialize;
 
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::hosted::{Buffers, depth_of};
 use crate::gpu_decode::nvdec::{Api, with_decoder};
+use crate::gpu_decode::process::Wanted;
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
 use crate::input::open_audio;
@@ -130,6 +130,7 @@ mod cutting;
 mod encode;
 mod encoders;
 pub(crate) mod hls;
+mod lending;
 mod matroska;
 mod mp4;
 pub(crate) mod options;
@@ -147,8 +148,9 @@ mod units;
 mod vc1;
 mod video;
 
-use encode::{Decoded, Encoded, Encoding, Fed};
+use encode::{Decoded, Encoded, Encoding, Fed, Lent};
 use encoders::Choice;
+use lending::{Lending, Lends, lend, lent_or_copied, on_nvidia};
 use options::{Format, Options};
 use output::{Noted, Output};
 use placement::Placement;
@@ -161,11 +163,6 @@ const PICTURES_AHEAD: usize = 4;
 /// The same where the decoder lends them on the GPU: each keeps a surface of its own there, and
 /// more were no faster (`docs/decisions/gpu-vaapi.md`).
 const LENT_AHEAD: usize = 2;
-
-/// The pictures an encoder may hold at once where the decoder lends them: those decoded ahead,
-/// one being handed over at each end, the first of the next segment, and the three VA-API's
-/// encoder keeps ([`pieria_vaapi::encode::Encoder::encode_segment_from`]).
-const MOST_LENT: usize = LENT_AHEAD + 6;
 
 /// The summary printed when the run is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -239,12 +236,6 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         tracks,
         start: start.map(|s| s.0),
     };
-    let processed = video::Processing {
-        wanted: &processing,
-        script: script.as_ref(),
-        seen: None,
-    };
-    let sound = sound((source, &file), &report, o)?;
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate);
     let settled = decoding_anywhere(
@@ -253,6 +244,12 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         (codec, details),
         (depth, frame_rate, plan.gop),
     )?;
+    let whole = [details.width, details.height];
+    let limited = details.colour.as_ref().and_then(|c| c.full_range) == Some(false);
+    let of = (whole, bits, limited);
+    let kept = on_nvidia(o, (settled.0, codec), &processing, of);
+    let unprocessed = Wanted::default();
+    let sound = sound((source, &file), &report, o)?;
     let process_on = place(o, &processing, (codec, details), (settled, bits))?;
     let (colour, described) = said(o, &input, details, &processing);
     let written = AtomicBool::new(false);
@@ -275,14 +272,32 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         })
     };
     let run = |lending: &Cell<bool>| {
-        let to = (settled.0, process_on, &plan, lending);
+        let kept = kept.filter(|_| lending.get());
+        let processed = video::Processing {
+            wanted: kept.map_or(&processing, |_| &unprocessed),
+            script: script.as_ref(),
+            seen: None,
+        };
+        let to = (settled.0, process_on, &plan, (lending, kept));
         let encoding = (encoding(settled.1)?, described);
         run_threads(o, to, (&input, &processed), encoding, sound.as_ref())
     };
     let (decoded, encoded) = lent_or_copied(&written, run)?;
-    Ok(Summary {
-        decode_api: decoded.0,
-        decoder: decoded.1,
+    let mut summary = summary(o, decoded, encoded, started);
+    summary.cut_short_at = (plan.cut.as_ref()).and_then(|c| c.tell(source, &file, &limits));
+    Ok(summary)
+}
+
+/// What a run says it did, of a source that wasn't cut short.
+fn summary(
+    o: &Options,
+    (decode_api, decoder): (&'static str, String),
+    encoded: Encoded,
+    started: Instant,
+) -> Summary {
+    Summary {
+        decode_api,
+        decoder,
         encode_api: encoded.api,
         encoder: encoded.device,
         codec: o.encoder.codec.name(),
@@ -294,28 +309,8 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         pictures: encoded.pictures,
         video_bytes: encoded.video_bytes,
         audio_frames: encoded.audio_frames,
-        cut_short_at: (plan.cut.as_ref()).and_then(|c| c.tell(source, &file, &limits)),
+        cut_short_at: None,
         wall_seconds: started.elapsed().as_secs_f64(),
-    })
-}
-
-/// Runs `run`, its pictures lent on the GPU where they can be. Where a VA-API driver fails that
-/// before anything was `written`, runs it once more with its pictures copied; where one fails that
-/// too, with nothing written still, it's status 4, as where a driver refuses.
-fn lent_or_copied<T>(
-    written: &AtomicBool,
-    run: impl Fn(&Cell<bool>) -> Result<T, Failure>,
-) -> Result<T, Failure> {
-    let clean = || !written.load(Ordering::Relaxed);
-    let lending = Cell::new(true);
-    match run(&lending) {
-        Err(f) if f.driver && lending.get() && clean() => {
-            run(&Cell::new(false)).map_err(|f| match f.driver && clean() {
-                true => Failure::new(4, f.message),
-                false => f,
-            })
-        }
-        ran => ran,
     }
 }
 
@@ -351,11 +346,11 @@ fn output<'a>(
 /// Decodes on the calling thread while a thread of its own encodes and writes, and another
 /// converts the audio. The decoder is dropped only after the encoding thread has ended: one
 /// GPU driver was seen to hang when a device was destroyed on one thread while another thread
-/// that used Vulkan ended. `lending` says whether the decoder may lend its pictures, and is left
-/// saying whether it does.
+/// that used Vulkan ended. `lending` says whether VA-API's decoder may lend its pictures, and is left
+/// saying whether it does; `kept`, that NVDEC's leaves them on the GPU.
 fn run_threads(
     o: &Options,
-    (api, process_on, plan, lending): (Api, Option<cpu::Place>, &Plan, &Cell<bool>),
+    (api, process_on, plan, (lending, kept)): (Api, Option<cpu::Place>, &Plan, Lending<'_>),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     encoding: (Encoding<'_>, Described),
     sound: Option<&Sound>,
@@ -365,8 +360,9 @@ fn run_threads(
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
         let beside = matches!(process_on, Some(cpu::Place::Vaapi(_)));
-        lending.set(lending.get() && auto && (beside || decoder.api() == "vaapi"));
-        let to = (plan, lending.get());
+        let vaapi = auto && (beside || decoder.api() == "vaapi");
+        lending.set(lending.get() && (vaapi || kept.is_some()));
+        let to = (plan, Lends::by((lending, kept)));
         let result = decode_and_encode(o, to, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
         Ok(((decoder.api(), name), result))
@@ -387,11 +383,11 @@ fn run_threads(
     Ok((decoded_by, result?))
 }
 
-/// Decodes with `decoder` as [`run_threads`] says, its pictures lent where `lends`, the encoding
-/// and audio threads beside it.
+/// Decodes with `decoder` as [`run_threads`] says, its pictures lent as `lends` says, the
+/// encoding and audio threads beside it.
 fn decode_and_encode(
     o: &Options,
-    (plan, lends): (&Plan, bool),
+    (plan, lends): (&Plan, Lends),
     (input, processing): (&video::Input<'_>, &video::Processing<'_>),
     decoder: &mut Decoder<'_>,
     ((mut encoding, described), sound): ((Encoding<'_>, Described), Option<&Sound>),
@@ -401,8 +397,11 @@ fn decode_and_encode(
         ..audio::Run::of(&plan.starts, plan.from)
     };
     let whole = encoding.settled != Some(Placement::Processor);
-    let (pictures, receive) =
-        mpsc::sync_channel::<Fed>(if lends { LENT_AHEAD } else { PICTURES_AHEAD });
+    let (pictures, receive) = mpsc::sync_channel::<Fed>(if lends == Lends::No {
+        PICTURES_AHEAD
+    } else {
+        LENT_AHEAD
+    });
     let (back, returned) = mpsc::channel::<Vec<u8>>();
     let (tell, decoded_on) = mpsc::channel::<placement::DecodedOn>();
     thread::scope(|scope| {
@@ -418,11 +417,7 @@ fn decode_and_encode(
                 encode::run((encoding, described), (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
-        let lent = Rc::new(Cell::new(None));
-        if lends {
-            let lent = Rc::clone(&lent);
-            decoder.set_lending(MOST_LENT, move |picture| lent.set(Some(picture)));
-        }
+        let lent = lend(decoder, lends);
         let buffers = Rc::new(Buffers::new(whole));
         decoder.set_buffers(Rc::clone(&buffers));
         let clocked = reading::clocked(input.file);
@@ -445,7 +440,7 @@ fn decode_and_encode(
                 data: &data,
                 ..*frame
             };
-            let depth = (lent.as_ref()).map_or_else(|| depth_of(frame), Picture::bit_depth);
+            let depth = (lent.as_ref()).map_or_else(|| depth_of(frame), Lent::bit_depth);
             cutting.next_from(source.take());
             let Some(segment) = cutting.place(ns, (frame.size, depth))? else {
                 return Ok(());

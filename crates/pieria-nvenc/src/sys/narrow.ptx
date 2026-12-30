@@ -1,0 +1,58 @@
+// Takes a P010 picture to NV12: each 16-bit sample, its ten bits at the top, to the nearest 8-bit
+// one. Written by hand in PTX, NVIDIA's documented assembly language, which the driver translates
+// for the GPU it runs on (docs/decisions/nvdec.md). One thread a sample: a grid larger than the
+// picture has threads past its end, which do nothing.
+.version 4.0
+.target sm_50
+.address_size 64
+
+.visible .entry narrow(
+    .param .u64 source, // rows of `source_pitch` bytes
+    .param .u64 target, // rows of `target_pitch` bytes
+    .param .u32 source_pitch,
+    .param .u32 target_pitch,
+    .param .u32 samples, // in a row
+    .param .u32 rows
+) {
+    .reg .pred %past;
+    .reg .u32 %x, %y, %block, %size, %limit, %pitch, %sample;
+    .reg .u64 %from, %to, %skip;
+
+    mov.u32 %block, %ctaid.x;
+    mov.u32 %size, %ntid.x;
+    mov.u32 %x, %tid.x;
+    mad.lo.u32 %x, %block, %size, %x;
+    ld.param.u32 %limit, [samples];
+    setp.ge.u32 %past, %x, %limit;
+    @%past bra done;
+
+    mov.u32 %block, %ctaid.y;
+    mov.u32 %size, %ntid.y;
+    mov.u32 %y, %tid.y;
+    mad.lo.u32 %y, %block, %size, %y;
+    ld.param.u32 %limit, [rows];
+    setp.ge.u32 %past, %y, %limit;
+    @%past bra done;
+
+    ld.param.u64 %from, [source];
+    ld.param.u32 %pitch, [source_pitch];
+    mul.wide.u32 %skip, %y, %pitch;
+    add.u64 %from, %from, %skip;
+    mul.wide.u32 %skip, %x, 2;
+    add.u64 %from, %from, %skip;
+    ld.global.u16 %sample, [%from];
+
+    add.u32 %sample, %sample, 128;
+    shr.u32 %sample, %sample, 8;
+    min.u32 %sample, %sample, 255;
+
+    ld.param.u64 %to, [target];
+    ld.param.u32 %pitch, [target_pitch];
+    mul.wide.u32 %skip, %y, %pitch;
+    add.u64 %to, %to, %skip;
+    cvt.u64.u32 %skip, %x;
+    add.u64 %to, %to, %skip;
+    st.global.u8 [%to], %sample;
+done:
+    ret;
+}

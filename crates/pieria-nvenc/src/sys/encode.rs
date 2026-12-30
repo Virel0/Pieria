@@ -5,6 +5,7 @@
 use std::ffi::c_void;
 use std::ptr;
 
+use super::picture::{GpuPicture, Shape};
 use super::{Nvidia, Slot, cuda_ok, nvenc_ok};
 use crate::Error;
 use crate::encoder::{Hardware, Submitted};
@@ -19,18 +20,22 @@ impl Hardware for Session {
     }
 
     fn upload(&mut self, slot: usize, picture: &[u8]) -> Result<(), Error> {
-        let _current = self.0.make_current()?;
+        let _current = self.0.context.make_current()?;
         self.0.upload(slot, picture)
     }
 
+    fn copy(&mut self, slot: usize, picture: &GpuPicture) -> Result<(), Error> {
+        self.0.copy(slot, picture)
+    }
+
     fn submit(&mut self, slot: Option<(usize, bool)>) -> Result<Submitted, Error> {
-        let _current = self.0.make_current()?;
+        let _current = self.0.context.make_current()?;
         self.0.submit(slot)
     }
 
     /// Reads `slot`'s encoded picture into `out` and frees the slot, with the context current.
     fn take(&mut self, slot: usize, out: &mut Vec<u8>, max: usize) -> Result<(), Error> {
-        let _current = self.0.make_current()?;
+        let _current = self.0.context.make_current()?;
         self.0.take(slot, out, max)
     }
 }
@@ -144,7 +149,28 @@ impl Nvidia {
         // bytes.
         // From pageable memory the call returns once `picture` is staged, which may be before
         // the copy reaches the GPU; NVENC reads the slot on the same default stream, after it.
-        cuda_ok(unsafe { (self.cuda.memcpy_2d)(&copy) }, "cuMemcpy2D")
+        cuda_ok(
+            unsafe { (self.context.cuda().memcpy_2d)(&copy) },
+            "cuMemcpy2D",
+        )
+    }
+
+    /// Copies a picture decoded on the same device into `slot`'s CUDA memory, on the GPU.
+    fn copy(&mut self, slot: usize, picture: &GpuPicture) -> Result<(), Error> {
+        let shape = Shape {
+            size: [self.width, self.height],
+            ten_bit: self.codec.ten_bit(),
+        };
+        if picture.shape() != shape || !picture.is_in(&self.context) {
+            return Err(Error::Settings(
+                "a picture on the GPU of another size, depth or device",
+            ));
+        }
+        let s = self.slot(slot)?;
+        // SAFETY: the slot's memory was allocated in this context for pictures of `shape`, its rows
+        // `pitch` bytes apart. The slot is free, so nothing else writes it, and NVENC reads it on the
+        // same default stream, after the copy.
+        unsafe { picture.copy_to(s.device, s.pitch) }
     }
 
     /// Submits `slot`'s picture, or the end of the stream, with the context current.

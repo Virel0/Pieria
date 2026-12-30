@@ -15,6 +15,7 @@ use std::io;
 use pieria_core::Limits;
 use pieria_gpu::Gpu;
 use pieria_gpu::encode::{EncodeError, RateControl, Settings};
+use pieria_nvenc::GpuPicture;
 use pieria_vaapi::Picture;
 use pieria_vaapi::encode::{Codec as VaCodec, Given};
 
@@ -107,8 +108,10 @@ pub(crate) enum Room<'r> {
     Fixed(&'r mut [u8]),
     /// A buffer of a picture's size, which the picture's own may change places with.
     Buffer(&'r mut Vec<u8>),
-    /// Such a buffer, or for a picture lent on the GPU, the picture itself.
+    /// Such a buffer, or for a picture VA-API's decoder lent on the GPU, the picture itself.
     Lent(&'r mut Vec<u8>, &'r mut Option<Picture>),
+    /// The same of a picture NVDEC left on the GPU.
+    Nvidia(&'r mut Vec<u8>, &'r mut Option<GpuPicture>),
 }
 
 /// Fills a picture of the encoder's shape and says whether it did: no at the end of the
@@ -316,6 +319,8 @@ impl VideoEncoder for Vaapi {
 struct Nvenc {
     encoder: pieria_nvenc::NvidiaEncoder,
     picture: Vec<u8>,
+    /// Whether the first picture came in host memory, as all after it do then.
+    from_host: bool,
     gop: u32,
     packets: Vec<pieria_nvenc::Packet>,
 }
@@ -354,6 +359,7 @@ fn nvenc(
     Ok(Box::new(Nvenc {
         encoder,
         picture: vec![0; bytes],
+        from_host: false,
         gop: shape.gop,
         packets: Vec::new(),
     }))
@@ -370,15 +376,22 @@ impl VideoEncoder for Nvenc {
         let mut pictures = 0u32;
         self.packets.clear();
         while pictures < self.gop {
-            let filled = next(Room::Buffer(&mut self.picture))
+            let mut decoded = None;
+            let room = match self.from_host {
+                true => Room::Buffer(&mut self.picture),
+                false => Room::Nvidia(&mut self.picture, &mut decoded),
+            };
+            let filled = next(room)
                 .map_err(|e| Failure::new(5, format!("can't take a picture: {}", e.kind())))?;
             if !filled {
                 break;
             }
-            let pushed = if pictures == 0 {
-                self.encoder.push_idr(&self.picture, &mut self.packets)
-            } else {
-                self.encoder.push(&self.picture, &mut self.packets)
+            self.from_host = decoded.is_none();
+            let (idr, packets) = (pictures == 0, &mut self.packets);
+            let pushed = match &decoded {
+                Some(picture) => self.encoder.push_decoded(picture, idr, packets),
+                None if idr => self.encoder.push_idr(&self.picture, packets),
+                None => self.encoder.push(&self.picture, packets),
             };
             pushed.map_err(|e| nvenc_failure(&e))?;
             pictures += 1;

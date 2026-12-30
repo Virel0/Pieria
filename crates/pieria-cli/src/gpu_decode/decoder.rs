@@ -7,7 +7,8 @@ use pieria_gpu::decode::{DecodeError, Format, Stats};
 use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder, Vp9Decoder};
 use pieria_nvenc::nvdec::{
-    Av1Decoder as NvdecAv1Decoder, Vc1Decoder as NvdecVc1Decoder, Vp9Decoder as NvdecVp9Decoder,
+    Av1Decoder as NvdecAv1Decoder, Lending, Vc1Decoder as NvdecVc1Decoder,
+    Vp9Decoder as NvdecVp9Decoder,
 };
 
 use pieria_gpu::picture::burn::Overlays;
@@ -325,6 +326,30 @@ impl<'a> Decoder<'a> {
             Self::VaVp9(d) => d.set_lending(spare, Box::new(to)),
             Self::VaMpeg2(d) => d.set_lending(spare, Box::new(to)),
             Self::Hosted(d) => return d.set_lending(spare, Box::new(to)),
+            _ => return false,
+        }
+        true
+    }
+
+    /// Has NVDEC's decoders, their pictures not processed, leave them on the GPU, `of` a size, at `size`
+    /// and `depth` where they're given, and hand them to `to`; each then reaches the sink without
+    /// samples, right after. Whether it does: the other decoders' don't.
+    pub(crate) fn keep_on_nvidia(
+        &mut self,
+        (of, size, depth): ([u32; 2], Option<[u32; 2]>, Option<u8>),
+        to: impl FnMut(pieria_nvenc::GpuPicture) + 'static,
+    ) -> bool {
+        let lending = Lending {
+            of,
+            size,
+            depth,
+            to: Box::new(to),
+        };
+        match self {
+            Self::Nvdec(d) => d.set_lending(lending),
+            Self::NvVc1(d) => d.set_lending(lending),
+            Self::NvVp9(d) => d.set_lending(lending),
+            Self::Hosted(d) => return d.inner_mut().keep_on_nvidia((of, size, depth), lending.to),
             _ => return false,
         }
         true

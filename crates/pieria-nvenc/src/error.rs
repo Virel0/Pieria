@@ -37,6 +37,14 @@ pub enum Error {
     },
     /// The driver answered something Pieria doesn't accept: this.
     Driver(&'static str),
+    /// Pictures kept on the GPU aren't of the size they were said to have
+    /// ([`Lending::of`](crate::nvdec::Lending::of)).
+    OtherSize {
+        /// The size said.
+        said: [u32; 2],
+        /// The pictures' own.
+        found: [u32; 2],
+    },
     /// A size went past the [`Limits`](pieria_core::Limits).
     Limit(pieria_core::Error),
     /// Decoding stopped: the stream isn't one NVDEC decodes here, the driver reported a frame it
@@ -78,6 +86,10 @@ impl fmt::Display for Error {
                 write!(f, "{call} returned {name} ({status})")
             }
             Self::Driver(what) => write!(f, "the NVIDIA driver answered wrongly: {what}"),
+            Self::OtherSize {
+                said: [w, h],
+                found: [width, height],
+            } => write!(f, "pictures of {width}x{height}, not {w}x{h} as said"),
             Self::Limit(e) => write!(f, "past Pieria's limits: {e}"),
             Self::Decode(e) => e.fmt(f),
         }

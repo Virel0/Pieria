@@ -236,7 +236,7 @@ fn main() -> ExitCode {
 pub(crate) struct Failure {
     code: u8,
     message: String,
-    /// Whether a VA-API driver stopped it, or refused.
+    /// Whether a VA-API driver stopped it, or refused, or NVDEC's pictures can't stay on the GPU.
     driver: bool,
 }
 
@@ -249,7 +249,7 @@ impl Failure {
         }
     }
 
-    /// One a VA-API driver gave cause for, where `driver` says so.
+    /// One a VA-API driver gave cause for, or pictures kept on an NVIDIA GPU, where `driver` says so.
     pub(crate) fn by_driver(self, driver: bool) -> Self {
         Self { driver, ..self }
     }
