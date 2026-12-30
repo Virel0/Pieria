@@ -319,5 +319,18 @@ and in interpolation. The plan, in steps:
   `Frame::write_packed`, which writes NV12 or P010 from the picture as `write_planar` writes three
   planes; `pieria gpu-decode` takes it, as copying each finished picture for it cost a tenth of
   the cycles of decoding on that machine.
+- **SSSE3 for the 8-bit prediction filters, and less code** (decided 2026-12-29,
+  `docs/benchmarks/2026-12-29-h264-cpu-kernels.md`): on x86-64 the luma filters and chroma's
+  bilinear one need SSSE3, whose multiply-and-add of byte pairs halves their time. Two earlier
+  trials had found no gain and left it out. The SSE2 filters went, rather than keep a third set
+  beside the twins: a processor without SSSE3 runs the twins. A block with one reference and no
+  weights is filtered straight to its place in the picture. The filters are compiled for each
+  width, no longer for each size, and rows a plane's end cuts short are copied before the same
+  filter: with the decoder's busy code three times the instruction cache of a small processor, a
+  copy of a filter less is worth more than what it saved. A block of the 8x8 transform whose
+  levels add up to at most 14,000 is worked in 16 bits, where no sum can pass them; the bound is
+  worked out beside the code and tested on both sides. The arithmetic decoder looks up how far
+  its range moves up on x86-64. A step's cycles are compared over four orders of the functions,
+  as where the linker puts them alone moves the cycles by 1 %.
 
 Date: 2026-12-26
