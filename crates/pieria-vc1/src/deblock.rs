@@ -128,7 +128,11 @@ impl Picture<'_> {
             return self.mb(mbx, mby).map_or((0, 0), |m| m.chroma_mv);
         }
         let (bx, by) = (mbx * 2 + (blk & 1), mby * 2 + (blk >> 1));
-        let mv = self.mv.get(by * self.mb_w * 2 + bx).copied().unwrap_or_default();
+        let mv = self
+            .mv
+            .get(by * self.mb_w * 2 + bx)
+            .copied()
+            .unwrap_or_default();
         (mv.x, mv.y)
     }
 

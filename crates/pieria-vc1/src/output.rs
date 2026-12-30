@@ -43,12 +43,22 @@ pub struct Picture<'a> {
     ///
     /// [`Decoder::set_tag`]: crate::Decoder::set_tag
     pub tag: Option<u64>,
+    /// The entry point's `RANGE_MAPY` and `RANGE_MAPUV`, where it has them: the samples are
+    /// scaled by them already unless [`Decoder::leave_range_mapping`] was called.
+    ///
+    /// [`Decoder::leave_range_mapping`]: crate::Decoder::leave_range_mapping
+    pub range_map: [Option<u8>; 2],
     planes: [&'a [u8]; 3],
     stride: [usize; 3],
 }
 
 impl<'a> Picture<'a> {
-    pub(crate) fn new(meta: &Meta, planes: [&'a [u8]; 3], frame: &Frame) -> Self {
+    pub(crate) fn new(
+        meta: &Meta,
+        range_map: [Option<u8>; 2],
+        planes: [&'a [u8]; 3],
+        frame: &Frame,
+    ) -> Self {
         Self {
             kind: meta.kind,
             coding: meta.coding,
@@ -58,6 +68,7 @@ impl<'a> Picture<'a> {
             repeat_frames: meta.repeat_frames,
             concealed: meta.concealed,
             tag: meta.tag,
+            range_map,
             planes,
             stride: frame.stride,
         }

@@ -79,6 +79,8 @@ pub struct Decoder {
     /// A picture's samples changed on their way out (range reduction or mapping).
     scratch: Frame,
     tag: Option<u64>,
+    /// Whether the entry point's range mapping is left to the caller.
+    unmapped: bool,
     stats: Stats,
 }
 
@@ -98,6 +100,13 @@ impl Decoder {
     /// they came from: the pictures they start carry it when given out.
     pub fn set_tag(&mut self, tag: Option<u64>) {
         self.tag = tag;
+    }
+
+    /// Leaves the entry point's range mapping (clauses 6.2.15 and 6.2.16) to the caller:
+    /// pictures then come out as decoded, each naming the mapping in
+    /// [`Picture::range_map`]. Otherwise the decoder scales each picture as it goes out.
+    pub fn leave_range_mapping(&mut self) {
+        self.unmapped = true;
     }
 
     /// What the decoder has done so far.
@@ -476,9 +485,15 @@ impl Decoder {
             return;
         };
         self.stats.frames += 1;
+        let mut meta = *meta;
+        let range_map = std::mem::take(&mut meta.range_map);
+        if !self.unmapped {
+            meta.range_map = range_map;
+        }
+        let meta = &meta;
         let changed = crate::range::on_the_way_out(frame, meta, &mut self.scratch);
         let source = if changed { &self.scratch } else { frame };
         let planes = [source.plane(0).0, source.plane(1).0, source.plane(2).0];
-        out(&Picture::new(meta, planes, frame));
+        out(&Picture::new(meta, range_map, planes, frame));
     }
 }
