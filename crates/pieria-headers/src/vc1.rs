@@ -20,8 +20,9 @@ mod picture;
 pub use bitplane::Plane;
 pub use metadata::{SequenceLayer, SimpleMain, StructC, parse_sequence_layer, parse_struct_c};
 pub use picture::{
-    Coding, Dquant, FrameCoding, MvMode, PictureHeader, PictureType, Planes, SliceHeader,
-    is_shown_early, parse_picture, parse_slice,
+    Coding, Dquant, FieldFrame, FieldHeader, FrameCoding, MvMode, PictureHeader, PictureType,
+    Planes, SliceHeader, is_shown_early, parse_field, parse_field_frame, parse_field_slice,
+    parse_picture, parse_slice,
 };
 
 /// The start code suffix of a sequence header (annex E, table 256).

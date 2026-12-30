@@ -1,9 +1,11 @@
 //! VC-1's picture headers, as a decoder that reads no picture layer itself takes them (VA-API):
 //! the progressive picture layer of every profile (SMPTE ST 421:2013, clause 7.1.1, tables 16 to
 //! 24), the Advanced profile's interlaced frame pictures (9.1.1, tables 82 to 84), its slice
-//! header (7.1.2, table 26), and the bitplanes in them (8.7). Interlaced field pictures are
-//! refused, as is a picture past its data. Where the macroblock layer starts is kept: a decoder
-//! is handed the picture from there.
+//! header (7.1.2, table 26), and the bitplanes in them (8.7). [`parse_picture`] refuses
+//! interlaced field pictures, as the decoders that take its values do; a decoder that reads
+//! them takes the pair's shared fields with [`parse_field_frame`] and each field's header with
+//! [`parse_field`] (tables 85 to 89). A picture past its data is refused. Where the macroblock
+//! layer starts is kept: a decoder is handed the picture from there.
 
 use pieria_bits::BitReader;
 use pieria_core::{Error, Limits};
@@ -12,7 +14,10 @@ use super::bitplane::{self, Plane};
 use super::{EntryPoint, Profile, Sequence, SimpleMain};
 use crate::invalid;
 
+mod fields;
 mod layers;
+
+pub use fields::{FieldFrame, FieldHeader, parse_field, parse_field_frame, parse_field_slice};
 
 /// What reading a picture header depends on: the sequence's and entry point's flags (or a
 /// Simple or Main stream's `STRUCT_C`), and the coded size the pictures have.
@@ -123,6 +128,24 @@ impl Coding {
     pub fn macroblocks(&self) -> (u32, u32) {
         (self.size.0.div_ceil(16), self.size.1.div_ceil(16))
     }
+
+    /// The macroblocks across and down one field of an interlaced field picture, which has
+    /// every other line of the frame.
+    pub fn field_macroblocks(&self) -> (u32, u32) {
+        (
+            self.size.0.div_ceil(16),
+            self.size.1.div_ceil(2).div_ceil(16),
+        )
+    }
+
+    /// The coding as one field's header is read with: the height that of a field's whole
+    /// macroblocks, so that its bitplanes have a field's rows.
+    pub(super) fn of_field(&self) -> Self {
+        Self {
+            size: (self.size.0, self.field_macroblocks().1 * 16),
+            ..*self
+        }
+    }
 }
 
 /// A picture's type (`PTYPE`, tables 33 to 35).
@@ -142,7 +165,8 @@ pub enum PictureType {
     Skipped,
 }
 
-/// How a frame is coded (`FCM`, table 41); interlaced field pictures are refused.
+/// How a frame is coded (`FCM`, table 41). [`parse_picture`] refuses interlaced field
+/// pictures; [`parse_field`] reads them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FrameCoding {
     /// A progressive frame.
@@ -150,6 +174,8 @@ pub enum FrameCoding {
     Progressive,
     /// An interlaced frame, its macroblocks frame or field coded.
     FrameInterlace,
+    /// An interlaced frame coded as two field pictures.
+    FieldInterlace,
 }
 
 /// A motion vector mode (`MVMODE` and `MVMODE2`, tables 46 to 50), numbered as VA-API's
@@ -202,6 +228,8 @@ pub struct Planes {
     pub directmb: Option<Plane>,
     /// `SKIPMB`, P and B pictures.
     pub skipmb: Option<Plane>,
+    /// `FORWARDMB`, B field pictures.
+    pub forwardmb: Option<Plane>,
 }
 
 /// A picture header's fields as a decoder takes them; those a picture type lacks keep their
@@ -271,6 +299,8 @@ pub struct PictureHeader {
     pub dquant: Dquant,
     /// The bitplanes.
     pub planes: Planes,
+    /// What a field picture's header has besides; None for a frame's.
+    pub field: Option<FieldHeader>,
     /// The header's length in bits from the start of the data read: where the macroblock layer
     /// starts.
     pub header_bits: u64,
@@ -391,3 +421,6 @@ fn plane(r: &mut BitReader<'_>, c: &Coding) -> Result<Plane, Error> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod field_tests;
