@@ -27,9 +27,35 @@ stream, decoded or encoded audio and video. Every file it reads is treated as ho
 - **No panics on input.** Outside tests, code may not unwrap, expect, panic or index without a
   check; sizes and offsets use checked arithmetic; memory, element counts, nesting and run time
   are capped by limits the app can tighten.
-- **Unsafe code** is forbidden everywhere except the GPU and platform crates, where each use
-  carries a comment saying why it holds.
+- **Unsafe code** is used in four places, where each use carries a comment saying why it holds:
+  the crates that call graphics drivers (`pieria-gpu`, `pieria-vaapi`, `pieria-nvenc`), the vector
+  code of codecs and scaling (their `simd` modules), the picture memory that decoding threads
+  share, and `pieria-lock`'s calls to the kernel. Every other crate forbids it, as does the command
+  itself.
 - **Fuzzing.** Every parser and decoder has a fuzz target, and each crash found becomes a test.
 - **No DRM.** Copy-protected media is refused, never decrypted.
 - **Dependencies** are few, pinned, permissively licensed, free of telemetry, and checked in CI
   against RustSec's advisory database.
+
+## The command's lock
+
+On Linux, the `pieria` command locks itself in before it reads a byte of a file
+([`docs/decisions/locked-in.md`](docs/decisions/locked-in.md)). If a hostile file does turn a
+decoder, what it can reach is this:
+
+| | Covered | Not covered |
+|---|---|---|
+| Files | It opens only the job's inputs (to read) and outputs. | Whether other files exist, their sizes and times. In a folder the job writes in, every file. |
+| Network | No socket of any kind. | |
+| Programs | None can be started, and no other process read or traced. | |
+| Privileges | None can be gained. | |
+| GPU jobs | As above, but the driver's files can be read and its devices used. | The kernel's own graphics driver, which the job talks to. |
+| Memory, time | | Pieria's limits, not the lock, cap these. |
+
+- The files need Linux 6.2 or later with Landlock turned on (5.13 or later for all but emptying a
+  file). The rest needs seccomp, which containers usually allow.
+- `pieria lock` prints which parts are on where it runs. Where a part is missing, commands run
+  without it; `pieria --require-lock COMMAND ...` refuses to instead, with status 6.
+- On other systems nothing is locked, and `pieria lock` says so.
+- **The library crates lock nothing**, as a lock would hold the app that calls them too. For files
+  from people you don't trust, run `pieria` as a process of its own.

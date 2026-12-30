@@ -19,6 +19,8 @@ For example, `pieria probe FILE` prints a JSON report of the file and its stream
   what to show ([`SECURITY.md`](SECURITY.md)).
 - Every file is treated as hostile: no panics on input, limits on what a file can make large,
   fuzzing for every parser.
+- On Linux the command locks itself in before it reads a file: no other files, no network, no
+  programs ([`docs/decisions/locked-in.md`](docs/decisions/locked-in.md)).
 - Video work goes to the GPU first, on NVIDIA, AMD and Intel.
 - The rules and the reasons for them are in [`docs/decisions/`](docs/decisions).
 

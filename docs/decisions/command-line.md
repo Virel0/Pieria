@@ -152,6 +152,10 @@ depth, and `segments`, `pictures`, `video_bytes`, `audio_frames` and `wall_secon
 processor's H.265 encoder keep up with playing, with `--encoder cpu` and a `--bitrate`; `usual` is
 the default.
 
+On Linux the command locks itself in before it reads a file (`locked-in.md`). `pieria lock` prints
+which parts of the lock are on, as one line of JSON, and `--require-lock` before any command gives
+status 6, which nothing else does, unless all of them are.
+
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
 ffprobe or ffmpeg. The subtitle and font commands take the places of Melete's ffmpeg runs one
