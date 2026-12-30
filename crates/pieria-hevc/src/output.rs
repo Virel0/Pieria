@@ -146,7 +146,8 @@ pub struct Stats {
     /// Pictures the decoded picture buffer refused: they aren't decoded or output.
     pub dropped_pictures: u64,
     /// Slice segments whose reference lists name pictures that aren't there: lost, or before
-    /// the picture the stream started at. They predict from a grey picture instead.
+    /// the picture the stream started at. They predict from the
+    /// nearest decoded reference instead, or the last picture decoded.
     pub missing_references: u64,
 }
 
