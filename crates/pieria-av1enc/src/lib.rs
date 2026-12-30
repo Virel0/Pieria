@@ -39,6 +39,7 @@ mod quant;
 mod rate;
 mod restore;
 mod search;
+mod signal;
 #[allow(unsafe_code)]
 mod simd;
 mod tables;
@@ -50,10 +51,11 @@ mod transform;
 pub mod twins;
 mod write;
 
-pub use encoder::{Encoded, Encoder, Picture, Settings};
+pub use encoder::{Encoded, Encoder, Picture, Settings, default_threads};
 pub use gop::Gop;
 pub use ivf::{ivf_frame_header, ivf_header};
 pub use preset::Preset;
 pub use rate::Rate;
+pub use signal::Signal;
 pub use tiles::{Spacing, Tiling};
 pub use tools::Tools;

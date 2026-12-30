@@ -9,6 +9,7 @@ use crate::encoder::{Coded, Encoded, Encoder, Picture, Previous, Settings};
 use crate::plane::Plane;
 use crate::preset::Preset;
 use crate::rate::{Controller, Rate};
+use crate::signal::Signal;
 use crate::tiles::Tiling;
 use crate::tools::Tools;
 
@@ -102,6 +103,18 @@ impl Gop {
     pub fn with_reconstruction(mut self) -> Self {
         self.encoder = self.encoder.with_reconstruction();
         self
+    }
+
+    /// The sequence whose headers say `signal` of the pictures, as [`Encoder::with_signal`] does.
+    pub fn with_signal(mut self, signal: Signal) -> Result<Self, Error> {
+        self.encoder = self.encoder.with_signal(signal)?;
+        Ok(self)
+    }
+
+    /// Has the next picture be a key frame, whatever is left of the interval, which counts from
+    /// it.
+    pub fn start_group(&mut self) {
+        self.since_key = self.key_interval;
     }
 
     /// The encoder, for its sequence header and configuration record.
