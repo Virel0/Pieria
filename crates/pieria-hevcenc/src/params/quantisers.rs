@@ -10,9 +10,9 @@ const DENSE: u64 = 8;
 
 /// What a live stream takes to encode, in luma samples a second, each bit a second counted as the
 /// time of so many: up to where there is time to spare, and from where on there is the least. A
-/// stream of 24 pictures a second comes to these with 1280x544 at 3 Mbit/s and with 1920x1080 at 6.
+/// stream of 24 pictures a second comes to these with 640x360 at 0.9 Mbit/s and with 1920x1080 at 6.
 const BIT: u64 = 5;
-const EASY: u64 = 30_000_000;
+const EASY: u64 = 10_000_000;
 const HARD: u64 = 80_000_000;
 
 /// The most [`Shape::haste`].

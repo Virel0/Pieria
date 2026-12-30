@@ -204,7 +204,8 @@ fn a_live_stream_is_in_more_haste_the_larger_it_is_and_the_more_bits_it_has() {
     };
     let film = [24, 1];
     let of = [2_000_000, 4_000_000, 6_100_000, 1 << 40].map(|b| haste([1920, 1080], film, b));
-    assert_eq!(of, [23, 31, 40, 40]);
-    assert_eq!(haste([1280, 720], film, 1_000_000), 0);
+    assert_eq!(of, [28, 34, 40, 40]);
+    assert_eq!(haste([1280, 720], film, 4_000_000), 18);
+    assert_eq!(haste([640, 360], film, 500_000), 0);
     assert_eq!(haste([1920, 1080], [60, 1], 1), 40);
 }
