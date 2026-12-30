@@ -8,7 +8,7 @@ use pieria_hevcenc as h265;
 
 use crate::Failure;
 use crate::transcode::encode::Decoded;
-use crate::transcode::encoders::{Shape, VideoCodec, Wanted, rate_control};
+use crate::transcode::encoders::{Choice, LIVE, Shape, VideoCodec, Wanted, rate_control};
 
 /// The most B pictures in a row, and how many pictures a decoder then holds back at most to show
 /// them in order: the middle one of three is coded before the two beside it.
@@ -27,7 +27,7 @@ pub(crate) fn encodes(codec: VideoCodec, depth: u8) -> bool {
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Settings {
     H264(h264::Settings, h264::Signal),
-    H265(h265::Settings, h265::Described),
+    H265(h265::Settings, h265::Speed, h265::Described),
 }
 
 /// A picture encoded: its access unit, its place among those given, and whether it's a key picture.
@@ -155,7 +155,12 @@ impl Settings {
                 reconstruction: false,
                 sample_aspect_ratio: shape.aspect,
             };
-            return Ok(Self::H265(settings, h265::Described::default()));
+            let speed = if wanted.choice == Choice::Cpu && wanted.quality_level == LIVE {
+                h265::Speed::Live
+            } else {
+                h265::Speed::Usual
+            };
+            return Ok(Self::H265(settings, speed, h265::Described::default()));
         }
         let settings = h264::Settings {
             width,
@@ -187,7 +192,7 @@ impl Settings {
                     siting: described.siting,
                 }
             }
-            Self::H265(_, said) => *said = described,
+            Self::H265(.., said) => *said = described,
         }
     }
 
@@ -211,10 +216,11 @@ impl Settings {
                 let threads = threads.unwrap_or_else(h264::default_threads);
                 h264::encode_described(settings, signal, threads, &limits, |encoder| job(encoder))
             }
-            Self::H265(settings, described) => {
+            Self::H265(settings, speed, described) => {
                 let threads = threads.unwrap_or_else(h265::default_threads);
                 h265::encode(settings, threads, &limits, |encoder| {
                     encoder.describe(described)?;
+                    encoder.set_speed(speed)?;
                     job(encoder)
                 })
             }

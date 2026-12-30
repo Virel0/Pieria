@@ -188,7 +188,7 @@ const USAGE: &str = "usage: pieria probe FILE
                         [--format ts|fmp4] [--offset-ms MS]
                         [--api auto|vulkan|vaapi|nvdec|cpu]
                         [--encoder auto|vulkan|vaapi|nvenc|cpu]
-                        [--quality-level L]
+                        [--quality-level L] [--speed usual|live]
                         [--preset p1..p7] [--device N] [--scale WxH | --height H]
                         [--filter bilinear|bicubic] [--depth 8|10] [--matrix bt709|bt601]
                         [--tonemap sdr|N] [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
