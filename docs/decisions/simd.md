@@ -69,6 +69,9 @@ shows a gain, and only under these rules:
   (`h264-shared-planes.md`).
   Decided 2026-12-29: VP9's frames handed on as NV12 or P010 are written so as well, as AV1's
   are (`docs/benchmarks/2026-12-29-vp9-cpu-low-power.md`).
+  Decided 2026-12-29: so are MPEG-4 Part 2's frames of 2^20 luma samples or more, which later
+  pictures are predicted from, eight macroblocks at a time with a fence for each plane, all before
+  their row is said to be there (`docs/benchmarks/2026-12-29-mpeg4-part2-low-power.md`).
   Decided 2026-12-26, for HEVC's finished pictures (`docs/benchmarks/2026-12-26-hevc-cpu-films.md`):
   one fence for a block of lines, not one a line, as a fence waits for every store before it;
   only whole 64-byte cache lines are stored this way, since one stored in part goes to memory

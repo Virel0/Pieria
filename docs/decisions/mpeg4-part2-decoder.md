@@ -35,6 +35,13 @@ check against.
 Why: DivX and Xvid in AVI are among the oldest files a video library holds, and few of today's devices
 play them, so they need decoding to be converted. Decoding is on the processor because current GPUs have
 dropped the format, and its pictures are small enough for a processor. Speed and memory are in
-`docs/benchmarks/2026-12-28-mpeg4-part2.md`.
+`docs/benchmarks/2026-12-28-mpeg4-part2.md` and, since the changes below, in
+`docs/benchmarks/2026-12-29-mpeg4-part2-low-power.md`.
+
+**Whole macroblocks.** Decided 2026-12-29: on x86-64 a macroblock whose vectors stay inside the picture is
+predicted, luma and chroma, and its residual added, in one call of `pieria-mpeg2`'s `parts`, with a twin
+that makes it block by block. Frames of 2^20 luma samples or more are made eight macroblocks at a time in
+a buffer and stored past the caches (`simd.md`). Why: on a low-power processor the calls between the steps
+cost more than the steps, and an HD frame is larger than its caches. Every sample stays as it was.
 
 Date: 2026-12-28
