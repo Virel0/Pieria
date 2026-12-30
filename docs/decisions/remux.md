@@ -4,7 +4,8 @@ ffmpeg's placement and times as observed (`docs/observations/remux-timing.md`): 
 times on the file's timeline after Matroska's codec delay and MP4's edit list; decode times as
 MP4 stores them, or for Matroska worked out from the frames held back; frames placed in
 decode-time order, a segment starting at its keyframe. Inputs are Matroska and MP4, the only
-files Melete copies from, as their index says where each keyframe is. A copy that starts at a
+files Melete copies from, as their index says where each keyframe is; AVI (`avi-copy.md`) and ASF
+(`asf-reader.md`) are read too. A copy that starts at a
 later segment reads from that keyframe's cluster or sample, and gives the segment the frames a
 copy from the start does, with the same times but for counted audio (below). Where ffmpeg's own
 restart doesn't (open groups of pictures in Matroska, and the decode times it gives the frames
