@@ -25,15 +25,16 @@
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
 //! where the machine has no GPU interface at all; H.264 of the kinds no GPU takes
 //! ([`cpu::deep`]) always on it, and MPEG-2 but through VA-API where its driver encodes it and
-//! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
+//! takes the stream, or NVDEC as below, their pictures processed on the encoder's GPU's Vulkan device;
 //! VP9 through a driver it was seen to decode exactly through, as `gpu-decode` chooses one, or
 //! else on the processor; VP8 always on the processor;
 //! VC-1's Advanced profile through NVDEC where NVIDIA's libraries load ([`vc1`]); AV1, H.264,
-//! H.265 and VP9 through NVDEC first with `--encoder nvenc`, where their pictures can stay on the GPU. `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
+//! H.265, VP9 and MPEG-2 (its Main and Simple profiles) through NVDEC first with `--encoder nvenc`,
+//! where their pictures can stay on the GPU. `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
 //! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
 //! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
 //! The processor decodes H.264, H.265, AV1, VP8 and VP9, NVDEC
-//! AV1, H.264, H.265, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
+//! AV1, H.264, H.265, MPEG-2, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -117,7 +118,7 @@ use serde::Serialize;
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::hosted::{Buffers, depth_of};
-use crate::gpu_decode::nvdec::{Api, with_decoder};
+use crate::gpu_decode::nvdec::{Api, with_decoder, with_mpeg2};
 use crate::gpu_decode::process::Wanted;
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice;
@@ -365,6 +366,8 @@ fn run_threads(
     } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
         let node = setup::node_beside(o, encoding_on).flatten();
         vaapi::with_decoder((input.codec, node), &limits, run)
+    } else if (input.codec, api) == (Codec::Mpeg2, Api::Nvdec) {
+        with_mpeg2(o.encoder.device, &limits, run)
     } else {
         let (apis, device) = ((o.api, api), o.encoder.device);
         let device = vp9_choice::settled_device(apis, input.codec, device, &limits)?;

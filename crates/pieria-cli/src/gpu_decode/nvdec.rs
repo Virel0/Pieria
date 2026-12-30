@@ -1,6 +1,6 @@
 //! Choosing the interface for `pieria gpu-decode`: `--api` names the one a stream is decoded
 //! through, Vulkan Video, VA-API (H.264, H.265, VC-1 and VP9, [`super::vaapi`]), NVIDIA's NVDEC
-//! (AV1, H.264, H.265, VC-1 and VP9) or the processor (H.264, H.265 and AV1, and VP9 under `auto`,
+//! (AV1, H.264, H.265, VC-1 and VP9, and MPEG-2 for `transcode` alone, [`with_mpeg2`]) or the processor (H.264, H.265 and AV1, and VP9 under `auto`,
 //! [`super::cpu`]).
 
 use std::cell::OnceCell;
@@ -8,7 +8,9 @@ use std::cell::OnceCell;
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
-use pieria_nvenc::nvdec::{Av1Decoder, H264Decoder, HevcDecoder, Vc1Decoder, Vp9Decoder};
+use pieria_nvenc::nvdec::{
+    Av1Decoder, H264Decoder, HevcDecoder, Mpeg2Decoder, Vc1Decoder, Vp9Decoder,
+};
 use pieria_vaapi::Vaapi;
 
 use super::cpu;
@@ -51,7 +53,7 @@ impl Api {
 /// codec it doesn't decode in Pieria. Pieria's own choice is Vulkan Video first: NVDEC takes an
 /// AV1 stream over only where Vulkan Video can't decode it or stops partway
 /// (docs/decisions/nvdec.md), and decodes H.264, H.265 and VC-1 only when asked for
-/// (docs/decisions/gpu-vc1-decode.md).
+/// (docs/decisions/gpu-vc1-decode.md). MPEG-2 is `transcode`'s to send there ([`with_mpeg2`]).
 pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Nvdec, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Err(Failure::new(
@@ -63,8 +65,8 @@ pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     }
 }
 
-/// An NVDEC decoder of `codec` (AV1, H.264, H.265, VC-1 or VP9) on the CUDA device numbered `device` (0 if none
-/// is named).
+/// An NVDEC decoder of `codec` (AV1, H.264, H.265, MPEG-2, VC-1 or VP9) on the CUDA device numbered
+/// `device` (0 if none is named).
 pub(crate) fn decoder(
     codec: Codec,
     device: Option<usize>,
@@ -77,8 +79,25 @@ pub(crate) fn decoder(
         Codec::Vp9 => Ok(Decoder::NvVp9(Box::new(Vp9Decoder::new(device, limits)))),
         Codec::H264 => Ok(Decoder::NvH264(Box::new(H264Decoder::new(device, limits)))),
         Codec::H265 => Ok(Decoder::NvH265(Box::new(HevcDecoder::new(device, limits)))),
+        Codec::Mpeg2 => Ok(Decoder::NvMpeg2(Box::new(Mpeg2Decoder::new(
+            device, limits,
+        )))),
         _ => Ok(Decoder::Nvdec(Box::new(Av1Decoder::new(device, limits)))),
     }
+}
+
+/// Runs `body` with NVDEC's MPEG-2 decoder on `device`, as [`decoder`] opens it, its pictures processed
+/// as [`open_decoder`]'s are.
+pub(crate) fn with_mpeg2<R>(
+    device: Option<usize>,
+    limits: &Limits,
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    let gpu = OnceCell::new();
+    let nvdec = decoder(Codec::Mpeg2, device, limits)?;
+    body(&mut Decoder::Hosted(Box::new(Hosted::new(
+        nvdec, &gpu, limits,
+    ))))
 }
 
 /// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's own on the

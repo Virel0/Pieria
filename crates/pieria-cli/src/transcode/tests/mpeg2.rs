@@ -140,6 +140,69 @@ fn no_gpu_interface_takes_mpeg2() {
     }
 }
 
+/// What the probe says of the first video stream of the test file `name`.
+fn probed(name: &str) -> (Codec, pieria_probe::Video) {
+    let source = open(&files().join(name).into_os_string()).unwrap();
+    let report = pieria_probe::probe(&source, &Limits::default()).unwrap();
+    let (stream, codec) = video_stream(&report, 0).unwrap();
+    let Details::Video(details) = &stream.details else {
+        panic!("no video in {name}")
+    };
+    (codec, details.clone())
+}
+
+#[test]
+fn nvdec_named_decodes_the_main_and_simple_profiles_alone() {
+    let name = "mpeg2-open-gop-176x144.mkv";
+    let (codec, main) = probed(name);
+    assert_eq!((codec, main.profile), (Codec::Mpeg2, Some(4)));
+    let through = |details: &pieria_probe::Video, extra: &str| {
+        let o = options_for(name, extra);
+        setup::decoding(&o, &o.processing, (codec, details), (8, [24, 1], 152))
+    };
+    let nvdec = "--codec h264 --qp 30 --api nvdec --encoder";
+    let [nvenc, cpu] = ["nvenc", "cpu"].map(|e| format!("{nvdec} {e}"));
+    assert_eq!(through(&main, &nvenc).unwrap(), (Api::Nvdec, None));
+    let (api, encoder) = through(&main, &cpu).unwrap();
+    assert_eq!((api, encoder), (Api::Nvdec, Some(Placement::Processor)));
+    // The Simple profile, the High one, and MPEG-1, which has none (H.262, Table 8-2).
+    let of = |profile| {
+        let mut details = main.clone();
+        details.profile = profile;
+        through(&details, &nvenc).map_err(|f| (f.code, f.message))
+    };
+    assert_eq!(of(Some(5)).unwrap(), (Api::Nvdec, None));
+    for profile in [Some(1), None] {
+        let (code, message) = of(profile).unwrap_err();
+        assert_eq!(code, 4, "{profile:?}");
+        assert!(message.contains("Main and Simple"), "{message}");
+    }
+}
+
+#[test]
+fn auto_has_nvdec_decode_mpeg2_only_beside_nvenc() {
+    let nothing = Wanted::default();
+    let beside = |(codec, details): &(Codec, pieria_probe::Video), encoder: &str| {
+        let extra = format!("--codec h264 --qp 30 --encoder {encoder}");
+        let o = options_for("mpeg2-open-gop-176x144.mkv", &extra);
+        // The range isn't told, and the depth is always 8.
+        let of = ([details.width, details.height], Some(8), false);
+        beside_nvenc(&o, (*codec, details), &nothing, of).is_some()
+    };
+    for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
+        let stream = probed(name);
+        assert!(beside(&stream, "nvenc"), "{name}");
+        for encoder in ["auto", "vulkan", "vaapi", "cpu"] {
+            assert!(!beside(&stream, encoder), "{name}, {encoder}");
+        }
+    }
+    // 4:2:2, and MPEG-1.
+    let (codec, mut details) = probed("mpeg2-open-gop-176x144.mkv");
+    details.profile = None;
+    assert!(!beside(&(codec, details), "nvenc"));
+    assert!(!beside(&probed("mpeg2-422-176x144.mkv"), "nvenc"));
+}
+
 #[test]
 fn scaling_goes_beside_the_encoder_and_only_under_the_processor() {
     let o = options_for(

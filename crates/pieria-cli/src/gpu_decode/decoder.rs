@@ -8,8 +8,8 @@ use pieria_gpu::picture::Process;
 use pieria_gpu::{Av1Decoder, H264Decoder, HevcDecoder, Vp9Decoder};
 use pieria_nvenc::nvdec::{
     Av1Decoder as NvdecAv1Decoder, H264Decoder as NvdecH264Decoder,
-    HevcDecoder as NvdecHevcDecoder, Lending, Vc1Decoder as NvdecVc1Decoder,
-    Vp9Decoder as NvdecVp9Decoder,
+    HevcDecoder as NvdecHevcDecoder, Lending, Mpeg2Decoder as NvdecMpeg2Decoder,
+    Vc1Decoder as NvdecVc1Decoder, Vp9Decoder as NvdecVp9Decoder,
 };
 
 use pieria_gpu::picture::burn::Overlays;
@@ -40,6 +40,7 @@ pub(crate) enum Decoder<'a> {
     NvVp9(Box<NvdecVp9Decoder>),
     NvH264(Box<NvdecH264Decoder>),
     NvH265(Box<NvdecHevcDecoder>),
+    NvMpeg2(Box<NvdecMpeg2Decoder>),
     /// A decoder that hands its pictures on in host memory, NVDEC's or the processor's, whose
     /// pictures may be processed on their way out.
     Hosted(Box<Hosted<'a>>),
@@ -64,6 +65,7 @@ macro_rules! either {
             Decoder::NvVp9($d) => $call,
             Decoder::NvH264($d) => $call,
             Decoder::NvH265($d) => $call,
+            Decoder::NvMpeg2($d) => $call,
             Decoder::Hosted($d) => $call,
             Decoder::Cpu($d) => $call,
         }
@@ -78,6 +80,7 @@ impl Backend for Decoder<'_> {
             Self::NvVp9(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvH264(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvH265(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
+            Self::NvMpeg2(d) => d.push(nal, sink).map_err(|e| nvdec::failure(e).into()),
             Self::Hosted(d) => d.push(nal, sink),
             Self::H264(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.push(nal, sink).map_err(|e| failure(e).into()),
@@ -98,6 +101,7 @@ impl Backend for Decoder<'_> {
             Self::NvVp9(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvH264(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::NvH265(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
+            Self::NvMpeg2(d) => d.finish(sink).map_err(|e| nvdec::failure(e).into()),
             Self::Hosted(d) => d.finish(sink),
             Self::H264(d) => d.finish(sink).map_err(|e| failure(e).into()),
             Self::H265(d) => d.finish(sink).map_err(|e| failure(e).into()),
@@ -139,7 +143,8 @@ impl<'a> Decoder<'a> {
             | Self::NvVc1(_)
             | Self::NvVp9(_)
             | Self::NvH264(_)
-            | Self::NvH265(_) => "nvdec",
+            | Self::NvH265(_)
+            | Self::NvMpeg2(_) => "nvdec",
             Self::Hosted(d) => d.api(),
             Self::Cpu(_) => "cpu",
         }
@@ -174,6 +179,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::NvH264(_)
             | Self::NvH265(_)
+            | Self::NvMpeg2(_)
             | Self::Hosted(_)
             | Self::Cpu(_) => None,
         }
@@ -213,6 +219,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::NvH264(_)
             | Self::NvH265(_)
+            | Self::NvMpeg2(_)
             | Self::Cpu(_) => Err(DecodeError::Unsupported(
                 "only Vulkan Video's decoders and NVDEC's process pictures".to_owned(),
             )),
@@ -237,6 +244,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::NvH264(_)
             | Self::NvH265(_)
+            | Self::NvMpeg2(_)
             | Self::Cpu(_) => {
                 return Err(DecodeError::Unsupported(
                     "only Vulkan Video's decoders and NVDEC's burn subtitles in".to_owned(),
@@ -290,6 +298,7 @@ impl<'a> Decoder<'a> {
             Self::NvVp9(d) => d.set_tag(tag),
             Self::NvH264(d) => d.set_tag(tag),
             Self::NvH265(d) => d.set_tag(tag),
+            Self::NvMpeg2(d) => d.set_tag(tag),
             Self::Nvdec(d) => d.set_tag(tag),
             Self::Hosted(d) => d.set_tag(tag),
         }
@@ -327,7 +336,8 @@ impl<'a> Decoder<'a> {
             | Self::NvVc1(_)
             | Self::NvVp9(_)
             | Self::NvH264(_)
-            | Self::NvH265(_) => {}
+            | Self::NvH265(_)
+            | Self::NvMpeg2(_) => {}
             Self::Cpu(d) => d.set_wanted(wanted),
             Self::Hosted(d) => d.inner_mut().set_wanted(wanted),
         }
@@ -400,6 +410,7 @@ impl<'a> Decoder<'a> {
             Self::NvVp9(d) => d.set_lending(lending),
             Self::NvH264(d) => d.set_lending(lending),
             Self::NvH265(d) => d.set_lending(lending),
+            Self::NvMpeg2(d) => d.set_lending(lending),
             Self::Hosted(d) => return d.inner_mut().keep_on_nvidia((of, size, depth), lending.to),
             _ => return false,
         }
@@ -424,6 +435,7 @@ impl<'a> Decoder<'a> {
             | Self::NvVp9(_)
             | Self::NvH264(_)
             | Self::NvH265(_)
+            | Self::NvMpeg2(_)
             | Self::Cpu(_) => None,
         }
     }

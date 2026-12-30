@@ -1,4 +1,4 @@
-//! MPEG-2 decoded, scaled and encoded by one VA-API driver.
+//! MPEG-2 decoded, scaled and encoded by one GPU: through a VA-API driver, or NVDEC and NVENC.
 
 use super::*;
 
@@ -71,4 +71,42 @@ fn widens_eight_bits_through_vaapi_alone() {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+/// Beside NVENC, NVDEC decodes MPEG-2 and scales it, named or not: every frame once, at its time, the
+/// B-pictures before a later start left out.
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn transcodes_mpeg2_through_nvdec_beside_nvenc() {
+    let (list, starts) = ("0,300000000,600000000", [0, 300 * MS, 600 * MS]);
+    for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
+        for extra in [&[][..], &["--api", "nvdec"], &["--height", "72"]] {
+            let nvenc = ["--codec", "h264", "--qp", "30", "--encoder", "nvenc"];
+            let args = [&nvenc[..], extra].concat();
+            let (dir, summary) = run("mpeg2-nv", name, list, &args);
+            assert_eq!((summary.decode_api, summary.pictures), ("nvdec", 24));
+            check_ts(&dir, name, &starts, 0, false);
+            let _ = std::fs::remove_dir_all(dir);
+            let from = [&args[..], &["--from", "1"]].concat();
+            let (later, summary) = run("mpeg2-nv-later", name, list, &from);
+            assert_eq!(summary.decode_api, "nvdec", "{name}");
+            check_ts(&later, name, &starts, 1, false);
+            let _ = std::fs::remove_dir_all(later);
+        }
+    }
+}
+
+/// What NVDEC isn't given under `auto`, the processor decodes for NVENC.
+#[test]
+#[ignore = "needs an NVIDIA GPU and driver"]
+fn mpeg1_stays_on_the_processor_beside_nvenc() {
+    let args = ["--codec", "h264", "--qp", "30", "--encoder", "nvenc"];
+    let (dir, summary) = run(
+        "mpeg1-nv",
+        "../../../pieria-ts/tests/files/mpeg1-video.mpg",
+        "0",
+        &args,
+    );
+    assert_eq!(summary.decode_api, "cpu");
+    let _ = std::fs::remove_dir_all(dir);
 }
