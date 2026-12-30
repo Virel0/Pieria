@@ -42,8 +42,11 @@ fuzz_target!(|data: &[u8]| {
     });
     let px8: [[u8; 8]; 8] =
         std::array::from_fn(|_| std::array::from_fn(|_| bytes.next().unwrap_or(0)));
-    let [vector, scalar] = twins::idct8_add(&d8, &px8);
-    assert_eq!(vector, scalar);
+    // As they are, and small enough that x86-64 may add them up in 16 bits, or nearly.
+    for levels in [d8, d8.map(|level| level >> 6)] {
+        let [vector, scalar] = twins::idct8_add(&levels, &px8);
+        assert_eq!(vector, scalar);
+    }
     let mut byte = || bytes.next().unwrap_or(0);
     let e = twins::Edge {
         alpha: [byte(), byte()],

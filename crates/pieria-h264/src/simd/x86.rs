@@ -13,6 +13,7 @@ mod across;
 mod along;
 mod chroma;
 mod deblock;
+mod idct8;
 mod mc;
 mod rows;
 mod weighted;
@@ -21,6 +22,7 @@ pub(super) use across::{chroma_across, luma_across};
 pub(super) use along::{chroma_along, luma_along};
 pub(super) use chroma::{chroma_pair, chroma_put};
 pub(super) use deblock::{chroma_edge, luma_edge};
+pub(super) use idct8::idct8_add;
 pub(super) use mc::{
     average, chroma_bilinear, luma_centre, luma_horizontal, luma_put, luma_quarter, luma_vertical,
     mean_word,
@@ -260,12 +262,6 @@ fn idct4_add_sse2(d: &[i32; 16], px: &[[u8; 4]; 4]) -> [[u8; 4]; 4] {
     std::array::from_fn(|y| rows.get(y).copied().unwrap_or_default())
 }
 
-/// [`super::idct8_add`] on x86-64.
-pub(super) fn idct8_add(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
-    // SAFETY: as for `rows_to_lanes`.
-    unsafe { idct8_add_sse2(d, px) }
-}
-
 /// One pass of the 8x8 inverse transform (8-326 to 8-357, as `transform::idct8`) on eight
 /// vectors, lane by lane.
 #[inline]
@@ -341,28 +337,4 @@ pub(super) fn idct8<const BITS: u32>(d: &[i32; 64]) -> ([__m128i; 8], [__m128i; 
         idct8_pass([g0, g1, g2, g3, g4, g5, g6, g7]).map(round),
         idct8_pass([k0, k1, k2, k3, k4, k5, k6, k7]).map(round),
     )
-}
-
-/// [`super::idct8_add`] with SSE2: the residual added and narrowed with saturating packs.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn idct8_add_sse2(d: &[i32; 64], px: &[[u8; 8]; 8]) -> [[u8; 8]; 8] {
-    let (lo, hi) = idct8::<8>(d);
-    let mut out = [[0u8; 8]; 8];
-    let zero = _mm_setzero_si128();
-    for (((o, p), l), h) in out.iter_mut().zip(px).zip(lo).zip(hi) {
-        // SAFETY: the load reads the 8 bytes of an array of 8.
-        let bytes = unsafe { _mm_loadl_epi64(p.as_ptr().cast::<__m128i>()) };
-        let words = _mm_unpacklo_epi8(bytes, zero);
-        let (pa, pb) = (
-            _mm_unpacklo_epi16(words, zero),
-            _mm_unpackhi_epi16(words, zero),
-        );
-        let sa = _mm_add_epi32(l, pa);
-        let sb = _mm_add_epi32(h, pb);
-        let packed = _mm_packus_epi16(_mm_packs_epi32(sa, sb), zero);
-        // SAFETY: the store writes the 8 bytes of an array of 8.
-        unsafe { _mm_storel_epi64(o.as_mut_ptr().cast::<__m128i>(), packed) };
-    }
-    out
 }
