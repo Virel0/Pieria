@@ -26,9 +26,9 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   samples from one picture a list, or the mean of both lists; CABAC; the deblocking filter at its
   default strength; sample adaptive offset along edges; wavefronts, so each row of coding tree
   blocks is a substream of its own.
-- **To a bit rate and at a constant quality:** quantisers by blocks of 16.
-- **At a constant quality only:** sign data hiding, levels chosen by rate and distortion,
-  weighted prediction of P pictures and five merge candidates.
+- **To a bit rate and at a constant quality:** quantisers by blocks of 16, sign data hiding,
+  levels chosen by rate and distortion and weighted prediction of P pictures.
+- **At a constant quality only:** five merge candidates.
 - **Not used yet,** each to be measured before it is taken or left: rectangular and asymmetric
   prediction blocks, intra blocks of 4, transform trees, transform skip, weighted prediction of B
   pictures and more than one reference picture a list. Scaling lists, PCM, tiles, slices and
@@ -277,7 +277,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   every stretch to the rate, three steps are better.
 - **To a constant quality** (`Rate::Quality`), for the job that shrinks files, whose bar is
   libx265's `medium` preset. That has more time to spend than `veryfast`, so this mode has
-  tools of its own (`Shape::thorough`), and the streams of the others stay the bytes they were.
+  tools of its own (`Shape::thorough`), and shares others with streams held to a rate
+  (`Shape::careful`). A constant quantiser has neither, and its streams stay the bytes they were.
   P pictures' quantiser follows from the quality's number alone, set so that SSIM comes out as
   with the same CRF; each picture and block is coded finer or coarser than that by what later ones
   are predicted from it, as at a bit rate, but up to 10 steps for a picture and over 16 pictures.
@@ -299,10 +300,46 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   picture and what it is predicted from. A P picture is up to four pictures away, and in a fast
   pan that was past the search's reach: such an excerpt took 15 % more bits than libx265 and
   with them 7 % fewer. To a bit rate they save 1 % on the mean for no more time.
+- **To a bit rate levels are chosen too, as SSIM alone had hidden a loss.** Against libx265
+  `veryfast` a rate took 3 % fewer bits on nine excerpts by SSIM and 11 % more by VMAF. The rate
+  control wasn't at fault: constant quantisers had the same gap, and choosing levels by their cost
+  closed it, at 14 to 16 % fewer bits by VMAF and 1 to 3 by SSIM. No dead zone does the same: ones
+  of 0 to 0.41 of a step gained nothing, and dropping lone small levels by two thresholds had 9 of
+  the 20 % for no time. Both metrics are looked at since, and pictures where they part.
+- **What pays for that in time, held to a rate:** a unit's quarters aren't tried where its worst
+  part leaves twice what it may elsewhere; four intra modes say whether the other seven are tried,
+  where another picture's prediction is at hand; and one intra mode is coded in full, not two.
+  In every picture they cost 1 % of the bits by VMAF and 3 by SSIM on the mean, and up to 0.5 dB
+  of SSIM at the lowest rates, where there is time to spare. So in a stream of under an eighth of
+  a bit a luma sample the first two hold only in pictures whose quantiser is finer than 26, and
+  the third holds only finer than 20 in any. By the quantiser alone, a dense excerpt at 1920x816
+  and 8 Mbit/s took 4 % longer and passed libx265's time. Without any of them the low-power
+  machine took 1.16 times libx265's time at 2.5 Mbit/s.
+- **A block's variance counts 0.75 of a step to a rate,** and 0.9 at a constant quality: 1.5 %
+  fewer bits by VMAF for 0.1 to 0.2 % more by SSIM. With 0.6 it was 3.3 and 0.45, and with none
+  5.8 and 2.2, which takes too much from the one for the other.
+- **A block without levels is chosen with as much care as others.** Past a picture's bits the rest
+  goes without levels, and that a block had none was taken to say it was predicted well: the best
+  neighbour's vector was used for all 64 samples, however wrong, which left a dark square in a
+  bright sky for one picture. Its vectors are searched for and its quarters tried now, by a price
+  of a bit at most 18 steps past the picture's. That changes a tenth of a percent of the bits on
+  the mean, so neither metric had shown it: the worst block of each picture did.
 - **What a thorough stream leaves out,** as a full trial costs more there: vectors and intra modes
   whose Hadamard sums say they can't win, and units of 64 where every neighbour is of 16 or
   less. An eighth of the instructions together for 0.1 % more bits.
-- **Not there yet, of what a rate needs:** runs of B pictures chosen by content. Clips that
+- **Tried for a rate and left out,** in bits by VMAF and SSIM. A look ahead of 16, 24 or 48
+  pictures with the buffer played through: 2 to 4 % more and 1.5 % fewer, for 40 to 90 MiB.
+  Playing the buffer through over the eight: fades 0.3 % nearer their rate, for 0.4 and 0.2 %
+  more. Spending a full buffer ahead of easy pictures, in five ways: fades end 6.2 % under their
+  rate at best, not 8, and hard clips pay for it. P pictures given a smaller least cost: 0.13 to
+  0.24 dB of SSIM lost on the hard clips. Five merge candidates: 0.1 % more and 0.4 % fewer, for
+  5 % more instructions. A vector for each unit of 8: 1.7 % fewer of both for 6 %. Quarters tried
+  as often as at a constant quality: 3.6 and 3.0 % fewer for 13 %. Levels chosen only once a
+  block's way is: half the gain by VMAF for 40 % of the time. Stricter limits on the intra modes
+  coded in full: 1 % of the instructions for 0.3 to 0.8 % more bits by SSIM.
+- **Not there yet, of what a rate needs:** runs of B pictures chosen by content. A fade to black
+  ends 7 to 9 % under its rate, as black takes no bits at any quantiser. With a buffer of one
+  second the hardest clips run it empty, as they did, and as libx265's do. Clips that
   open on black still come 5 % short of their rate where the target is also the most a decoder
   takes in: what comes in while the buffer is full can't be spent later.
 - **Hostile input:** sizes, bit depths, rates and counts a caller gives are checked, a picture
@@ -344,14 +381,14 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   speed rule is met on them. At a constant quantiser
   (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-tools.md`), on four film excerpts at 1280x544 it
   takes 4.6 % fewer bits than libx265 `veryfast` at the same SSIM, with about a seventh of its
-  memory. To a rate (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-steady.md`), a minute of film
-  at 1920x816 and 2, 4 and 8 Mbit/s came out at SSIM 0.9902, 0.9933 and 0.9956 against libx265's
-  0.9892, 0.9929 and 0.9953, within 1 % of its rate and with a quarter of its memory. At 0.25 to
-  0.8 Mbit/s on two harder clips it is 0.1 to 0.2 dB behind. On a low-power x86-64
-  machine with 4 threads (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`) it takes
-  0.68 to 0.81 times libx265's wall time at a constant quantiser and 1280x544, and to a bit rate
-  0.76 times at 1 Mbit/s and 0.94 at 2.5 on a minute of film, so the speed rule is met on those jobs. The
-  whole job through `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`.
+  memory. To a rate (`docs/benchmarks/2026-12-30-hevc-cpu-encoder-low-rates.md`) it takes 16.6 %
+  fewer bits than libx265 `veryfast` by VMAF and 11.1 by SSIM on eleven excerpts, 14.1 and 11.7
+  on eight others, and is ahead by both on a minute of film and on two harder clips at 0.25 to
+  0.8 Mbit/s. On a low-power x86-64 machine with 4 threads it takes 0.71 to 0.96 times libx265's
+  wall time to a rate, and as long as it at 1920x816 and 8 Mbit/s, so the speed rule is met with
+  no room there. At a constant quantiser and 1280x544 it takes 0.68 to 0.81 times
+  (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`). The whole job through
+  `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
@@ -361,9 +398,9 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   5.1 and 3.0 %, and weighted prediction changes nothing on either. So scene cuts and quality
   for what others are predicted from come with the look ahead.
 - **What comes next,** in order. The shared control's settings measured for H.264. The look
-  ahead on all threads and shared with `pieria-h264enc`, with runs of B pictures by content. A second reference
-  picture and transform trees. The `medium` job. Speed at the higher bit rates, where a low-power machine is only
-  6 % ahead of libx265.
+  ahead on all threads and shared with `pieria-h264enc`, with runs of B pictures by content. A
+  second reference picture and transform trees. The `medium` job. Speed at the higher bit rates,
+  where a low-power machine is 0 to 4 % ahead of libx265.
 
 Why: a server without a usable GPU keeps ffmpeg for H.265 until Pieria can encode it, and the
 apps ask for H.265 where devices play it, as it halves a stream's bits. An encoder of its own
