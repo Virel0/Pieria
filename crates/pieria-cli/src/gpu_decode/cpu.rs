@@ -1,6 +1,6 @@
 //! H.264, H.265, AV1 and VP9 decoded on the processor by `pieria-h264`, `pieria-hevc`,
 //! `pieria-av1dec` and `pieria-vp9`, VP8 by `pieria-vp8` ([`vp8`]), MPEG-2 by `pieria-mpeg2` ([`mpeg2`]) and MPEG-4 Part 2 by
-//! `pieria-mpeg4` ([`mpeg4`]), behind the interface the GPU decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
+//! `pieria-mpeg4` ([`mpeg4`]) and VC-1 by `pieria-vc1` ([`vc1`]), behind the interface the GPU decoders share ([`CpuDecoder`]), and when a stream goes to it: with `--api cpu`, or with
 //! `auto` where the machine has no GPU interface at all ([`chosen`]), and on every machine
 //! H.264 of the kinds no GPU takes ([`deep`]), MPEG-2 wherever VA-API doesn't take it, MPEG-4 Part 2 and VP8; VP9
 //! with `auto` where no GPU decodes it ([`super::vp9_choice::here`]);
@@ -13,9 +13,7 @@ use std::time::Duration;
 
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
-use pieria_gpu::decode::{Codec, Format, PPS_IDS, SPS_IDS, Stats, hevc};
-use pieria_headers::h264;
-use pieria_headers::hevc as h265;
+use pieria_gpu::decode::{Codec, Format, Stats};
 
 use super::decoder::Decoder;
 use super::hosted::Hosted;
@@ -25,6 +23,7 @@ use crate::Failure;
 
 mod av1;
 pub(crate) mod deep;
+mod engine;
 pub(crate) mod held;
 pub(crate) mod mpeg2;
 mod mpeg4;
@@ -33,14 +32,8 @@ mod vc1;
 mod vp8;
 mod vp9;
 
-use av1::Av1;
+pub(crate) use engine::Engine;
 use held::{HeldSink, frame, of_hevc, of_one_depth};
-use mpeg2::Mpeg2;
-use mpeg4::Mpeg4;
-pub(crate) use sets::Sets;
-use vc1::Vc1;
-use vp8::Vp8;
-use vp9::Vp9;
 
 /// What the summary names as the device decoding on the processor.
 const DEVICE: &str = "processor";
@@ -95,14 +88,6 @@ pub(crate) fn chosen(
         }
         _ => Ok(false),
     }
-}
-
-/// The refusal of a codec no decoder here takes.
-fn undecoded() -> Failure {
-    Failure::new(
-        4,
-        "--api cpu decodes only H.264, H.265, AV1, VP8 and VP9 (and MPEG-2 and MPEG-4 Part 2 for stills and transcode) so far",
-    )
 }
 
 /// Whether this machine has `interface`, without opening any GPU's driver for work: the render
@@ -231,61 +216,6 @@ pub(crate) fn free_threads() -> Threads {
         return Threads::free();
     }
     Threads::new(std::thread::available_parallelism().map_or(1, |n| n.get().min(8)))
-}
-
-/// One of Pieria's decoders on the processor, with what its stream has said of its format.
-pub(crate) enum Engine<'a> {
-    H264(&'a mut pieria_h264::Decoder, Sets<h264::Sps>),
-    H265(&'a mut pieria_hevc::Decoder, Sets<h265::Sps>),
-    /// Boxed, as its stream's state is large.
-    Av1(Box<Av1<'a>>),
-    Mpeg2(Box<Mpeg2<'a>>),
-    Mpeg4(Box<Mpeg4<'a>>),
-    Vp8(Vp8<'a>),
-    Vp9(Box<Vp9<'a>>),
-    Vc1(Box<Vc1<'a>>),
-}
-
-impl<'a> From<&'a mut pieria_vc1::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_vc1::Decoder) -> Self {
-        Self::Vc1(Box::new(Vc1::new(decoder)))
-    }
-}
-
-impl<'a> From<&'a mut pieria_h264::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_h264::Decoder) -> Self {
-        Self::H264(decoder, Sets::new(SPS_IDS, PPS_IDS))
-    }
-}
-
-impl<'a> From<&'a mut pieria_hevc::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_hevc::Decoder) -> Self {
-        Self::H265(decoder, Sets::new(hevc::SPS_IDS, hevc::PPS_IDS))
-    }
-}
-
-impl<'a> From<&'a mut pieria_av1dec::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_av1dec::Decoder) -> Self {
-        Self::Av1(Box::new(Av1::new(decoder)))
-    }
-}
-
-impl<'a> From<&'a mut pieria_mpeg2::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_mpeg2::Decoder) -> Self {
-        Self::Mpeg2(Box::new(Mpeg2::new(decoder)))
-    }
-}
-
-impl<'a> From<&'a mut pieria_mpeg4::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_mpeg4::Decoder) -> Self {
-        Self::Mpeg4(Box::new(Mpeg4::new(decoder)))
-    }
-}
-
-impl<'a> From<&'a mut pieria_vp9::Decoder> for Engine<'a> {
-    fn from(decoder: &'a mut pieria_vp9::Decoder) -> Self {
-        Self::Vp9(Box::new(Vp9::new(decoder)))
-    }
 }
 
 /// A decoder of Pieria's on the processor, as the GPU decoders are used: it takes NAL units, or

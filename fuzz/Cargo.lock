@@ -507,6 +507,7 @@ dependencies = [
  "pieria-truehd",
  "pieria-ts",
  "pieria-vaapi",
+ "pieria-vc1",
  "pieria-vorbis",
  "pieria-vp8",
  "pieria-vp9",
@@ -802,6 +803,14 @@ dependencies = [
  "pieria-gpu",
  "pieria-headers",
  "pieria-mpeg2",
+]
+
+[[package]]
+name = "pieria-vc1"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]

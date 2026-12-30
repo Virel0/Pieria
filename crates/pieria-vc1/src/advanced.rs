@@ -22,7 +22,8 @@ pub(crate) fn frame(
     };
     let header = match vc1::parse_picture(first, coding, decoder.limits()) {
         Ok(h) => h,
-        Err(e @ Error::TooLarge { .. }) => return Err(e),
+        // What isn't decoded (interlaced field pictures) stops the stream, as do the limits.
+        Err(e @ (Error::TooLarge { .. } | Error::Unsupported { .. })) => return Err(e),
         Err(_) => {
             decoder.count_dropped();
             return Ok(());

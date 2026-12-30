@@ -85,16 +85,24 @@ impl<'a> Pic<'a> {
                 let payload = if self.bits.read(24) == 0xAA { 5 } else { 11 };
                 self.bits.skip(payload * 8);
                 self.slice_top = mby + 1;
+                // The rows before are done with: nothing below smooths into them.
+                self.flush_row(mby);
+                last = None;
             }
         }
-        if self.overlap
-            && let Some(mby) = last
-        {
+        if let Some(mby) = last {
+            self.flush_row(mby);
+        }
+        result
+    }
+
+    /// Writes row `mby`'s intra blocks, held back for overlap smoothing, to the frame.
+    fn flush_row(&mut self, mby: usize) {
+        if self.overlap {
             let w = self.mb_w;
             let mbs = self.st.mbs.get(mby * w..mby * w + w).unwrap_or_default();
             self.rows.flush(mbs, self.cur, self.lines, mby);
         }
-        result
     }
 
     /// Smooths row `mby`'s intra blocks, once the row is decoded.

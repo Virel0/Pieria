@@ -1,0 +1,57 @@
+Decision: Pieria decodes VC-1 on the processor in its own crate, `pieria-vc1`, written from
+SMPTE ST 421:2013 alone, which SMPTE publishes free, with no other decoder's code read. It
+decodes the Simple, Main and Advanced profiles' progressive pictures and the Advanced profile's
+interlaced frame pictures: I, P, B, BI and skipped pictures; 1-MV, 4-MV and mixed pictures at
+quarter and half sample precision with the bicubic and bilinear filters; in interlaced frames
+1-MV, 2 Field MV, 4 Frame MV and 4 Field MV macroblocks and field transforms; intensity
+compensation; overlap smoothing and the loop filter; every transform size and signalling level;
+every `DQUANT` profile; raw and coded bitplanes; slices; `FASTUVMC`; `RANGERED` and the entry
+point's range mapping. Refused as unsupported, as the first picture needing them comes:
+interlaced field pictures, and pictures coded at a smaller size (`RESPIC` other than 0).
+
+- **Where the standard leaves room,** ffmpeg's decoder was measured as a black box
+  (`docs/observations/vc1-cpu-decode.md`): a Simple or Main stream whose `STRUCT_C` has
+  `Reserved6` 0, a value annex J.2 forbids and streams made before the standard carry, codes
+  a subblock pattern after each `TTBLK` that names an 8 × 4 or 4 × 8 transform, and its loop
+  filter has none of clause 8.6.4.1's exceptions; an intra macroblock of a P picture codes no
+  `HYBRIDPRED`; interlaced frames' intra blocks are overlap smoothed on the frame's lines, a
+  field-coded macroblock's blocks laid back on theirs first. Where ffmpeg and the standard
+  disagree the standard is followed: `DQUANT` 2, `FASTUVMC` in B pictures, and `RANGEREDFRM`
+  changing between anchors.
+- **Still as the first reading has them,** with no stream to measure: `HALFQP` applies to a
+  macroblock that takes `PQUANT` (off the edges `VOPDQUANT` names, or `MQDIFF` 0 where it is
+  one bit) and to no other; a sync marker (clause 8.8) starts a slice.
+- **One departure from the standard's text:** clause 8.6.4.1's loop filter exceptions for the
+  Main profile aren't applied, as ffmpeg's pictures of every Main profile stream tried are the
+  ones without them (`docs/observations/vc1-cpu-decode.md`).
+- **Pictures go out in display order** (clause 5.4): a B picture once decoded, an anchor when
+  the next comes or the stream ends. A skipped picture is its anchor again. Pictures before
+  the first I picture are passed over, as are B pictures without their earlier anchor (at the
+  start, or after an entry point with `BROKEN_LINK`). Range reduced pictures are doubled about
+  128 and range mapped ones scaled as they go out, the frames kept to predict from left as
+  decoded (clauses 8.1.1.4 and 6.2.15); a caller can ask for the mapping to be left to it.
+- **Damage:** a slice (or a picture without slices) that can't be read to its end is counted,
+  and its macroblocks from there on are filled from the same place in the anchor before, or
+  mid-grey where there is none; decoding goes on with the next slice or picture. Units with a
+  start code suffix the standard reserves are kept in the unit before, as the GPU front end
+  keeps them. Everything a stream can make large is bounded by the limits.
+- **Threads** (`threads.md`): anchors decode on the calling thread, B pictures on up to two
+  workers by default; every thread count gives the same pictures.
+- **Commands:** `gpu-decode --api cpu` and `--api auto` decode VC-1 on the processor from an
+  elementary stream (`*.vc1`, or one that starts with a sequence header) and from Matroska,
+  MP4 and ASF; `transcode`'s `auto` sends the Simple and Main profiles there, and the Advanced
+  profile wherever NVDEC isn't used (`transcode.md`).
+
+Why: without a GPU nothing in Pieria decoded VC-1, the codec of many Blu-ray discs and of
+WMV 9 files, so a host kept ffmpeg for it; and the GPUs' decoders aren't all exact
+(`gpu-vc1-decode.md`). The two Simple and Main profile streams, the interlaced Advanced
+profile stream at hand (1080 lines, 725 frames) and 80 frames of another decode bit for bit as
+ffmpeg decodes them, as do 39 of 46 streams the tests write, which cover what those don't:
+the Advanced profile's progressive pictures, B pictures in every profile, overlap smoothing,
+slices and each `DQUANT` profile. On the seven others ffmpeg departs from the standard's text.
+Field pictures wait for a later change: the two samples hold six such frames between them.
+On three threads the interlaced stream decodes in 0.8 of ffmpeg's wall time and 0.6 of its
+memory; on one thread it takes 1.9 times ffmpeg's time, so the speed half of
+`speed-and-memory.md` isn't met there yet (`docs/benchmarks/2026-12-30-vc1-cpu.md`).
+
+Date: 2026-12-30

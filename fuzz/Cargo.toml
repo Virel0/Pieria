@@ -65,6 +65,7 @@ pieria-truehd = { path = "../crates/pieria-truehd" }
 pieria-ts = { path = "../crates/pieria-ts" }
 pieria-vaapi = { path = "../crates/pieria-vaapi" }
 pieria-vorbis = { path = "../crates/pieria-vorbis" }
+pieria-vc1 = { path = "../crates/pieria-vc1" }
 pieria-vp8 = { path = "../crates/pieria-vp8", features = ["twins"] }
 pieria-vp9 = { path = "../crates/pieria-vp9", features = ["twins"] }
 pieria-wavpack = { path = "../crates/pieria-wavpack" }
@@ -486,6 +487,13 @@ bench = false
 [[bin]]
 name = "vc1_decode"
 path = "fuzz_targets/vc1_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vc1_cpu"
+path = "fuzz_targets/vc1_cpu.rs"
 test = false
 doc = false
 bench = false

@@ -8,6 +8,7 @@
 //! a differential; pictures without hybrid prediction code any.
 
 mod blocks;
+mod frame;
 mod layers;
 mod macroblocks;
 

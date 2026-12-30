@@ -5,6 +5,9 @@ the interface: `auto` refuses VC-1 (exit status 4), as does Vulkan Video, which 
 Decided 2026-12-18: `pieria transcode` alone takes the Advanced profile through NVDEC under
 `auto`, where NVIDIA's libraries load (`transcode.md`); the Simple and Main profiles stay
 refused there, and `gpu-decode --api auto` refuses every profile as before.
+Decided 2026-12-30: VC-1 is decoded on the processor too (`vc1-cpu-decoder.md`), which `auto`
+now chooses wherever it refused: for every profile in `gpu-decode`, and in `transcode` for the
+Simple and Main profiles and where NVDEC isn't used.
 
 - **What is read:** the progressive picture layer of the Simple, Main and Advanced profiles
   (clause 7.1.1, tables 16 to 24), the Advanced profile's interlaced frame pictures (9.1.1,

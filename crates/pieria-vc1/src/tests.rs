@@ -37,10 +37,10 @@ fn decode(name: &str, units: &[Vec<u8>], threads: usize) -> (u64, Vec<PictureTyp
                 (0..3).for_each(|plane| p.lines(plane).for_each(|l| raw.extend_from_slice(l)));
             }
         };
-        for unit in units {
-            d.push(unit, &mut sink).unwrap();
+        // A stream the decoder refuses part way gives the pictures before.
+        if units.iter().all(|unit| d.push(unit, &mut sink).is_ok()) {
+            let _ = d.finish(&mut sink);
         }
-        d.finish(&mut sink).unwrap();
         d.stats()
     })
     .unwrap();
@@ -342,4 +342,91 @@ fn limits_bound_the_frames() {
     let mut d = crate::Decoder::new(limits);
     let failed = units.iter().any(|u| d.push(u, &mut |_| {}).is_err());
     assert!(failed, "a frame larger than the limit is refused");
+}
+
+#[test]
+fn seed_files_are_the_written_streams() {
+    let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
+    let all = streams();
+    let mut seen = 0;
+    for entry in std::fs::read_dir(files).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let (_, config, pictures) = all.iter().find(|s| s.0 == name).unwrap();
+        let written = synth::file(config, &synth::stream(config, pictures));
+        assert_eq!(std::fs::read(&path).unwrap(), written, "{name}");
+        seen += 1;
+    }
+    assert_eq!(seen, 6);
+}
+
+/// Writes larger streams for timing the decoder, into the folder `VC1_BENCH_DIR` names:
+/// 1280 × 720, 150 pictures with two B pictures between anchors, progressive and as
+/// interlaced frames, with the loop filter and every transform.
+#[test]
+#[ignore = "writes files for benchmarks"]
+fn writes_benchmark_streams() {
+    let Some(dir) = std::env::var_os("VC1_BENCH_DIR") else {
+        return;
+    };
+    let mut pictures = vec![I];
+    for group in 0..49 {
+        pictures.extend(if group % 12 == 11 {
+            [I, B, B]
+        } else {
+            [P, B, B]
+        });
+    }
+    for (name, interlace) in [("progressive", false), ("interlaced", true)] {
+        let config = Config {
+            loop_filter: true,
+            vstransform: true,
+            interlace,
+            fcm: if interlace {
+                FrameCoding::FrameInterlace
+            } else {
+                FrameCoding::Progressive
+            },
+            pqindex: 6,
+            ..Config::new(Profile::Advanced, (1280, 720), 2026)
+        };
+        let units = synth::stream(&config, &pictures);
+        let path = std::path::Path::new(&dir).join(format!("vc1-{name}-720.vc1"));
+        std::fs::write(path, synth::file(&config, &units)).unwrap();
+    }
+}
+
+#[test]
+fn threads_agree_on_streams_whose_settings_were_changed() {
+    // A Main profile stream with every tool, its `STRUCT_C` bits flipped one at a time
+    // (`SYNCMARKER` among them): the pictures no longer read as written, and what is left of
+    // them must not depend on which frame a picture was decoded into.
+    let (_, config, pictures) = streams().into_iter().find(|s| s.0 == "main-all").unwrap();
+    let units = synth::stream(&config, &pictures);
+    for bit in 12..31 {
+        let mut changed = units.clone();
+        changed[0][8 + bit / 8] ^= 0x80 >> (bit % 8);
+        let one = decode("changed", &changed, 1);
+        assert_eq!(one, decode("changed", &changed, 3), "bit {bit}");
+        assert_eq!(one, decode("changed", &changed, 2), "bit {bit}");
+    }
+}
+
+#[test]
+fn field_pictures_are_refused() {
+    let config = Config {
+        interlace: true,
+        fcm: FrameCoding::FrameInterlace,
+        ..Config::new(Profile::Advanced, (96, 64), 12)
+    };
+    let mut units = synth::stream(&config, &[I]);
+    // FCM 11b: the frame is two field pictures.
+    units[2][1] |= 0xC0;
+    let mut d = crate::Decoder::new(Limits::default());
+    let pushed: Result<(), _> = units.iter().try_for_each(|u| d.push(u, &mut |_| {}));
+    let refused = pushed.and_then(|()| d.finish(&mut |_| {}));
+    assert!(matches!(
+        refused,
+        Err(pieria_core::Error::Unsupported { .. })
+    ));
 }

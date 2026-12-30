@@ -85,7 +85,8 @@ impl Decoder {
     }
 
     /// Takes the stream's next unit, giving `out` each picture that is ready. Fails on a
-    /// stream past the limits; damage within a picture isn't an error: what it hides is
+    /// stream past the limits, and as unsupported on an interlaced field picture or a picture
+    /// coded at a smaller size (`RESPIC`); damage within a picture isn't an error: what it hides is
     /// concealed and counted.
     pub fn push(&mut self, unit: &[u8], out: &mut Sink<'_>) -> Result<(), Error> {
         if matches!(self.mode, Mode::Unknown)
@@ -228,6 +229,12 @@ impl Decoder {
             }
         };
         let mut header = header;
+        if header.respic != 0 {
+            return Err(Error::Unsupported {
+                at: 0,
+                what: "VC-1 pictures coded at a smaller size",
+            });
+        }
         // RND is 1 for each I and BI picture and toggles at each P picture; B and skipped
         // pictures keep the last (clause 8.3.7).
         match header.kind {

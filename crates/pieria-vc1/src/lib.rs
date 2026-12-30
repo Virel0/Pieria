@@ -1,5 +1,18 @@
 //! Decoding VC-1 video (SMPTE ST 421:2013) to pictures, written from the standard alone
 //! (`docs/decisions/vc1-cpu-decoder.md`).
+//!
+//! A [`Decoder`] takes a stream a unit at a time and gives out pictures in display order
+//! ([`Picture`]): the Simple, Main and Advanced profiles' progressive pictures and the Advanced
+//! profile's interlaced frame pictures; I, P, B, BI and skipped pictures; every motion vector
+//! mode and transform size; intensity compensation, overlap smoothing, the loop filter, slices,
+//! range reduction and range mapping. Interlaced field pictures and pictures coded at a
+//! smaller size (`RESPIC`) are refused as unsupported. Damage doesn't stop it: what a damaged
+//! slice hides is concealed and counted.
+//!
+//! [`decode_threaded`] runs a decoder whose B pictures decode on worker threads.
+//!
+//! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): a
+//! frame's planes and a picture's units are each within one allocation.
 
 #![forbid(unsafe_code)]
 

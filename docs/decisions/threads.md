@@ -58,6 +58,13 @@ afterwards. Threads are used in two ways:
   MPEG-4 Part 2's pictures decode as H.264's do, each whole on a worker, which first reads the
   picture and then rebuilds its macroblock rows, handing each on; a B-picture is read once the
   one after it has been, whose vectors it shares (`mpeg4-part2-decoder.md`).
+- **B pictures apart from their anchors,** where a codec's pictures are read in one pass with
+  no slices to split them: VC-1's anchors (I and P pictures) decode on the calling thread, one
+  after another as each predicts from the last, and each B picture, which nothing predicts
+  from, decodes whole on a worker while the next anchor does. Frames are shared by reference
+  count; a frame a later P picture changes for its own prediction (intensity compensation,
+  range reduction) is copied first if a B picture still reads it. Pictures leave in order
+  through a queue no longer than the workers can be at (`vc1-cpu-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`). FLAC's
