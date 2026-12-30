@@ -12,8 +12,19 @@ pub(crate) const BIT: u64 = 32768;
 
 /// Where bins go: into a stream, or into a count of their bits.
 pub(crate) trait Bins {
+    /// Whether bins are only counted: those with different context variables may come in any
+    /// order then, and those of even chances may have any value.
+    const COUNTS: bool = false;
+
     /// A bin with context variable `at`.
     fn decision(&mut self, at: usize, bin: bool);
+    /// The low `n` bits of `bins` as bins with context variable `at`, highest first.
+    #[inline(always)]
+    fn decisions(&mut self, at: usize, bins: u32, n: u32) {
+        for k in (0..n).rev() {
+            self.decision(at, bins >> k & 1 != 0);
+        }
+    }
     /// A bin of even chances.
     fn bypass(&mut self, bin: bool);
     /// The low `n` bits of `value` as bins of even chances, highest first; `n` up to 16.
@@ -157,7 +168,7 @@ impl Bins for Coder {
 
 /// What a bin does to a counter, by its context variable and its value: what it costs in
 /// [`BIT`]s, shifted up by 8, and the variable after it.
-static COUNTED: [[u32; 2]; 128] = counted();
+const COUNTED: [[u32; 2]; 128] = counted();
 
 #[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
 const fn counted() -> [[u32; 2]; 128] {
@@ -169,6 +180,34 @@ const fn counted() -> [[u32; 2]; 128] {
         let up = (if s < 62 { s + 1 } else { s }) << 1 | mps;
         out[state][mps] = COST[s][0] << 8 | up as u32;
         out[state][1 - mps] = COST[s][1] << 8 | down as u32;
+        state += 1;
+    }
+    out
+}
+
+/// The same of up to four bins with one context variable in a row, those of the state's likelier
+/// bin zeros: by the state, then by the bins below a one that says how many there are. The
+/// variable after them has the likelier bin as it differs from the one before.
+static COUNTED_TOGETHER: [[u32; 32]; 64] = counted_together();
+
+#[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+const fn counted_together() -> [[u32; 32]; 64] {
+    let mut out = [[0; 32]; 64];
+    let mut state = 0;
+    while state < 64 {
+        let mut bins = 1;
+        while bins < 32usize {
+            let mut left = bins.ilog2();
+            let (mut bits, mut now) = (0, state << 1);
+            while left > 0 {
+                left -= 1;
+                let step = COUNTED[now][bins >> left & 1];
+                bits += step >> 8;
+                now = (step & 255) as usize;
+            }
+            out[state][bins] = bits << 8 | now as u32;
+            bins += 1;
+        }
         state += 1;
     }
     out
@@ -192,16 +231,40 @@ impl Counter {
 }
 
 impl Bins for Counter {
+    const COUNTS: bool = true;
+
     #[inline(always)]
     fn decision(&mut self, at: usize, bin: bool) {
         let Some(state) = self.contexts.get_mut(at) else {
             return;
         };
-        let bins = COUNTED.get(usize::from(*state)).copied();
+        static STEPS: [[u32; 2]; 128] = COUNTED;
+        let bins = STEPS.get(usize::from(*state)).copied();
         let [zero, one] = bins.unwrap_or_default();
         let after = if bin { one } else { zero };
         self.bits += u64::from(after >> 8);
         *state = after as u8;
+    }
+
+    #[inline(always)]
+    fn decisions(&mut self, at: usize, bins: u32, n: u32) {
+        let Some(state) = self.contexts.get_mut(at) else {
+            return;
+        };
+        let (mut now, mut left) = (u32::from(*state), n);
+        while left > 0 {
+            let count = left.min(4);
+            left -= count;
+            // The bins that aren't the likelier one.
+            let likelier = now & 1;
+            let part = (bins >> left ^ likelier.wrapping_neg()) & ((1 << count) - 1) | 1 << count;
+            let steps = COUNTED_TOGETHER.get((now >> 1) as usize);
+            let after = steps.and_then(|s| s.get(part as usize)).copied();
+            let after = after.unwrap_or_default();
+            self.bits += u64::from(after >> 8);
+            now = after & 255 ^ likelier;
+        }
+        *state = now as u8;
     }
 
     #[inline(always)]
