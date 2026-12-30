@@ -129,9 +129,9 @@ def on_a_gpu():
                        match_bits=True, uses_gpu=True, **options)
 
         for name, file in sources:
-            # Named VA-API processes only H.264 and H.265, and NVDEC no MPEG-2; a host leaves the
+            # Named VA-API processes only H.264 and H.265; a host leaves the
             # rest to `auto`.
-            named = name.endswith(("H.264", "H.265")) or (card == "nvidia" and name != "MPEG-2")
+            named = name.endswith(("H.264", "H.265")) or card == "nvidia"
             yield job(f"{name} to 720 lines", file, HD,
                       {"height": 720, **({} if named else {"api": "auto"})},
                       # The low-power GPU here has no AV1 decoder: the processor hands it frames.
