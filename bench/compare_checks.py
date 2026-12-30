@@ -116,15 +116,36 @@ def converted(name, lossless):
     return check
 
 
+def shown_keys(tools, file, apart):
+    """When key pictures `apart` seconds or more from the last one taken are shown, with everything
+    decoded, from the first picture on. ffmpeg skipping to key pictures takes others of VP9 too, and
+    gives AVI's the times they are decoded at."""
+    said = tools.read(tools.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                      "frame=key_frame,best_effort_timestamp_time", "-of", "csv=p=0", file)
+    shown = re.findall(r"^([01]),([\d.]+)", said.decode(), re.M)
+    first, taken = float(shown[0][1]), []
+    for key, time in ((k, float(t) - first) for k, t in shown):
+        if key == "1" and (not taken or time - taken[-1] >= apart):
+            taken.append(time)
+    return taken
+
+
 def previews(tools, file, ours, theirs):
     index = json.loads(ours.stdout.read_text())
     times = [float(t) for t in re.findall(r"showinfo.*?pts_time:\s*([\d.]+)", theirs.said)]
     sheets = len(list(theirs.out.glob("*.jpg")))
-    same = len(times) == len(index["times"]) and all(
-        abs(a - b) < 0.0015 for a, b in zip(times, index["times"]))
+
+    def same_as(wanted):
+        return len(wanted) == len(index["times"]) and all(
+            abs(a - b) < 0.0015 for a, b in zip(wanted, index["times"]))
+    same, added = same_as(times), ""
+    if not same:
+        same = same_as(shown_keys(tools, file, 10))
+        added = "; ffmpeg's times aren't its key pictures'"
     alike = ssim(tools, [ours.out / "0.jpg"], [theirs.out / "0.jpg"], "")
     return same and sheets == index["sheets"] and alike > 0.95, (
-        f"{len(index['times'])} pictures, ffmpeg {len(times)}; sheets alike to SSIM {alike:.3f}")
+        f"{len(index['times'])} pictures, ffmpeg {len(times)}; sheets alike to SSIM {alike:.3f}"
+        + (added if same else ""))
 
 
 def black(tools, file, ours, theirs):
