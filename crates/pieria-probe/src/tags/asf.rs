@@ -21,12 +21,7 @@ pub(super) fn tags<S: Source + ?Sized>(
         }
         tags.push((named(&name).to_owned(), value));
     }
-    // The last of a name is the one kept.
-    let mut seen = std::collections::HashSet::new();
-    tags.reverse();
-    tags.retain(|(name, _)| seen.insert(name.to_lowercase()));
-    tags.reverse();
-    Ok(tags)
+    Ok(super::last_of_each(tags))
 }
 
 /// The name ffprobe gives the tag the file calls `name`.

@@ -10,11 +10,12 @@
 //! - **MP3 files:** the ID3v2 tag at the start (id3.org's ID3v2.2, 2.3 and 2.4 documents).
 //! - **MP4 and M4A files:** the movie's metadata items (`pieria_mp4::items`).
 //! - **ASF files:** the header's titles and named tags (`pieria_asf`).
+//! - **AVI files:** the `INFO` list's texts (`pieria_avi`).
 //!
 //! Other files give none. An encoder's own name isn't a tag (the writer puts its own), nor are
 //! pictures, which ffmpeg reads as streams, nor a channel mask, which it reads as the layout.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
@@ -22,6 +23,7 @@ pub use chapter_tags::chapters;
 pub use pictures::{Picture, pictures};
 
 mod asf;
+mod avi;
 mod chapter_tags;
 mod id3;
 mod ilst;
@@ -65,6 +67,9 @@ pub fn read<S: Source + ?Sized>(
     }
     if head.starts_with(&[0x30, 0x26, 0xB2, 0x75]) {
         return asf::tags(source, limits);
+    }
+    if head.starts_with(b"RIFF") && head.ends_with(b"AVI ") {
+        return avi::tags(source, limits);
     }
     if head
         .get(4..8)
@@ -175,6 +180,15 @@ pub(crate) fn in_lower_case(tags: Vec<(String, String)>) -> BTreeMap<String, Str
 /// Opus's, or for a FLAC stream, `flac`, a Vorbis comment block), named as [`read`] names them.
 pub(crate) fn stream_comments(packet: &[u8], flac: bool) -> Option<Vec<(String, String)>> {
     vorbis::header_comments(packet, flac, vorbis::comments)
+}
+
+/// `tags` with the last of each name alone, letter case aside, in the order they came.
+fn last_of_each(mut tags: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen = HashSet::new();
+    tags.reverse();
+    tags.retain(|(name, _)| seen.insert(name.to_lowercase()));
+    tags.reverse();
+    tags
 }
 
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.

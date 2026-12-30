@@ -55,6 +55,7 @@ Since then:
   deinterlaced for nothing. The first picture tells now: of 160 H.264 conformance streams whose first
   picture ffprobe shows, 157 agree, and the other three give a frame's two fields different times,
   which makes them fields (H.264, D.2.3).
+- The probe left out an AVI file's title, date and other texts.
 
 ## Open
 
@@ -66,12 +67,6 @@ By how much a viewer would notice:
 2. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
    in the last reference picture, which shows where things move. 47 of 96 pictures differ, at a PSNR
    of 25 dB. Variant `h264-damaged.mkv`; H.264 and MPEG-2 in the other damaged files differ less.
-3. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
-   decodes in part: 26 to 40 ms. A cut fragmented MP4 is reported as long as what it holds, 2.7 s,
-   where ffprobe gives the length its header states, 4.1 s.
-4. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
-   AVI file's title; sound from a program stream cut midway starts one AC-3 frame earlier; damaged MP3
-   decodes the same, but its loud errors are clipped otherwise by the encoders.
 
 ## Explained here
 
@@ -95,6 +90,12 @@ ffmpeg is the odd one in these:
 
 Neither is wrong in these:
 
+- **Files cut short:** Pieria leaves out a last frame that isn't whole, 26 to 40 ms of MP3, AC-3 or
+  MPEG-4 Part 2; ffmpeg decodes what's there of it. Pieria gives a cut fragmented MP4 the length of
+  what it holds, 2.7 s, and ffprobe the 4.1 s its header states. Sound from a program stream cut midway
+  starts one AC-3 frame earlier from Pieria.
+- **An M4A file's cover and tags** aren't carried into Matroska (`docs/decisions/matroska-copy.md`).
+- **Damaged MP3** decodes the same, but its loud errors are clipped otherwise by the encoders.
 - **Copies of an MP4 cut at its start without encoding** hold the pictures from the keyframe before the
   cut, in both, as the pictures after it need them. Pieria keeps the sound that goes with those
   pictures; ffmpeg keeps its last second and leaves the first 2.6 s of a film clip silent. Pieria

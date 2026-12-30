@@ -21,6 +21,7 @@ mod fields;
 mod format;
 mod header;
 mod index;
+mod info;
 mod keyframes;
 mod opendml;
 mod order;
@@ -50,6 +51,9 @@ pub struct Avi {
     pub streams: Vec<Stream>,
     /// Whether the file is cut short: its last RIFF part says it runs past the source's end.
     pub cut_short: bool,
+    /// What the file says of itself in its `INFO` list: each text by its code, such as `INAM`, the
+    /// title, in the file's order.
+    pub info: Vec<(FourCc, String)>,
     /// The `movi` lists, one per RIFF part.
     movi: Vec<Movi>,
     /// The `idx1` chunk, if the first RIFF part has one.
@@ -82,6 +86,7 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Avi, Erro
         total_frames: None,
         streams: Vec::new(),
         cut_short: false,
+        info: Vec::new(),
         movi: Vec::new(),
         idx1: None,
     };
@@ -108,6 +113,11 @@ pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Avi, Erro
                     (avi.main, avi.streams, avi.total_frames) =
                         (found.main, found.streams, found.total_frames);
                     headers = true;
+                }
+                // One damaged or over the limits is left unread.
+                b"INFO" if avi.info.is_empty() => {
+                    let body = riff::body(&source, &h, limits).unwrap_or_default();
+                    avi.info = info::texts(body.get(4..).unwrap_or_default());
                 }
                 b"movi" => avi.movi.push(Movi {
                     list_at: h.at,
