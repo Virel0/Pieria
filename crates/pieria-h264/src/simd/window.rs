@@ -89,18 +89,26 @@ impl<S: Sample, const W: usize, const N: usize, P: Deref<Target = [S]>> Window<'
     /// Row `i`; zeros for a row the window doesn't have.
     #[inline(always)]
     pub(crate) fn row(&self, i: usize) -> [S; W] {
-        if i >= N {
-            return [S::default(); W];
+        self.part(i, 0)
+    }
+
+    /// The `M` samples of row `i` from its sample `at`; zeros where the row doesn't have them all
+    /// or the window doesn't have the row.
+    #[inline(always)]
+    pub(crate) fn part<const M: usize>(&self, i: usize, at: usize) -> [S; M] {
+        if i >= N || at.checked_add(M).is_none_or(|end| end > W) {
+            return [S::default(); M];
         }
         // SAFETY: the window was made only after checking that `first + (N - 1) * stride + W`
-        // doesn't overflow and is at most the plane's length, and `i` is at most `N - 1`, so
-        // the `W` samples from `first + i * stride` are within the slice the window borrows,
-        // which holds values of `S` aligned as `S` asks: an array of them asks no more.
+        // doesn't overflow and is at most the plane's length, `i` is at most `N - 1` and
+        // `at + M` at most `W`, so the `M` samples from `first + i * stride + at` are within the
+        // slice the window borrows, which holds values of `S` aligned as `S` asks: an array of
+        // them asks no more.
         unsafe {
             self.plane
                 .as_ptr()
-                .add(self.first + i * self.stride)
-                .cast::<[S; W]>()
+                .add(self.first + i * self.stride + at)
+                .cast::<[S; M]>()
                 .read()
         }
     }

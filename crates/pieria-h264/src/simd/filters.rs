@@ -78,6 +78,46 @@ pub(crate) fn luma_quarter(
     interp::quarter(src, fractions, wh, out);
 }
 
+/// Writes the luma samples at (`fx`, `fy`) quarters of a sample, not both 0, of a block `w` by
+/// `h` straight to their place, `to` a plane, the first sample's place in it and the distance
+/// between rows: what
+/// [`luma_quarter`] and the half samples' filters make, for a block nothing else is mixed with.
+/// Says whether it did. Where it didn't, for want of vector code or as the rows don't all lie in
+/// the plane, nothing was written there. `room` is for samples made on the way.
+#[inline(always)]
+pub(crate) fn luma_put(
+    src: Src<'_>,
+    fractions: (i32, i32),
+    wh: (usize, usize),
+    to: (&mut [u8], usize, usize),
+    room: &mut [u8; 256],
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_ssse3() {
+        return x86::luma_put(src, fractions, wh, to, room);
+    }
+    let _ = (src, fractions, wh, to, room);
+    false
+}
+
+/// [`luma_put`] for both chroma components, as [`chroma_pair`] predicts them, over the rows of
+/// each plane from `at.0`, `at.1` apart.
+#[inline(always)]
+pub(crate) fn chroma_put(
+    srcs: [Src<'_>; 2],
+    eighths: (u16, u16),
+    wh: (usize, usize),
+    planes: [&mut [u8]; 2],
+    at: (usize, usize),
+) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_ssse3() {
+        return x86::chroma_put(srcs, eighths, wh, planes, at);
+    }
+    let _ = (srcs, eighths, wh, planes, at);
+    false
+}
+
 /// The chroma prediction (8-266) of a block `w` (8, 4 or 2) by `h` (at most 8) from `src`, which
 /// holds a column and row past it, with the bilinear filter's `weights` (each at most 64,
 /// summing to 64), into `out` with rows 8 apart.

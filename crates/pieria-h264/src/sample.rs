@@ -106,6 +106,29 @@ pub(crate) trait Kernels: Sample {
             Self::chroma_bilinear(src, interp::weights(eighths), wh, out);
         }
     }
+    /// A luma prediction written straight to its plane ([`simd::luma_put`]).
+    #[inline(always)]
+    fn luma_put(
+        _: Src<'_, Self>,
+        _: (i32, i32),
+        _: (usize, usize),
+        _: (&mut [Self], usize, usize),
+        _: &mut [Self; 256],
+    ) -> bool {
+        false
+    }
+    /// Both components' chroma predictions written straight to their planes
+    /// ([`simd::chroma_put`]).
+    #[inline(always)]
+    fn chroma_put(
+        _: [Src<'_, Self>; 2],
+        _: (u16, u16),
+        _: (usize, usize),
+        _: [&mut [Self]; 2],
+        _: (usize, usize),
+    ) -> bool {
+        false
+    }
     /// The means of two rows, each rounded up.
     fn means<const W: usize>(a: &[Self; W], b: &[Self; W]) -> [Self; W];
     fn put_mixed<const W: usize, const P: usize>(
@@ -246,6 +269,28 @@ impl Kernels for u8 {
         out: [&mut [Self; 64]; 2],
     ) {
         simd::chroma_pair(srcs, eighths, wh, out);
+    }
+
+    #[inline(always)]
+    fn luma_put(
+        src: Src<'_, Self>,
+        fractions: (i32, i32),
+        wh: (usize, usize),
+        to: (&mut [Self], usize, usize),
+        room: &mut [Self; 256],
+    ) -> bool {
+        simd::luma_put(src, fractions, wh, to, room)
+    }
+
+    #[inline(always)]
+    fn chroma_put(
+        srcs: [Src<'_, Self>; 2],
+        eighths: (u16, u16),
+        wh: (usize, usize),
+        planes: [&mut [Self]; 2],
+        at: (usize, usize),
+    ) -> bool {
+        simd::chroma_put(srcs, eighths, wh, planes, at)
     }
 
     #[inline(always)]

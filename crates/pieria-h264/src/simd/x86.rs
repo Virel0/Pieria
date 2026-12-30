@@ -19,10 +19,11 @@ mod weighted;
 
 pub(super) use across::{chroma_across, luma_across};
 pub(super) use along::{chroma_along, luma_along};
-pub(super) use chroma::chroma_pair;
+pub(super) use chroma::{chroma_pair, chroma_put};
 pub(super) use deblock::{chroma_edge, luma_edge};
 pub(super) use mc::{
-    average, chroma_bilinear, luma_centre, luma_horizontal, luma_quarter, luma_vertical,
+    average, chroma_bilinear, luma_centre, luma_horizontal, luma_put, luma_quarter, luma_vertical,
+    mean_word,
 };
 pub(super) use weighted::put_mixed;
 

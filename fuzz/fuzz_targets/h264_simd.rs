@@ -5,7 +5,7 @@
 //! chroma edges, with α and β of any byte and tC0 from -1 to 25, as table 8-17 gives them; and
 //! inter prediction's luma and chroma interpolation from windows of any bytes, whole or cut
 //! short after the last sample a block needs, as at a reference plane's end, chroma's also both
-//! components together; and vertical
+//! components together, and both written straight to planes; and vertical
 //! and horizontal luma and chroma edges filtered in place in planes of any length, from any
 //! start and with any stride, whether their lines fit the plane or not; and a predicted block
 //! written to such a plane, as it is, as the mean of two, weighted with any weights, and
@@ -122,6 +122,14 @@ fuzz_target!(|data: &[u8]| {
     let [vector, scalar] = twins::luma_along(&plane, at.0, at.1, &e);
     assert_eq!(vector, scalar);
     let [vector, scalar] = twins::chroma_along([&cb, &cr], cat.0, cat.1, &e);
+    assert_eq!(vector, scalar);
+    // Predictions at any vector with a fraction, written straight to the same planes.
+    let fraction = 1 + byte() % 15;
+    let fractions = (i32::from(fraction % 4), i32::from(fraction / 4));
+    let (_, [vector, scalar]) = twins::luma_put(&plane, at, (&win, tight), fractions, wh);
+    assert_eq!(vector, scalar);
+    let (wins, planes) = ([&cwin, second], [&cb[..], &cr[..]]);
+    let (_, [vector, scalar]) = twins::chroma_put(planes, cat, (wins, tight), (fx, fy), cwh);
     assert_eq!(vector, scalar);
     blocks(&mut byte, &plane, &cb);
 });
