@@ -8,6 +8,25 @@
 
 use pieria_core::Error;
 
+use crate::util::at;
+
+/// How far each range is shifted up to reach 128 again: its leading zeros as a byte.
+static SHIFTS: [u8; 256] = shifts();
+
+#[expect(
+    clippy::indexing_slicing,
+    reason = "a const fn can't use get; `range` stays below the table's size"
+)]
+const fn shifts() -> [u8; 256] {
+    let mut out = [0; 256];
+    let mut range = 0;
+    while range < 256 {
+        out[range] = (range as u8).leading_zeros() as u8;
+        range += 1;
+    }
+    out
+}
+
 /// The boolean decoder over one compressed header or tile.
 #[derive(Debug, Clone)]
 pub(crate) struct BoolDecoder<'a> {
@@ -55,29 +74,55 @@ impl<'a> BoolDecoder<'a> {
     }
 
     /// Takes whole bytes of the data until `value` holds 56 bits at least.
-    #[inline]
+    #[inline(always)]
     fn fill(&mut self) {
-        if let Some((eight, _)) = self.data.split_first_chunk::<8>() {
-            // `bits + 8` of `value` are in use: the bytes that fit below them.
-            let free = (56 - self.bits) & !7;
-            let take = (free / 8) as usize;
-            let word = u64::from_be_bytes(*eight);
-            self.value |= (word >> (64 - free)) << (56 - self.bits - free);
-            self.bits += free;
-            self.data = self.data.get(take..).unwrap_or_default();
-            return;
-        }
-        while self.bits < 0 {
-            let Some((&byte, rest)) = self.data.split_first() else {
-                // Zeros from here on; enough of them not to come back soon.
-                self.past = true;
-                self.bits += 1 << 20;
-                return;
-            };
-            self.value |= u64::from(byte) << (48 - self.bits);
-            self.bits += 8;
-            self.data = rest;
-        }
+        let filled = filled(self.data, self.value, self.bits);
+        (self.data, self.value, self.bits) = (filled.data, filled.value, filled.bits);
+        self.past |= filled.past;
+    }
+}
+
+/// What [`BoolDecoder::fill`] makes of a decoder.
+struct Filled<'a> {
+    data: &'a [u8],
+    value: u64,
+    bits: i32,
+    past: bool,
+}
+
+/// `value` with whole bytes of `data` below the `bits` it holds. A function of its own that
+/// takes the decoder's state apart and gives it back: a loop that reads can then keep the state
+/// in registers, which one that hands out the decoder's address can't, and hold one call for
+/// each place it reads at.
+#[cold]
+#[inline(never)]
+fn filled(data: &[u8], mut value: u64, mut bits: i32) -> Filled<'_> {
+    let mut past = false;
+    let mut left = data;
+    if let Some((eight, _)) = data.split_first_chunk::<8>() {
+        // `bits + 8` of `value` are in use: the bytes that fit below them.
+        let free = (56 - bits) & !7;
+        let word = u64::from_be_bytes(*eight);
+        value |= (word >> (64 - free)) << (56 - bits - free);
+        bits += free;
+        left = data.get((free / 8) as usize..).unwrap_or_default();
+    }
+    while bits < 0 {
+        let Some((&byte, rest)) = left.split_first() else {
+            // Zeros from here on; enough of them not to come back soon.
+            past = true;
+            bits += 1 << 20;
+            break;
+        };
+        value |= u64::from(byte) << (48 - bits);
+        bits += 8;
+        left = rest;
+    }
+    Filled {
+        data: left,
+        value,
+        bits,
+        past,
     }
 }
 
@@ -150,7 +195,7 @@ impl Bits for BoolDecoder<'_> {
         } else {
             (split, 0)
         };
-        let shift = (range as u8).leading_zeros();
+        let shift = u32::from(at(&SHIFTS, usize::from(range as u8)));
         self.range = range << shift;
         self.value = (self.value - taken) << shift;
         self.bits -= shift as i32;

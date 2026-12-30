@@ -263,7 +263,6 @@ impl Decoder {
             if !done && self.pending.len() <= keep {
                 break;
             }
-            self.out.clear();
             let wanted = self.wanted.as_mut().is_none_or(|wanted| wanted());
             let out = wanted.then_some(&mut self.out);
             let (size, bit_depth) = match &**stored {
@@ -273,7 +272,7 @@ impl Decoder {
             let frame = Frame {
                 size: size.map(|s| s as u32),
                 bit_depth: bit_depth as u8,
-                data: &self.out,
+                data: if wanted { &self.out } else { &[] },
                 order: self.shown,
                 tag: *tag,
             };

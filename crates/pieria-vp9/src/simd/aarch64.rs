@@ -231,6 +231,12 @@ impl Lanes for Words {
         // SAFETY: as in `splat`.
         unsafe { transposed(rows.map(|row| row.0)) }.map(|column| Self(column, has))
     }
+
+    #[inline(always)]
+    fn within<J: Job>(has: Neon, job: J) {
+        // SAFETY: the function needs NEON, which `has` says the processor has.
+        unsafe { run(job, has) }
+    }
 }
 
 /// [`super::work`].

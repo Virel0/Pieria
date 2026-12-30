@@ -11,6 +11,7 @@ use std::arch::x86_64::{
 };
 
 pub(crate) mod bytes;
+pub(super) mod stream;
 pub(crate) mod taps;
 
 #[cfg(any(test, feature = "twins"))]
@@ -220,6 +221,12 @@ impl Lanes for Words {
         let has = rows[0].1;
         // SAFETY: as in `splat`.
         unsafe { transposed(rows.map(|row| row.0)) }.map(|column| Self(column, has))
+    }
+
+    #[inline(always)]
+    fn within<J: Job>(has: Sse41, job: J) {
+        // SAFETY: the function needs SSE4.1, which `has` says the processor has.
+        unsafe { run(job, has) }
     }
 }
 
