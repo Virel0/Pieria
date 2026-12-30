@@ -37,6 +37,8 @@ pub struct Mpeg4Layer {
     pub ticks: u32,
     /// Whether pictures may be interlaced.
     pub interlaced: bool,
+    /// Whether every picture is shown in the order it's decoded in, where the header says.
+    pub low_delay: Option<bool>,
     /// The colour primaries, transfer and matrix, as ITU-T H.273 code points, if described.
     pub colour: Option<(u8, u8, u8)>,
     /// Whether samples use the full range, if described.
@@ -127,8 +129,10 @@ fn layer(body: &[u8]) -> Result<Option<Mpeg4Layer>, Error> {
         15 => (r.read_bits(8)?, r.read_bits(8)?),
         _ => (0, 0),
     };
+    let mut low_delay = None;
     if r.read_bit()? {
-        r.skip_bits(3)?; // the chroma format, and whether no picture is shown out of order
+        r.skip_bits(2)?; // the chroma format
+        low_delay = Some(r.read_bit()?);
         if r.read_bit()? {
             r.skip_bits(79)?; // the decoder's buffer
         }
@@ -157,6 +161,7 @@ fn layer(body: &[u8]) -> Result<Option<Mpeg4Layer>, Error> {
                 .filter(|&(w, h)| w > 0 && h > 0),
             ticks,
             interlaced,
+            low_delay,
             colour: None,
             full_range: None,
         }),

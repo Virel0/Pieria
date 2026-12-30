@@ -307,6 +307,26 @@ pub fn parse_picture(rbdu: &[u8], c: &Coding, limits: &Limits) -> Result<Picture
     Ok(h)
 }
 
+/// Whether the picture in `rbdu` (as [`parse_picture`] takes it) is shown before the anchor
+/// decoded just before it: a B or BI picture, or a pair of field pictures of those types, which
+/// [`parse_picture`] refuses (the upper four of `FPTYPE`'s eight codes).
+pub fn is_shown_early(rbdu: &[u8], c: &Coding) -> Result<bool, Error> {
+    let mut r = BitReader::new(rbdu);
+    let kind = if c.profile == Profile::Advanced {
+        if c.interlace && layers::ones(&mut r, 2)? == 2 {
+            return r.read_bit();
+        }
+        layers::frame_type(&mut r)?
+    } else if rbdu.len() <= 1 {
+        PictureType::Skipped
+    } else {
+        let mut h = PictureHeader::default();
+        layers::simple_main_type(&mut r, c, &mut h)?;
+        h.kind
+    };
+    Ok(matches!(kind, PictureType::B | PictureType::Bi))
+}
+
 /// Reads a slice header from `rbdu`, a slice's bytes after its start code, unescaped, in an
 /// Advanced profile picture of `c`, after a slice (or the picture's first BDU, at row 0) that
 /// starts at macroblock row `after`. Refused: a `SLICE_ADDR` of 0 (reserved), past the

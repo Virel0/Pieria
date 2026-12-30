@@ -404,3 +404,35 @@ fn bitplanes_stay_within_the_limits() {
     assert!(parse_picture(&data, &simple(176, 144), &limits).is_ok());
     assert!(parse_picture(&data, &simple(352, 288), &limits).is_err());
 }
+
+#[test]
+fn tells_the_pictures_shown_before_the_anchor_decoded_before_them() {
+    let early = |fields: &[(u64, u32)], c: &Coding| is_shown_early(&pack(fields), c).unwrap();
+    // The Advanced profile's types, P to a skipped picture, after `FCM` in an interlaced stream.
+    let types = [(0, 1), (2, 2), (6, 3), (14, 4), (15, 4)];
+    let expected = [false, true, false, true, false];
+    let interlaced = Coding {
+        interlace: true,
+        ..advanced(64, 48)
+    };
+    for (kind, expected) in types.into_iter().zip(expected) {
+        assert_eq!(early(&[kind, (0, 8)], &advanced(64, 48)), expected);
+        assert_eq!(early(&[(2, 2), kind, (0, 8)], &interlaced), expected);
+        assert_eq!(early(&[(0, 1), kind, (0, 8)], &interlaced), expected);
+    }
+    // A pair of fields: `FPTYPE`.
+    for pair in 0..8 {
+        assert_eq!(early(&[(3, 2), (pair, 3), (0, 8)], &interlaced), pair > 3);
+    }
+    // Main: 1b P, 01b I, 00b B, after `FRMCNT`; without B-pictures one bit, and a skipped picture.
+    let main = Coding {
+        profile: Profile::Main,
+        max_b_frames: 1,
+        ..simple(64, 48)
+    };
+    for (kind, expected) in [((1, 1), false), ((1, 2), false), ((0, 2), true)] {
+        assert_eq!(early(&[(1, 2), kind, (0, 16)], &main), expected);
+    }
+    assert!(!early(&[(1, 2), (0, 16)], &simple(64, 48)));
+    assert!(!is_shown_early(&[], &main).unwrap());
+}
