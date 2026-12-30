@@ -12,7 +12,8 @@ with the two sides taking turns; a run that other programs disturbed is done aga
 Results are added to R as they come, and a job already there is passed over, so a run cut short by
 --minutes goes on where it stopped. Linux needs GNU time for peak memory. --gpu vaapi or nvidia
 adds a card's jobs; --after-gpu names a command run after each of them, which stops everything
-unless it ends with 0.
+unless it ends with 0. --tuned also tries ffmpeg with faster options than the media server's, and
+--vmaf scores pictures by VMAF beside SSIM.
 """
 import argparse
 import dataclasses
@@ -32,6 +33,7 @@ import time
 
 import compare_checks
 import compare_jobs
+import compare_tuned
 
 GNU_TIME = "/usr/bin/time"
 LIMIT = 600
@@ -50,6 +52,7 @@ class Run:
     # Processors other programs used meanwhile.
     others: float = 0.0
     first: float | None = None
+    scores: dict = dataclasses.field(default_factory=dict)
 
     @property
     def stdout(self):
@@ -200,26 +203,74 @@ def one_job(job, tools, args, work):
     except (subprocess.SubprocessError, ValueError, KeyError, IndexError, OSError,
             AttributeError) as error:
         return {**row, "verdict": "failed", "note": f"{type(error).__name__} in its command or check"}
+    if args.tuned:
+        row["scores"] = ours.scores
+        row["tuned"] = tuned(job, tools, args, work, ours, theirs)
     runs = {"ours": [], "theirs": []}
     for _ in range(args.runs):
         for side in runs:
-            for _ in range(4):
-                settle(args.busy)
-                run = go(side)
-                # /proc counts hundredths of a second, too coarse to judge a short run by.
-                if run.wall < 0.5 or run.others < args.busy:
-                    break
-            runs[side].append(run)
+            runs[side].append(undisturbed(lambda: go(side), args.busy))
     for side, done in runs.items():
-        row[side] = {k: statistics.median(getattr(r, k) for r in done) for k in ("wall", "cpu")}
-        row[side]["peak"] = max(r.peak for r in done)
-        row[side]["others"] = round(max(r.others for r in done if r.wall >= 0.5), 2) if any(
-            r.wall >= 0.5 for r in done) else None
-        row[side]["walls"] = [round(r.wall, 4) for r in done]
+        row[side] = summed(done)
         if job.segments:
             row[side]["first"] = statistics.median(r.first for r in done)
     return {**row, "verdict": "wrong" if right is False else "right", "note": note,
             "bit_rate_factor": round(tools.bits, 4)}
+
+
+def undisturbed(go, busy):
+    for _ in range(4):
+        settle(busy)
+        run = go()
+        # /proc counts hundredths of a second, too coarse to judge a short run by.
+        if run.wall < 0.5 or run.others < busy:
+            break
+    return run
+
+
+def summed(done):
+    found = {k: statistics.median(getattr(r, k) for r in done) for k in ("wall", "cpu")}
+    long = [r.others for r in done if r.wall >= 0.5]
+    return {**found, "peak": max(r.peak for r in done), "others": round(max(long), 2) if long
+            else None, "walls": [round(r.wall, 4) for r in done]}
+
+
+def tuned(job, tools, args, work, ours, theirs):
+    """ffmpeg's times for the job with faster options, and whether each answer still counts."""
+    found, wanted = [], compare_checks.bits(theirs) if job.match_bits else 0
+    for name in compare_tuned.variants(theirs.commands):
+        share = 1.0
+
+        def build(t, out):
+            made = compare_tuned.variants(job.theirs(t, out))[name]
+            return compare_tuned.spending(made, share)
+
+        def go(keep=False):
+            run = perform(build, tools, work / "tuned", job.together, keep, job.segments,
+                          args.limit)
+            after_gpu(args.after_gpu, job, run)
+            return run
+
+        for _ in range(3):
+            first = go(keep=True)
+            spent = compare_checks.bits(first) / wanted if wanted and not first.status else 1.0
+            if abs(spent - 1) <= 0.01 or not spent:
+                break
+            share /= spent
+        if first.status:
+            found.append({"name": name, "counts": False, "wall": first.wall, "note": "failed"})
+            continue
+        try:
+            right, note = job.check(tools, tools.files / job.file, ours, first)
+        except (subprocess.SubprocessError, ValueError, KeyError, IndexError, OSError,
+                AttributeError) as error:
+            right, note = False, type(error).__name__
+        counts = right is not False and (not job.match_bits or (
+            spent <= 1 + compare_tuned.SPENT and compare_tuned.as_good(first.scores, ours.scores)))
+        runs = [undisturbed(go, args.busy) for _ in range(args.runs)]
+        found.append({"name": name, "counts": counts, **summed(runs), **first.scores,
+                      "note": note})
+    return found
 
 
 def judged(row, margin):
@@ -253,7 +304,30 @@ def table(rows, margin):
                          pair(row, "first", ".2f")]
             note = re.sub(r"\s+", " ", row.get("note", "")).replace("|", "/")
             print("| " + " | ".join([row["name"], *cells, verdict, note]) + " |")
+    tuned_table(rows)
     print("\n" + "; ".join(f"{n} {v}" for v, n in sorted(counts.items(), key=lambda c: -c[1])))
+
+
+def tuned_table(rows):
+    """ffmpeg's faster options, job by job, each against the media server's own and Pieria."""
+    rows = [r for r in rows if r.get("tuned") and "ours" in r]
+    if not rows:
+        return
+    print("\n### ffmpeg with faster options\n\n| Job | Options | Wall, s | Pieria's share of it | "
+          "Peak, MiB | SSIM, Pieria's | VMAF, Pieria's | As good as Pieria |\n"
+          "|---|---|---|---|---|---|---|---|")
+    for row in rows:
+        for it in sorted(row["tuned"], key=lambda v: v["wall"]):
+            cells = [row["name"], it["name"]]
+            if "peak" not in it:
+                print("| " + " | ".join([*cells, "", "", "", "", "", it["note"]]) + " |")
+                continue
+            cells += [f"{it['wall']:.3f}", f"{row['ours']['wall'] / it['wall']:.2f}",
+                      f"{it['peak'] / 1024:.0f}"]
+            for key, form in (("ssim", ".4f"), ("vmaf", ".2f")):
+                pair = (it.get(key), row["scores"].get(key))
+                cells.append("" if None in pair else ", ".join(format(v, form) for v in pair))
+            print("| " + " | ".join([*cells, "yes" if it["counts"] else "no"]) + " |")
 
 
 def main():
@@ -275,6 +349,8 @@ def main():
     parser.add_argument("--gpu", choices=("none", "vaapi", "nvidia"), default="none")
     parser.add_argument("--render-node", default="/dev/dri/renderD128")
     parser.add_argument("--after-gpu", help="a shell command run after each GPU run")
+    parser.add_argument("--tuned", action="store_true", help="try faster ffmpeg options too")
+    parser.add_argument("--vmaf", action="store_true", help="score pictures by VMAF as well")
     args = parser.parse_args()
     known = [json.loads(line) for line in args.results.read_text().splitlines()
              ] if args.results.exists() else []
@@ -293,7 +369,8 @@ def main():
         if args.film:
             os.symlink(args.film.resolve(), files / "film")
         tools = compare_jobs.Tools(str(Path(args.pieria).resolve()), f"{names}/reference",
-                                   f"{names}/reference-probe", files, args.gpu, args.render_node)
+                                   f"{names}/reference-probe", files, args.gpu, args.render_node,
+                                   vmaf=args.vmaf)
         for job in compare_jobs.every_job():
             card = job.group.partition("transcode, ")[2]
             if (job.key in done or not fnmatch.fnmatch(job.key, args.jobs)
