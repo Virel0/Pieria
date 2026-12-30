@@ -1,10 +1,10 @@
 //! What the look ahead asks of blocks of 8x8 bytes, with SSE4.1.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_avg_epu16, _mm_castpd_si128,
-    _mm_castsi128_pd, _mm_cvtepu8_epi16, _mm_cvtsi128_si32, _mm_loadh_pd, _mm_loadl_epi64,
-    _mm_madd_epi16, _mm_sad_epu8, _mm_set1_epi16, _mm_setzero_si128, _mm_srli_epi16, _mm_sub_epi16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi64, _mm_unpacklo_epi8,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_add_epi64, _mm_avg_epu16, _mm_cvtepu8_epi16,
+    _mm_cvtsi128_si32, _mm_loadl_epi64, _mm_madd_epi16, _mm_sad_epu8, _mm_set1_epi16,
+    _mm_setzero_si128, _mm_srli_epi16, _mm_sub_epi16, _mm_unpackhi_epi8, _mm_unpackhi_epi64,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi64,
 };
 
 use super::total;
@@ -18,11 +18,9 @@ fn rows(from: Lines<'_, u8>) -> Option<[__m128i; 4]> {
     let rows = Rows::<_, 8, 8>::of(from, [0; 2])?;
     let two = |k: usize| {
         let (upper, lower) = (rows.row(2 * k), rows.row(2 * k + 1));
-        // SAFETY: the arrays hold the 8 bytes read each.
-        unsafe {
-            let upper = _mm_loadl_epi64(upper.as_ptr().cast());
-            _mm_castpd_si128(_mm_loadh_pd(_mm_castsi128_pd(upper), lower.as_ptr().cast()))
-        }
+        // SAFETY: the arrays hold the 8 bytes read each, wherever they lie.
+        let load = |row: &[u8; 8]| unsafe { _mm_loadl_epi64(row.as_ptr().cast()) };
+        _mm_unpacklo_epi64(load(upper), load(lower))
     };
     Some([two(0), two(1), two(2), two(3)])
 }
