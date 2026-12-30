@@ -93,9 +93,10 @@ pub struct PlanesMut<'a> {
 /// How a macroblock's prediction is formed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Halves {
-    /// Whether luma's is half a sample to the right, and half a line down.
-    pub luma: (bool, bool),
-    /// The same of chroma's.
+    /// Whether luma's is half a sample to the right, and half a line down; none where luma is left
+    /// alone.
+    pub luma: Option<(bool, bool)>,
+    /// Whether chroma's is.
     pub chroma: (bool, bool),
     /// Whether means of samples round down.
     pub down: bool,
@@ -105,8 +106,8 @@ pub struct Halves {
 
 /// Predicts the 16 by 16 luma samples and 8 by 8 of each chroma plane at `to` from those at `src`,
 /// and says whether it did: nothing is written unless the planes hold 17 lines of 17 luma samples
-/// and 9 of 9 chroma samples from there on, more than some predictions read. The twin of
-/// `crate::simd::macroblock`.
+/// and 9 of 9 chroma samples from there on, more than some predictions read. Luma left alone is
+/// not asked for. The twin of `crate::simd::macroblock`.
 pub(crate) fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -> bool {
     let size = [16, 8, 8];
     let plane = |place: [usize; 2], i: usize| if i == 0 { place[0] } else { place[1] };
@@ -114,8 +115,9 @@ pub(crate) fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -
         let last = at.saturating_add((size - 1).saturating_mul(stride));
         stride >= size && last.saturating_add(size) <= len
     };
-    let read = src.planes.iter().zip(size).enumerate();
-    let written = to.planes.iter().zip(size).enumerate();
+    let skip = usize::from(by.luma.is_none());
+    let read = src.planes.iter().zip(size).enumerate().skip(skip);
+    let written = to.planes.iter().zip(size).enumerate().skip(skip);
     if !(read.map(|(i, (p, n))| holds(p.len(), plane(src.at, i), plane(src.stride, i), n + 1)))
         .chain(written.map(|(i, (p, n))| holds(p.len(), plane(to.at, i), plane(to.stride, i), n)))
         .all(|holds| holds)
@@ -125,6 +127,7 @@ pub(crate) fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -
     for (i, (data, (from, size))) in (to.planes.iter_mut())
         .zip(src.planes.iter().zip(size))
         .enumerate()
+        .skip(skip)
     {
         let view = View {
             data: from,
@@ -140,7 +143,7 @@ pub(crate) fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -
             width: size,
             height: size,
         };
-        let (hx, hy) = if i == 0 { by.luma } else { by.chroma };
+        let (hx, hy) = by.luma.filter(|_| i == 0).unwrap_or(by.chroma);
         let flags = (hx, hy, by.average);
         match (size, by.down) {
             (16, false) => width::<16, false>(&view, 0, 0, flags, &mut t),

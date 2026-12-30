@@ -255,22 +255,34 @@ pub(super) fn width<const W: usize, const DOWN: bool>(
     }
 }
 
-/// Luma's part of [`macroblock`], the flags fixed.
-#[inline]
+/// [`macroblock`] with luma's flags and whether to average fixed. A function of its own for each, so
+/// that the count of its rows is known where they are read.
 #[target_feature(enable = "sse4.1")]
-fn luma<'a, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
-    from: &Rows<'_, 17>,
-    to: &mut Rows<'a, 16, &'a mut [u8]>,
-) {
+fn luma<const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
+    src: &Planes<'_>,
+    by: Halves,
+    to: &mut PlanesMut<'_>,
+) -> bool {
+    let ([from, ..], [to_y, to_cb, to_cr]) = (src.planes, &mut to.planes);
+    let from = Rows::<17>::over(from, src.at[0], src.stride[0], 17);
+    let to_luma = Rows::<16, &mut [u8]>::new(to_y, to.at[0], to.stride[0], 16);
+    let (Some(from), Some(mut to_luma)) = (from, to_luma) else {
+        return false;
+    };
+    let chroma = ([&mut **to_cb, &mut **to_cr], to.at[1], to.stride[1]);
+    if !both_chroma::<DOWN>(src, by, chroma) {
+        return false;
+    }
     let line = |j: usize, right: bool| load::<16>(from.part(j, usize::from(right)));
     each::<DOWN, HX, HY>(16, line, |j, line| {
         let line = if AVG {
-            _mm_avg_epu8(load(to.row(j)), line)
+            _mm_avg_epu8(load(to_luma.row(j)), line)
         } else {
             line
         };
-        to.put(j, low(line));
+        to_luma.put(j, low(line));
     });
+    true
 }
 
 /// Chroma's part of [`macroblock`], the flags fixed: a line of each plane in one register.
@@ -296,39 +308,23 @@ fn chroma<'a, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>
     });
 }
 
-/// `crate::predict::macroblock` with SSE4.1.
+/// `crate::predict::macroblock` with SSE4.1 where luma is left alone, to both chroma planes at the
+/// place and with the lines apart that are given.
 #[target_feature(enable = "sse4.1")]
-pub(super) fn macroblock<const DOWN: bool>(
+fn both_chroma<const DOWN: bool>(
     src: &Planes<'_>,
     by: Halves,
-    to: &mut PlanesMut<'_>,
+    ([to_cb, to_cr], to_at, to_stride): ([&mut [u8]; 2], usize, usize),
 ) -> bool {
-    let ([y, cb, cr], [at, at_c], [stride, stride_c]) = (src.planes, src.at, src.stride);
-    let from_c = |plane| Rows::<9>::over(plane, at_c, stride_c, 9);
-    let from = (Rows::<17>::over(y, at, stride, 17), from_c(cb), from_c(cr));
-    let ([at, at_c], [stride, stride_c]) = (to.at, to.stride);
-    let [y, to_cb, to_cr] = &mut to.planes;
-    let to = (
-        Rows::<16, &mut [u8]>::new(y, at, stride, 16),
-        Rows::<8, &mut [u8]>::new(to_cb, at_c, stride_c, 8),
-        Rows::<8, &mut [u8]>::new(to_cr, at_c, stride_c, 8),
-    );
-    let ((Some(y), Some(cb), Some(cr)), (Some(mut to_y), Some(mut to_cb), Some(mut to_cr))) =
-        (from, to)
-    else {
+    let ([_, cb, cr], [_, at], [_, stride]) = (src.planes, src.at, src.stride);
+    let (Some(cb), Some(cr), Some(mut to_cb), Some(mut to_cr)) = (
+        Rows::<9>::over(cb, at, stride, 9),
+        Rows::<9>::over(cr, at, stride, 9),
+        Rows::<8, &mut [u8]>::new(to_cb, to_at, to_stride, 8),
+        Rows::<8, &mut [u8]>::new(to_cr, to_at, to_stride, 8),
+    ) else {
         return false;
     };
-    let (from, to) = (&y, &mut to_y);
-    match (by.luma, by.average) {
-        ((false, false), false) => luma::<DOWN, false, false, false>(from, to),
-        ((true, false), false) => luma::<DOWN, true, false, false>(from, to),
-        ((false, true), false) => luma::<DOWN, false, true, false>(from, to),
-        ((true, true), false) => luma::<DOWN, true, true, false>(from, to),
-        ((false, false), true) => luma::<DOWN, false, false, true>(from, to),
-        ((true, false), true) => luma::<DOWN, true, false, true>(from, to),
-        ((false, true), true) => luma::<DOWN, false, true, true>(from, to),
-        ((true, true), true) => luma::<DOWN, true, true, true>(from, to),
-    }
     let (from, to) = ([&cb, &cr], [&mut to_cb, &mut to_cr]);
     match (by.chroma, by.average) {
         ((false, false), false) => chroma::<DOWN, false, false, false>(from, to),
@@ -341,4 +337,27 @@ pub(super) fn macroblock<const DOWN: bool>(
         ((true, true), true) => chroma::<DOWN, true, true, true>(from, to),
     }
     true
+}
+
+/// `crate::predict::macroblock` with SSE4.1.
+#[target_feature(enable = "sse4.1")]
+pub(super) fn macroblock<const DOWN: bool>(
+    src: &Planes<'_>,
+    by: Halves,
+    to: &mut PlanesMut<'_>,
+) -> bool {
+    let Some(halves) = by.luma else {
+        let [_, cb, cr] = &mut to.planes;
+        return both_chroma::<DOWN>(src, by, ([cb, cr], to.at[1], to.stride[1]));
+    };
+    match (halves, by.average) {
+        ((false, false), false) => luma::<DOWN, false, false, false>(src, by, to),
+        ((true, false), false) => luma::<DOWN, true, false, false>(src, by, to),
+        ((false, true), false) => luma::<DOWN, false, true, false>(src, by, to),
+        ((true, true), false) => luma::<DOWN, true, true, false>(src, by, to),
+        ((false, false), true) => luma::<DOWN, false, false, true>(src, by, to),
+        ((true, false), true) => luma::<DOWN, true, false, true>(src, by, to),
+        ((false, true), true) => luma::<DOWN, false, true, true>(src, by, to),
+        ((true, true), true) => luma::<DOWN, true, true, true>(src, by, to),
+    }
 }

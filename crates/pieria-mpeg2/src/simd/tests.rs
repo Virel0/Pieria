@@ -274,7 +274,7 @@ fn whole_macroblocks_match_their_twin() {
             stride: [40, 20],
         };
         let by = Halves {
-            luma: (i & 1 != 0, i & 2 != 0),
+            luma: (i % 5 != 0).then_some((i & 1 != 0, i & 2 != 0)),
             chroma: (i & 4 != 0, i & 8 != 0),
             down: i & 16 != 0,
             average: i & 32 != 0,

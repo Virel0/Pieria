@@ -157,7 +157,7 @@ impl Row<'_> {
                 // In quarters, one that moves luma by whole samples is one in halves too.
                 let in_halves = !fine || (v[0] | v[1]) & 3 == 0;
                 let v = v.map(|v| if fine { v >> 1 } else { v });
-                if !(in_halves && halves_inside(planes, place, v, style, out)) {
+                if !(in_halves && halves_inside(planes, place, (Some(v), chroma(v)), style, out)) {
                     whole(fine, planes, place, *vector, style, out);
                 }
             }
@@ -255,13 +255,14 @@ fn chroma_of_four(sum: i32) -> i32 {
     if sum < 0 { -v } else { v }
 }
 
-/// [`whole`] for a vector in half samples, all at once, if every sample it may read is inside the
+/// The prediction of a macroblock's chroma with vector `of_chroma`, and of its luma with `vector` if
+/// one is given, both in half samples, all at once, if every sample they may read is inside the
 /// frame, and whether it is.
 #[inline(always)]
 fn halves_inside(
     [luma, cb, cr]: &[View<'_>; 3],
     (x, y, to): (i32, i32, usize),
-    vector: [i32; 2],
+    (vector, of_chroma): (Option<[i32; 2]>, [i32; 2]),
     style: Style,
     out: &mut Out<'_>,
 ) -> bool {
@@ -271,16 +272,19 @@ fn halves_inside(
         let inside = x + size < view.width && y + size < view.height;
         inside.then_some(y * view.stride + x)
     };
-    let of_chroma = chroma(vector);
-    let Some(from) = at((x, y), vector, luma, 16) else {
-        return false;
+    let from = match vector {
+        None => 0,
+        Some(vector) => match at((x, y), vector, luma, 16) {
+            Some(from) => from,
+            None => return false,
+        },
     };
     let Some(from_c) = at((x / 2, y / 2), of_chroma, cb, 8) else {
         return false;
     };
     let half = |[x, y]: [i32; 2]| (x & 1 == 1, y & 1 == 1);
     let by = Halves {
-        luma: half(vector),
+        luma: vector.map(half),
         chroma: half(of_chroma),
         down: style.down,
         average: style.average,
@@ -299,6 +303,21 @@ fn halves_inside(
     predict_macroblock(&src, by, &mut to)
 }
 
+/// The prediction of a macroblock's chroma.
+fn both_chroma(
+    planes: &[View<'_>; 3],
+    (x, y, to): (i32, i32, usize),
+    vector: [i32; 2],
+    style: Style,
+    out: &mut Out<'_>,
+) {
+    if !halves_inside(planes, (x, y, to), (None, vector), style, out) {
+        let [_, cb, cr] = planes;
+        let [t_cb, t_cr] = &mut targets(out, (to * 8, 0), 8, 1);
+        half_pair([cb, cr], (x / 2, y / 2), vector, style, [t_cb, t_cr]);
+    }
+}
+
 /// The prediction of a macroblock with one vector.
 fn whole(
     fine: bool,
@@ -308,7 +327,7 @@ fn whole(
     style: Style,
     out: &mut Out<'_>,
 ) {
-    let [luma, cb, cr] = planes;
+    let [luma, ..] = planes;
     let v = vector.map(i32::from);
     let mut t = target(out, 0, (to * 16, 0), 16, 1);
     if fine {
@@ -316,9 +335,7 @@ fn whole(
     } else {
         half::<16>(luma, (x, y), v, style, &mut t);
     }
-    let v = chroma(halves(vector, fine));
-    let [t_cb, t_cr] = &mut targets(out, (to * 8, 0), 8, 1);
-    half_pair([cb, cr], (x / 2, y / 2), v, style, [t_cb, t_cr]);
+    both_chroma(planes, (x, y, to), chroma(halves(vector, fine)), style, out);
 }
 
 /// The prediction of a macroblock with a vector for each luma block.
@@ -330,7 +347,7 @@ fn four(
     style: Style,
     out: &mut Out<'_>,
 ) {
-    let [luma, cb, cr] = planes;
+    let [luma, ..] = planes;
     let mut sum = [0; 2];
     for (n, vector) in vectors.iter().enumerate() {
         let (i, j) = (n % 2 * 8, n / 2 * 8);
@@ -345,9 +362,7 @@ fn four(
         let v = halves(*vector, fine);
         sum = [sum[0] + v[0], sum[1] + v[1]];
     }
-    let v = sum.map(chroma_of_four);
-    let [t_cb, t_cr] = &mut targets(out, (to * 8, 0), 8, 1);
-    half_pair([cb, cr], (x / 2, y / 2), v, style, [t_cb, t_cr]);
+    both_chroma(planes, (x, y, to), sum.map(chroma_of_four), style, out);
 }
 
 /// The prediction of a macroblock with a vector for each field, each from one of the frame's.

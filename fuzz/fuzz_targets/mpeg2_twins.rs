@@ -81,7 +81,7 @@ fn prediction<'a>(data: &mut &'a [u8], size: usize) -> Prediction<'a> {
 fn macroblock(data: &mut &[u8]) {
     let f = byte(data);
     let by = Halves {
-        luma: (f & 1 != 0, f & 2 != 0),
+        luma: (f & 64 == 0).then_some((f & 1 != 0, f & 2 != 0)),
         chroma: (f & 4 != 0, f & 8 != 0),
         down: f & 16 != 0,
         average: f & 32 != 0,
