@@ -991,6 +991,7 @@ fn transcode_takes_nvdec_by_name() {
             &["--api", "nvdec", "--height", "72"][..],
         ),
         ("h264-pyramid-176x144.mkv", &["--api", "nvdec"][..]),
+        ("mpeg2-interlaced-176x144.mkv", &["--api", "nvdec"][..]),
     ] {
         let out = transcode_to_h264("nvdec-named", ("pieria-cli", input), extra);
         let stderr = String::from_utf8_lossy(&out.stderr);
@@ -1002,13 +1003,13 @@ fn transcode_takes_nvdec_by_name() {
         );
         assert!(!stderr.contains("NVDEC decodes only"), "{input}: {stderr}");
     }
-    // MPEG-2 has no NVDEC decoder in Pieria: refused whatever the machine has.
-    let mpeg2 = ("pieria-cli", "mpeg2-interlaced-176x144.mkv");
-    let out = transcode_to_h264("mpeg2-nvdec", mpeg2, &["--api", "nvdec"]);
+    // MPEG-1 has no NVDEC decoder in Pieria: refused whatever the machine has.
+    let mpeg1 = ("pieria-ts", "mpeg1-video.mpg");
+    let out = transcode_to_h264("mpeg1-nvdec", mpeg1, &["--api", "nvdec"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(4), "{stderr}");
     assert!(
-        stderr.contains("MPEG-2 isn't decoded through this interface"),
+        stderr.contains("NVDEC decodes only MPEG-2's Main and Simple profiles"),
         "{stderr}"
     );
 }

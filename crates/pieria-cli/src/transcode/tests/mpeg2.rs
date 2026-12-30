@@ -130,7 +130,8 @@ fn other_than_420_is_refused_before_decoding() {
 
 #[test]
 fn no_gpu_interface_takes_mpeg2() {
-    for api in ["vulkan", "vaapi", "nvdec"] {
+    // But NVDEC, below.
+    for api in ["vulkan", "vaapi"] {
         let extra = format!("--codec h264 --encoder vaapi --api {api}");
         let o = options_for("mpeg2-open-gop-176x144.mkv", &extra);
         let refused = transcode(&o).unwrap_err();

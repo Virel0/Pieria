@@ -344,6 +344,7 @@ mod tests {
             "hevc-main10-176x144.mkv",
             "av1-access-256x144.webm",
             "vp9-altref-256x144.webm",
+            "mpeg2-interlaced-176x144.mkv",
         ] {
             assert!(beside(name, "nvenc", &[], &nothing), "{name}");
             for encoder in ["auto", "vulkan", "vaapi", "cpu"] {
@@ -359,12 +360,7 @@ mod tests {
         };
         assert!(!beside(h264, "nvenc", &[], &burned));
         // What NVDEC doesn't decode.
-        assert!(!beside(
-            "mpeg2-interlaced-176x144.mkv",
-            "nvenc",
-            &[],
-            &nothing
-        ));
+        assert!(!beside("mpeg2-422-176x144.mkv", "nvenc", &[], &nothing));
     }
 
     #[test]
