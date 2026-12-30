@@ -48,5 +48,5 @@ python3 sv7.py .
 
 cc -O2 -w -fcommon -I"$source/include" -I"$source/libmpcdec" -o reference reference.c \
   "$source"/libmpcdec/*.c "$source/common/crc32.c" -lm
-LC_ALL=C ./reference *.mpc
+LC_ALL=C ./reference *.mpc > reference.txt 3> reference.f32
 rm -rf reference ./*.wav __pycache__
