@@ -28,8 +28,8 @@
 //! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
 //! VP9 through a driver it was seen to decode exactly through, as `gpu-decode` chooses one, or
 //! else on the processor;
-//! VC-1's Advanced profile through NVDEC where NVIDIA's
-//! libraries load ([`vc1`]). `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
+//! VC-1's Advanced profile through NVDEC where NVIDIA's libraries load ([`vc1`]); AV1, H.264,
+//! H.265 and VP9 through NVDEC first with `--encoder nvenc`, where their pictures can stay on the GPU. `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
 //! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
 //! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
 //! The processor decodes H.264, H.265 and AV1, NVDEC
@@ -154,7 +154,7 @@ mod video;
 
 use encode::{Decoded, Encoded, Encoding, Fed, Lent};
 use encoders::Choice;
-use lending::{Lending, Lends, copied, lend, lent_or_copied, on_nvidia};
+use lending::{Lending, Lends, beside_nvenc, copied, lend, lent_or_copied, nvdec_first, on_nvidia};
 use options::{Format, Options};
 use output::{Noted, Output};
 use placement::Placement;
@@ -245,20 +245,11 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     };
     let frame_rate = frame_rate(details.frame_rate);
     let plan = plan(o, frame_rate).turned(upright.turn);
-    let settled = decoding_anywhere(
-        o,
-        &processing,
-        (codec, shown),
-        (depth, frame_rate, plan.gop),
-    )?;
-    let processing = upright.of_coded(&processing);
-    let whole = [details.width, details.height];
+    let (shown_as, processing) = (processing, upright.of_coded(&processing));
     let limited = details.colour.as_ref().and_then(|c| c.full_range) == Some(false);
-    let of = (whole, bits, limited);
-    let kept = on_nvidia(o, (settled.0, codec), &processing, of);
+    let of = ([details.width, details.height], bits, limited);
     let unprocessed = Wanted::default();
     let sound = sound((source, &file), &report, o)?;
-    let process_on = place(o, &processing, (codec, details), (settled, bits))?;
     let (colour, described) = said(o, &input, details, &processing);
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
@@ -279,7 +270,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
             expected: (size, depth),
         })
     };
-    let run = |lending: &Cell<bool>| {
+    let run = |(settled, process_on): ((Api, _), _), (lending, kept): Lending<'_>| {
         let kept = kept.filter(|_| lending.get());
         let processed = video::Processing {
             wanted: kept.map_or(&processing, |_| &unprocessed),
@@ -291,10 +282,22 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         run_threads(o, to, (&input, &processed), encoding, sound.as_ref())
     };
     // Pictures are turned in host memory, so none to be turned is left on a GPU.
-    let (decoded, encoded) = match plan.turn {
-        Some(_) => copied(&written, run)?,
-        None => lent_or_copied(&written, run)?,
-    };
+    let (decoded, encoded) = nvdec_first(
+        &written,
+        beside_nvenc(o, (codec, details), &processing, of).filter(|_| plan.turn.is_none()),
+        |kept| run(((Api::Nvdec, None), None), (&Cell::new(true), Some(kept))),
+        || {
+            let shape = (depth, frame_rate, plan.gop);
+            let settled = decoding_anywhere(o, &shown_as, (codec, shown), shape)?;
+            let kept = on_nvidia(o, (settled.0, codec), &processing, of);
+            let process_on = place(o, &processing, (codec, details), (settled, bits))?;
+            let run = |lending: &Cell<bool>| run((settled, process_on), (lending, kept));
+            match plan.turn {
+                Some(_) => copied(&written, run),
+                None => lent_or_copied(&written, run),
+            }
+        },
+    )?;
     let mut summary = summary(o, decoded, encoded, started);
     summary.cut_short_at = (plan.cut.as_ref()).and_then(|c| c.tell(source, &file, &limits));
     Ok(summary)

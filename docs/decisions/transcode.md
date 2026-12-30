@@ -22,8 +22,8 @@ Pieria already has, with no codec of its own:
   a VC-1 picture. The Simple and Main profiles stay refused under `auto` (status 4, before
   anything is written), as NVDEC decodes their P pictures otherwise than a software decoder
   (`gpu-vc1-decode.md`); `--api nvdec` still takes them. The other codecs keep their order
-  under `auto`: Vulkan Video first, and no NVDEC taking over part way, which `gpu-decode`
-  does for AV1 and segments already written don't allow.
+  under `auto` but beside NVENC (below): Vulkan Video first, and no NVDEC taking over part way,
+  which `gpu-decode` does for AV1 and segments already written don't allow.
   Each picture's time is its frame's presentation time in the file: the decoders tag the units
   of each frame read, and every picture put out carries its frame's tag (`Frame::tag`), through
   Vulkan Video's, VA-API's and NVDEC's decoders and the processor's alike.
@@ -85,6 +85,15 @@ Pieria already has, with no codec of its own:
   ffmpeg more, in 70 % of its memory or less
   (`docs/benchmarks/2026-12-28-transcode-nvidia-kept.md` and
   `2026-12-28-transcode-nvidia-h264-h265.md`); `nvdec.md` says how.
+- **Beside NVENC, `auto` has NVDEC decode first.** Decided 2026-12-28: with `--encoder nvenc`, no
+  `--api` and no `--device`, AV1, H.264, H.265 and VP9 in 4:2:0 are decoded through NVDEC where their
+  pictures can stay on the GPU as above. It takes less time than Vulkan Video decoding for NVENC does, and
+  half to two thirds of its memory. Where NVDEC refuses the stream or fails before anything is written,
+  the run starts again as `auto` settles it otherwise, which cost 0.4 s where measured; after that a
+  failure is the run's, as on every route.
+  A single late segment takes longer than through Vulkan Video (0.65 s against 0.54 s measured), still
+  less than ffmpeg. Whatever needs the shader keeps its route, as nothing is won there, and so does a run
+  with `--device`, which numbers Vulkan's devices under `auto`.
 - **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is
   decoded by `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
   (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is
