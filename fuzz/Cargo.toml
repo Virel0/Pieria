@@ -47,6 +47,7 @@ pieria-loudness = { path = "../crates/pieria-loudness" }
 pieria-mkv = { path = "../crates/pieria-mkv" }
 pieria-mp3 = { path = "../crates/pieria-mp3" }
 pieria-mp4 = { path = "../crates/pieria-mp4" }
+pieria-mpc = { path = "../crates/pieria-mpc" }
 pieria-mpeg2 = { path = "../crates/pieria-mpeg2" }
 pieria-mpeg4 = { path = "../crates/pieria-mpeg4" }
 pieria-nvenc = { path = "../crates/pieria-nvenc" }
@@ -813,6 +814,13 @@ bench = false
 [[bin]]
 name = "identify"
 path = "fuzz_targets/identify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mpc"
+path = "fuzz_targets/mpc.rs"
 test = false
 doc = false
 bench = false

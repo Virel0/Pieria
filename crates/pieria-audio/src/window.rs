@@ -96,9 +96,9 @@ impl<'a> Seek<'a> {
 /// speakers of its channels and where its first sample sits: samples at the block's rate from
 /// the timeline's 0, so that sample `n` plays at `n / rate` seconds. A Matroska file with cues
 /// and an MP4 file's sample tables are read from where the index puts the time, less a second
-/// so the decoder settles, AC-3 and DTS in a program stream from where its clock does, and a
-/// Monkey's Audio file from the very sample; other files are decoded from their start. In
-/// Matroska, whose times are coarser than a sample, a block's place is the nearest whole frame
+/// so the decoder settles, AC-3 and DTS in a program stream from where its clock does, and
+/// Monkey's Audio and Musepack files from the very sample; other files are decoded from their
+/// start. In Matroska, whose times are coarser than a sample, a block's place is the nearest whole frame
 /// for codecs whose frames all last the same. One thread decodes. `found` is called with the
 /// codec before the first block.
 pub fn each_block_from<S: Source + Sync + ?Sized>(

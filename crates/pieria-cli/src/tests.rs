@@ -208,6 +208,7 @@ fn prints_the_notices_of_the_libraries_linked_in() {
         "\n- libva's headers: Copyright (c) 2007-2009 Intel Corporation",
         "\n- the Khronos registry's Vulkan headers: Copyright 2015-2026 The Khronos Group Inc.",
         "\n- Monkey's Audio's decoder: Copyright 2000-2027 Matthew T. Ashland.",
+        "\n- Musepack's decoder: Copyright (c) 2005-2009, The Musepack Development Team",
         "THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF",
     ] {
         assert!(text.contains(notice), "{notice}");

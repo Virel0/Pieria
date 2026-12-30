@@ -51,6 +51,8 @@ pub enum Kind {
     WavPack,
     /// Monkey's Audio.
     Ape,
+    /// Musepack.
+    Musepack,
     /// MPEG audio of any layer.
     Mp3,
     /// AAC in ADTS frames.
@@ -274,6 +276,7 @@ const KINDS: &[(Kind, Group, &[&str])] = &[
     (Kind::Aiff, Group::Media, &["aiff", "aif", "aifc"]),
     (Kind::WavPack, Group::Media, &["wv", "wvc"]),
     (Kind::Ape, Group::Media, &["ape"]),
+    (Kind::Musepack, Group::Media, &["mpc", "mp+"]),
     (Kind::Mp3, Group::Media, &["mp3", "mp2", "mp1", "mpa"]),
     (Kind::Adts, Group::Media, &["aac", "adts"]),
     (Kind::Ac3, Group::Media, &["ac3", "eac3", "ec3"]),
@@ -437,6 +440,7 @@ pub(crate) fn of_container(container: Container) -> Kind {
         Container::Aiff => Kind::Aiff,
         Container::WavPack => Kind::WavPack,
         Container::Ape => Kind::Ape,
+        Container::Musepack => Kind::Musepack,
         Container::Mp3 => Kind::Mp3,
         Container::Adts => Kind::Adts,
         Container::Ac3 => Kind::Ac3,

@@ -142,6 +142,44 @@ fn wavpack_files_by_their_first_block() {
 }
 
 #[test]
+fn musepack_files_by_their_header() {
+    // ffprobe names them musepack8 and musepack7 and gives the same rates and channels, but their
+    // lengths in whole packets: these are the headers' samples.
+    let lasts = |samples: u64, rate: u64| Some(samples * 1_000_000_000 / rate);
+    let stereo = Some(L | R);
+    for (name, rate, channels, speakers, samples) in [
+        ("standard.mpc", 44100, 2, stereo, 8820),
+        ("mono.mpc", 48000, 1, Some(C), 9600),
+        ("cut.mpc", 44100, 2, stereo, 5000),
+        ("sv7.mpc", 44100, 2, stereo, 8735),
+        // After an ID3v2 tag, where ffprobe finds none.
+        ("sv7-gain.mpc", 32000, 2, stereo, 1153),
+    ] {
+        let r = report("pieria-mpc", name);
+        assert_eq!((r.container, r.start_ns), (Container::Musepack, Some(0)));
+        let expected = (
+            Codec::Musepack,
+            Some(rate),
+            Some(channels),
+            speakers,
+            None,
+            lasts(samples, rate.into()),
+        );
+        assert_eq!(summary(&r), expected, "{name}");
+    }
+    let r = report("pieria-mpc", "odd.mpc");
+    let tags: Vec<_> = r.tags.iter().map(|(n, v)| (&n[..], &v[..])).collect();
+    assert_eq!(
+        tags,
+        [
+            ("artist", "Somebody"),
+            ("title", "A title"),
+            ("year", "2001")
+        ]
+    );
+}
+
+#[test]
 fn monkeys_audio_files_by_their_header() {
     // ffprobe: ape, 44100 Hz, stereo, 16 bits, 0.050000 s, and 900 samples at 44100 Hz from a
     // file of version 3.93.

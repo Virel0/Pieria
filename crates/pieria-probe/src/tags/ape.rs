@@ -1,5 +1,5 @@
-//! APE tags, which end Monkey's Audio files: items, each a name and a value, and a footer of 32
-//! bytes that says how long they are, perhaps before an ID3v1 tag. The layout is observed
+//! APE tags, which end Monkey's Audio and Musepack files: items, each a name and a value, and a
+//! footer of 32 bytes that says how long they are, perhaps before an ID3v1 tag. The layout is observed
 //! (`docs/observations/ape-tags.md`), as are the names, which ffmpeg takes as the file has them.
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
@@ -23,6 +23,15 @@ struct Item<'a> {
     value: &'a [u8],
     /// Whether the value is data, such as a picture, and not text or a link.
     binary: bool,
+}
+
+/// Whether `source` is a file that keeps its tags in an APE tag at its end.
+pub(super) fn ends<S: Source + ?Sized>(source: &S) -> Result<bool, Error> {
+    let file = crate::RawFile::sniff(source)?;
+    Ok(matches!(
+        file,
+        Some(crate::RawFile::Ape | crate::RawFile::Musepack)
+    ))
 }
 
 impl Tag {

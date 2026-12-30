@@ -86,6 +86,7 @@ pub(crate) fn read_limited<S: Source + ?Sized>(
         | Container::Aiff
         | Container::WavPack
         | Container::Ape
+        | Container::Musepack
         | Container::Mp3
         | Container::Adts
         | Container::Ac3

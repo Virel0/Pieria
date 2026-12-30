@@ -1,5 +1,5 @@
-//! Files that are one audio stream with no container around it: FLAC, WAV, AIFF, WavPack and
-//! Monkey's Audio files, and raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams.
+//! Files that are one audio stream with no container around it: FLAC, WAV, AIFF, WavPack,
+//! Monkey's Audio and Musepack files, and raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams.
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
@@ -89,6 +89,27 @@ pub(crate) fn ape<S: Source + Sync + ?Sized>(
     Ok(())
 }
 
+/// A Musepack file, from the sample `seek` asks for.
+pub(crate) fn musepack<S: Source + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    seek: &Seek<'_>,
+    sink: &mut Sink<'_, '_>,
+) -> Result<(), Error> {
+    let file = pieria_mpc::read(source, limits)?;
+    let order = speakers::wavpack(0, file.info.channels);
+    let from = seek.first_sample(file.info.sample_rate);
+    sink.place(Placed {
+        at: from as f64,
+        within: 0.0,
+        frames_from: None,
+    });
+    pieria_mpc::each_block(source, &file, limits, from, |block| {
+        sink.send(&Audio::Float(*block), &order)
+    })?;
+    Ok(())
+}
+
 /// A raw AC-3, E-AC-3, DTS, ADTS or TrueHD stream, read a window at a time.
 pub(crate) fn raw<S: Source + ?Sized>(
     source: &S,
@@ -138,6 +159,8 @@ pub(crate) enum Native {
     WavPack,
     /// A Monkey's Audio file, perhaps after an ID3v2 tag.
     Ape,
+    /// A Musepack file, likewise.
+    Musepack,
     /// A TrueHD access unit with a major sync, as Dolby's TrueHD files start (Dolby's bitstream
     /// description, section 5.3).
     TrueHd,
@@ -230,6 +253,7 @@ impl Native {
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
             Self::WavPack => wavpack(source, limits, threads, sink),
             Self::Ape => ape(source, limits, threads, seek, sink),
+            Self::Musepack => musepack(source, limits, seek, sink),
             Self::TrueHd => raw(source, Frames::truehd(), start, limits, sink),
         }
     }
@@ -248,6 +272,7 @@ impl From<RawFile> for Native {
             RawFile::Adts => Self::Aac,
             RawFile::WavPack => Self::WavPack,
             RawFile::Ape => Self::Ape,
+            RawFile::Musepack => Self::Musepack,
             RawFile::TrueHd => Self::TrueHd,
         }
     }

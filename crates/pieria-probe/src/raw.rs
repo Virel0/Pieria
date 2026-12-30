@@ -1,8 +1,8 @@
 //! Files that are one audio stream with no container around it: FLAC, WAV and AIFF, WavPack,
-//! Monkey's Audio and MPEG audio files, and raw AAC (ADTS), AC-3, E-AC-3, DTS and TrueHD
+//! Monkey's Audio, Musepack and MPEG audio files, and raw AAC (ADTS), AC-3, E-AC-3, DTS and TrueHD
 //! streams. Each is told by its first bytes, past an ID3v2 tag where one comes first, and
 //! described from its own headers: FLAC's STREAMINFO, the WAV or AIFF header, the first WavPack
-//! block, Monkey's Audio's header, the first frames of the others.
+//! block, Monkey's Audio's and Musepack's headers, the first frames of the others.
 //! `docs/decisions/probe-raw-audio.md` says how long each lasts.
 
 mod dtshd;
@@ -39,6 +39,8 @@ pub enum RawFile {
     WavPack,
     /// A Monkey's Audio file, perhaps after an ID3v2 tag.
     Ape,
+    /// A Musepack file, likewise.
+    Musepack,
     /// A TrueHD access unit with a major sync, as Dolby's TrueHD files start (Dolby's bitstream
     /// description, section 5.3).
     TrueHd,
@@ -58,7 +60,7 @@ impl RawFile {
         let got = read_up_to(source, after, &mut marker)?;
         let marker = marker.get(..got).unwrap_or_default();
         Ok(match Self::of(marker) {
-            file @ Some(Self::Flac | Self::Ape) => file,
+            file @ Some(Self::Flac | Self::Ape | Self::Musepack) => file,
             None if marker.first() == Some(&0) => past_zeros(source, after)?,
             _ => Self::mpeg(marker),
         })
@@ -79,6 +81,9 @@ impl RawFile {
             [b'w', b'v', b'p', b'k', ..] => Some(Self::WavPack),
             // Then the version times a thousand, which no text has: 3584 to 4095.
             [b'M', b'A', b'C', b' ' | b'F', _, 0x0E | 0x0F, ..] => Some(Self::Ape),
+            // The first packet after the marker, or the stream's version in the lower four bits.
+            [b'M', b'P', b'C', b'K', b'A'..=b'Z', b'A'..=b'Z', ..] => Some(Self::Musepack),
+            [b'M', b'P', b'+', version, ..] if version & 15 == 7 => Some(Self::Musepack),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
             // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
             // (`docs/observations/aac-setup-data.md`).
@@ -187,6 +192,7 @@ pub(crate) fn probe<S: Source + ?Sized>(
         RawFile::Pcm => pcm(source, limits)?,
         RawFile::WavPack => wavpack(source, limits)?,
         RawFile::Ape => ape(source, limits)?,
+        RawFile::Musepack => musepack(source, limits)?,
         RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => frames::mpeg(source)?,
         RawFile::Adts => frames::adts(source)?,
         RawFile::Ac3 => frames::dolby(source)?,
@@ -240,7 +246,7 @@ fn report<S: Source + ?Sized>(
             details: audio,
         }],
         // FLAC and MPEG audio files keep their chapters in their tags, and with Monkey's Audio
-        // files their pictures, which come after the one stream.
+        // and Musepack files their pictures, which come after the one stream.
         chapters: match kind {
             RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => {
                 crate::tags::chapters(source, limits, d.duration_ns)?
@@ -248,9 +254,12 @@ fn report<S: Source + ?Sized>(
             _ => Vec::new(),
         },
         attachments: match kind {
-            RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 | RawFile::Ape => {
-                crate::tags::pictures::attachments(source, limits, 1)?
-            }
+            RawFile::Flac
+            | RawFile::Mp3
+            | RawFile::Mp2
+            | RawFile::Mp1
+            | RawFile::Ape
+            | RawFile::Musepack => crate::tags::pictures::attachments(source, limits, 1)?,
             _ => Vec::new(),
         },
         // Read for the whole file once its container is known.
@@ -384,6 +393,28 @@ fn ape<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Described, Err
         codec: Codec::Ape,
         audio: details,
         duration_ns: duration_ns(info.samples(), info.sample_rate),
+        start_ns: Some(0),
+    })
+}
+
+/// A Musepack file, by its header.
+fn musepack<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Described, Error> {
+    let info = pieria_mpc::read(source, limits)?.info;
+    let details = Audio {
+        sample_rate: Some(info.sample_rate),
+        channels: Some(u32::from(info.channels)),
+        speakers: masked(0, info.channels),
+        bit_depth: None,
+        profile: None,
+        encoder_delay: None,
+        atmos: Some(false),
+        dts_x: None,
+    };
+    Ok(Described {
+        container: Container::Musepack,
+        codec: Codec::Musepack,
+        audio: details,
+        duration_ns: info.samples.and_then(|n| duration_ns(n, info.sample_rate)),
         start_ns: Some(0),
     })
 }

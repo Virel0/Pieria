@@ -1,0 +1,17 @@
+[package]
+name = "pieria-mpc"
+description = "Decoding Musepack to PCM, ported from its makers' BSD-licensed decoder."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "GPL-3.0-or-later AND BSD-3-Clause"
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-bits = { path = "../pieria-bits" }
+pieria-core = { path = "../pieria-core" }
+pieria-mp3 = { path = "../pieria-mp3" }
+
+[lints]
+workspace = true

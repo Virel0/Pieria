@@ -1,7 +1,7 @@
 # APE tags, as ffmpeg reads them
 
-Monkey's Audio files carry their tags after the sound. What follows was learned on 2026-12-29 from
-tags written by the format's own tool (version 13.74) and by hand, each read back with ffprobe
+Monkey's Audio and Musepack files carry their tags after the sound. What follows was learned on 2026-12-29 from
+tags written by Monkey's Audio's tool (version 13.74), Musepack's encoder (1.30.1) and by hand, each read back with ffprobe
 9.0.2 as a black box.
 
 ## The layout

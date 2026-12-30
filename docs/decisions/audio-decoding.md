@@ -1,6 +1,6 @@
 Decision: `pieria-audio` decodes one audio stream of a file with the decoder its codec needs and
 hands it out a planar block at a time, with the speaker each channel feeds. It reads FLAC, WAV,
-RF64, BW64, AIFF, AIFF-C, WavPack and Monkey's Audio (`monkeys-audio.md`) files, raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams and MP3, MP2
+RF64, BW64, AIFF, AIFF-C, WavPack, Monkey's Audio (`monkeys-audio.md`) and Musepack (`musepack.md`) files, raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams and MP3, MP2
 and MP1 files (after an ID3v2 tag; MP3 trimmed as its Xing or Info frame says,
 `docs/observations/mp3-gapless.md`),
 told by their first bytes, and every other file through `pieria_probe`, which names the container

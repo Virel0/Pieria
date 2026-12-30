@@ -41,3 +41,4 @@ pub use encoder::Encoder;
 pub use header::{Header, Version};
 pub use info::{DECODER_DELAY, Info};
 pub use pieria_core::audio::FloatBlock;
+pub use polyphase::Polyphase;

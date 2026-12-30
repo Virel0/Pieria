@@ -357,6 +357,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpc",
  "pieria-opus",
  "pieria-pcm",
  "pieria-probe",
@@ -489,6 +490,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpc",
  "pieria-mpeg2",
  "pieria-mpeg4",
  "pieria-nvenc",
@@ -573,6 +575,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpc",
  "pieria-ogg",
  "pieria-probe",
  "pieria-subs",
@@ -625,6 +628,15 @@ name = "pieria-mp4"
 version = "0.0.0"
 dependencies = [
  "pieria-core",
+]
+
+[[package]]
+name = "pieria-mpc"
+version = "0.0.0"
+dependencies = [
+ "pieria-bits",
+ "pieria-core",
+ "pieria-mp3",
 ]
 
 [[package]]
@@ -696,6 +708,7 @@ dependencies = [
  "pieria-mkv",
  "pieria-mp3",
  "pieria-mp4",
+ "pieria-mpc",
  "pieria-ogg",
  "pieria-pcm",
  "pieria-truehd",

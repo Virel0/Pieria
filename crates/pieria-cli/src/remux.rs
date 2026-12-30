@@ -182,6 +182,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
         | pieria_probe::Container::Aiff
         | pieria_probe::Container::WavPack
         | pieria_probe::Container::Ape
+        | pieria_probe::Container::Musepack
         | pieria_probe::Container::Mp3
         | pieria_probe::Container::Adts
         | pieria_probe::Container::Ac3

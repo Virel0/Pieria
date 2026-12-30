@@ -128,6 +128,26 @@ fn a_last_unit_that_isnt_whole_is_a_cut() {
     }
 }
 
+/// Musepack's packets say how long they are, and version 7's frames.
+#[test]
+fn a_musepack_file_ends_with_its_last_packet_or_frame() {
+    let data = committed("pieria-mpc/tests/files/standard.mpc");
+    let w = whole_of(quick(&data));
+    assert_eq!((w.cut_short, w.duration_fits), (Some(false), Some(true)));
+    assert_eq!(w.duration_ns, Some(200_000_000));
+    for size in [data.len() - 1, data.len() - 3, data.len() / 2] {
+        assert_eq!(
+            whole_of(quick(&data[..size])).cut_short,
+            Some(true),
+            "{size}"
+        );
+    }
+    let old = committed("pieria-mpc/tests/files/sv7.mpc");
+    assert_eq!(whole_of(quick(&old)).cut_short, None);
+    assert_eq!(whole_of(full(&old)).cut_short, Some(false));
+    assert_eq!(whole_of(full(&old[..old.len() / 2])).cut_short, Some(true));
+}
+
 /// Monkey's Audio's header says where the frames end, from version 3.98 on.
 #[test]
 fn a_monkeys_audio_file_says_where_it_ends() {

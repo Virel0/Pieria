@@ -10,6 +10,9 @@ fn tells_files_by_their_first_bytes() {
     assert_eq!(RawFile::of(b"MAC \x96\x0F"), Some(RawFile::Ape));
     assert_eq!(RawFile::of(b"MACF\x96\x0F"), Some(RawFile::Ape));
     assert_eq!(RawFile::of(b"MAC address"), None);
+    assert_eq!(RawFile::of(b"MPCKSH"), Some(RawFile::Musepack));
+    assert_eq!(RawFile::of(b"MP+\x17"), Some(RawFile::Musepack));
+    assert_eq!(RawFile::of(b"MP+\x05"), None);
     assert_eq!(RawFile::of(&[0x0B, 0x77, 0x12, 0x34]), Some(RawFile::Ac3));
     assert_eq!(RawFile::of(&[0x7F, 0xFE, 0x80, 0x01]), Some(RawFile::Dts));
     assert_eq!(RawFile::of(&[0x64, 0x58, 0x20, 0x25]), Some(RawFile::Dts));

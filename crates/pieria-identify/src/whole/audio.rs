@@ -140,6 +140,43 @@ pub(super) fn ape<S: Source + ?Sized>(
     })
 }
 
+/// Musepack: where its packets end, or in stream version 7 its frames, each of which has to be
+/// stepped through.
+pub(super) fn musepack<S: Source + ?Sized>(
+    source: &S,
+    depth: Depth,
+    limits: &Limits,
+    stray: &mut Stray<'_, S>,
+) -> Result<Found, Error> {
+    let file = pieria_mpc::read(source, limits)?;
+    let total = file.info.samples;
+    let duration_ns = total.and_then(|n| ns(n, file.info.sample_rate.into()));
+    let packets = file.info.version > 7;
+    let end = if packets || depth == Depth::Everything {
+        pieria_mpc::end(source, &file)
+    } else {
+        return Ok(Found {
+            duration_ns,
+            ..Found::default()
+        });
+    };
+    let cut = end.as_ref().ok().map(Option::is_none);
+    if let (Ok(Some(end)), true) = (end, packets) {
+        // Version 7 may have a frame more than it counts, for the filter bank's delay.
+        after(source, end, stray)?;
+    }
+    Ok(Found {
+        cut_short: cut,
+        duration_ns,
+        ends: duration_ns
+            .filter(|_| cut == Some(false))
+            .map(|end| (0, end))
+            .into_iter()
+            .collect(),
+        ..Found::default()
+    })
+}
+
 /// MPEG audio: the count of frames in its first one, where its encoder left it, against the
 /// frames there are, where all were stepped through.
 pub(super) fn mpeg<S: Source + ?Sized>(
