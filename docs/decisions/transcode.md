@@ -301,7 +301,7 @@ Pieria already has, with no codec of its own:
   - **AV1** (Decided 2026-12-30) is `pieria-av1enc`'s (`av1-encoder.md`) at preset 5, the one near
     a player's speed, with the deblocking filter and CDEF and with CDFs carried from picture to
     picture. Pictures of 500,000 samples or more are split into two columns and two rows of tiles, by their
-    size alone, so that a run's bytes are the same on every machine and any number of threads. It
+    size alone, so that a run's bytes are the same on any number of threads. It
     codes a picture as it comes, predicted from the one before, so none is held back or reordered,
     and it takes odd sizes. `auto` passes over Vulkan Video's AV1 encoder, which has to be named, and
     so takes the processor's on every machine unless `--device` names a GPU. At equal bytes it is slower than

@@ -22,7 +22,7 @@ const FIRST_QUANTIZER: u8 = 110;
 
 /// The least samples of luma in a picture split into tiles, which threads write side by side and
 /// decoders read so. How many there are hangs on the picture's size alone, so that a run gives the
-/// same bytes on every machine.
+/// same bytes on any number of threads.
 const TILED: u64 = 500_000;
 
 /// `seq_level_idx` 31, which claims no level's limits.
