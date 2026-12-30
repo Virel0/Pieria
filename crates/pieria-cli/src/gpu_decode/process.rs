@@ -10,7 +10,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
-use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, mpeg2, mpeg4, nal, vc1};
+use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, mpeg2, mpeg4, nal, vc1, vp8};
 
 use crate::Failure;
 
@@ -171,7 +171,7 @@ impl Stream {
         };
         Self {
             colour: container
-                .filter(|_| matches!(codec, Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4))
+                .filter(|_| matches!(codec, Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8))
                 .map(described),
             ..Self::default()
         }
@@ -231,6 +231,13 @@ impl Stream {
             Codec::Mpeg4 => {
                 if let Some(s) = mpeg4::find_layer(unit) {
                     self.sequence(self.colour, 0, s.height);
+                }
+            }
+            // Its key frames' one bit on colour has one meaning (RFC 6386, 9.2), which encoders give
+            // whatever the pictures hold, so the colour is what the container says.
+            Codec::Vp8 => {
+                if let Some(size) = vp8::FrameTag::read(unit).ok().and_then(|tag| tag.size) {
+                    self.sequence(self.colour, 0, size.height);
                 }
             }
             // VP9's colour is read by `Vp9Colour`, which keeps the stream's state from frame

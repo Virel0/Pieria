@@ -19,7 +19,7 @@
 //! ```
 //!
 //! FILE is a Matroska, WebM, MP4 or QuickTime file, a transport stream or an AVI file; `--video` and `--audio` name streams by
-//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1, VP9 or MPEG-2, decoded
+//! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1, VP8, VP9 or MPEG-2, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream
 //! and a VA-API driver does, and Vulkan Video elsewhere; H.264, H.265 and AV1 on the processor
@@ -27,12 +27,12 @@
 //! ([`cpu::deep`]) always on it, and MPEG-2 but through VA-API where its driver encodes it and
 //! takes the stream, their pictures processed on the encoder's GPU's Vulkan device;
 //! VP9 through a driver it was seen to decode exactly through, as `gpu-decode` chooses one, or
-//! else on the processor;
+//! else on the processor; VP8 always on the processor;
 //! VC-1's Advanced profile through NVDEC where NVIDIA's libraries load ([`vc1`]); AV1, H.264,
 //! H.265 and VP9 through NVDEC first with `--encoder nvenc`, where their pictures can stay on the GPU. `--api vulkan`, `vaapi`, `nvdec` or `cpu` names one.
 //! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
 //! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
-//! The processor decodes H.264, H.265 and AV1, NVDEC
+//! The processor decodes H.264, H.265, AV1, VP8 and VP9, NVDEC
 //! AV1, H.264, H.265, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.

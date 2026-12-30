@@ -54,7 +54,7 @@ impl Api {
 /// (docs/decisions/gpu-vc1-decode.md).
 pub(crate) fn chosen(api: Api, codec: Codec) -> Result<bool, Failure> {
     match (api, codec) {
-        (Api::Nvdec, Codec::Mpeg2 | Codec::Mpeg4) => Err(Failure::new(
+        (Api::Nvdec, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Err(Failure::new(
             4,
             "NVDEC decodes only AV1, H.264, H.265, VC-1 and VP9 in Pieria so far",
         )),
@@ -156,8 +156,8 @@ pub(crate) fn open_decoder<'g>(
         Codec::Av1 => Decoder::Av1(Box::new(gpu.av1_decoder(device, limits))),
         Codec::Vc1 => return Err(Failure::new(4, "Vulkan Video doesn't decode VC-1").into()),
         // Always decoded on the processor (`cpu::chosen`).
-        Codec::Mpeg2 | Codec::Mpeg4 => {
-            let what = "Vulkan Video doesn't decode MPEG-2 or MPEG-4 Part 2";
+        Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 => {
+            let what = "Vulkan Video doesn't decode MPEG-2, MPEG-4 Part 2 or VP8";
             return Err(Failure::new(4, what).into());
         }
         Codec::Vp9 => Decoder::Vp9(Box::new(gpu.vp9_decoder(device, limits))),

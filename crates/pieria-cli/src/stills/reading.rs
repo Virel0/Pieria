@@ -29,6 +29,7 @@ pub(crate) enum Codec {
     H264,
     H265,
     Av1,
+    Vp8,
     Vp9,
     Mpeg2,
     Mpeg4,
@@ -106,6 +107,7 @@ fn codec(named: &pieria_probe::Codec) -> Result<Codec, Failure> {
         pieria_probe::Codec::H264 => Codec::H264,
         pieria_probe::Codec::Hevc => Codec::H265,
         pieria_probe::Codec::Av1 => Codec::Av1,
+        pieria_probe::Codec::Vp8 => Codec::Vp8,
         pieria_probe::Codec::Vp9 => Codec::Vp9,
         // One decoder takes both.
         pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
@@ -113,7 +115,7 @@ fn codec(named: &pieria_probe::Codec) -> Result<Codec, Failure> {
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from H.264, H.265, AV1, VP9, MPEG-1, MPEG-2 and MPEG-4 Part 2 video",
+                "stills come from H.264, H.265, AV1, VP8, VP9, MPEG-1, MPEG-2 and MPEG-4 Part 2 video",
             ));
         }
     })
@@ -448,7 +450,7 @@ impl Opened {
                 Codec::H264 => pieria_headers::h264::starts_keyframe(&p.data),
                 Codec::H265 => pieria_headers::hevc::starts_keyframe(&p.data),
                 Codec::Mpeg2 => pieria_headers::mpeg2::starts_keyframe(&p.data),
-                Codec::Av1 | Codec::Vp9 | Codec::Mpeg4 => false,
+                Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::Mpeg4 => false,
             };
             each(Coded {
                 pts_ns: p.pts.map(|pts| ticks_ns(first) + clock_ns(first, pts)),

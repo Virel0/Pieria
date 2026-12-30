@@ -508,6 +508,7 @@ dependencies = [
  "pieria-ts",
  "pieria-vaapi",
  "pieria-vorbis",
+ "pieria-vp8",
  "pieria-vp9",
  "pieria-wavpack",
  "serde_json",
@@ -812,6 +813,15 @@ dependencies = [
  "pieria-core",
  "pieria-headers",
  "pieria-ogg",
+]
+
+[[package]]
+name = "pieria-vp8"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
+ "pieria-planes",
 ]
 
 [[package]]

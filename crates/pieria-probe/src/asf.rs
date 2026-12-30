@@ -233,6 +233,7 @@ fn video_details(codec: &Codec, s: &AsfStream, b: &BitmapInfo, start: &Start) ->
             video::mpeg2(&[b.extra.as_slice(), frame.unwrap_or_default()].concat())
         }
         Codec::Vc1 => video::vc1_format(b),
+        Codec::Vp8 => Some(video::vp8(frame)),
         Codec::Vp9 => video::vp9(frame, None),
         Codec::Av1 => video::av1(&b.extra, frame),
         _ => None,

@@ -29,6 +29,7 @@ pub(super) fn summary(
             Codec::H265 => "hevc",
             Codec::Av1 => "av1",
             Codec::Vc1 => "vc1",
+            Codec::Vp8 => "vp8",
             Codec::Vp9 => "vp9",
             Codec::Mpeg2 => "mpeg2",
             Codec::Mpeg4 => "mpeg4",

@@ -92,6 +92,9 @@ range stands even where every code is unspecified. Only the first frame is read,
 sequence header in its first frame. Where it doesn't read, MP4's `vpcC` gives all of these. Its
 level is never reported: ffmpeg writes one that leaves the frame rate out, and ffprobe gives none
 (`docs/observations/vp9-in-mp4.md`).
+VP8's profile (the version in its frame tag) and size come from its first frame, where that is a key
+frame that reads (RFC 6386, 9.1); it is always 8-bit 4:2:0, and its colour is the container's
+(`vp8-decoder.md`).
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest

@@ -78,6 +78,12 @@ done
 ffmpeg $quiet -f lavfi -i "nullsrc=size=256x144:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
   -c:v libvpx-vp9 -g 5 -keyint_min 5 -crf 30 -b:v 0 -deadline good -cpu-used 4 vp9-share-256x144.webm
 
+# The same frames as VP8 in WebM, a key frame every 5 frames.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "nullsrc=size=96x64:rate=5:duration=12,format=yuv420p,geq=lum='if(lt(Y\,H*mod(7*N\,100)/100)\,16\,235)':cb=128:cr=128" \
+  -c:v libvpx -g 5 -keyint_min 5 -crf 10 -b:v 1M -deadline good -cpu-used 0 \
+  vp8-share-96x64.webm
+
 # H.264 in open GOPs, an I picture every 3 frames at 10 fps with two B-frames before each, the
 # B-frames predicting across it from the GOP before, and an IDR picture 4 s in, where a second
 # encode is joined on: `black-frames` leaves out the open GOP's I picture at 3.9 s and the
@@ -170,7 +176,7 @@ rm one.tmp.mkv two.tmp.mkv layers.tmp.txt
 # showinfo logs. 3 for the 10-bit H.264 too, which has keyframes exactly 2 s apart: ffmpeg's
 # times are floating-point numbers, by which 8.6 s is a little less than 2 s after 6.6 s.
 for f in mpeg2-keys-96x64.ts mpeg2-keys-96x64.mkv h264-cut-96x64.mp4 hevc-cut-96x64.mp4 \
-  h264-share-10bit-96x64.mkv av1-cut-96x64.mp4 vp9-share-256x144.webm; do
+  h264-share-10bit-96x64.mkv av1-cut-96x64.mp4 vp9-share-256x144.webm vp8-share-96x64.webm; do
   interval=2
   case $f in *-cut-* | h264-share-10bit-*) interval=3 ;; esac
   rm -rf sheets && mkdir sheets
@@ -214,6 +220,7 @@ blackframe_windows h264-open-gop-96x64.mkv '0 8' '1.2 5' '2.9 3' '3.3 4' \
   > h264-open-gop-96x64.blackframe
 blackframe_all mpeg2-dark709-320x180.mkv > mpeg2-dark709-320x180.blackframe
 blackframe_all vp9-share-256x144.webm > vp9-share-256x144.blackframe
+blackframe_all vp8-share-96x64.webm > vp8-share-96x64.blackframe
 
 # The share file to be shown a quarter turn counterclockwise, which ffmpeg turns before it measures.
 # shellcheck disable=SC2086

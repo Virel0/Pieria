@@ -17,6 +17,7 @@ use crate::testing::h264::refused_part_way;
 mod av1;
 mod hevc;
 mod ten_bits;
+mod vp8;
 mod vp9;
 
 fn crates() -> PathBuf {

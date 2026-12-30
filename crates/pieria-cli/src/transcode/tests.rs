@@ -20,6 +20,7 @@ mod reshaped;
 mod sources;
 mod ten_bits;
 mod undecoded;
+mod vp8;
 mod vp9;
 
 #[test]

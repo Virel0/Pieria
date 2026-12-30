@@ -10,7 +10,7 @@ Pieria already has, with no codec of its own:
   bit depth (below); H.264, H.265 and AV1 on the processor
   with `--api cpu` or where the machine has no GPU interface at all (`h264-cpu-path.md`,
   `hevc-cpu-path.md`, `av1-cpu-path.md`), VP9 there where no GPU decodes it (`vp9-cpu-path.md`), MPEG-2 there unless
-  VA-API encodes and decodes it, MPEG-4 Part 2 always there (`mpeg4-part2-decoder.md`), and
+  VA-API encodes and decodes it, MPEG-4 Part 2 and VP8 always there (`mpeg4-part2-decoder.md`, `vp8-decoder.md`), and
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
@@ -498,10 +498,10 @@ Pieria already has, with no codec of its own:
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
 transport streams, program streams and AVI, video other than H.264, H.265 and MPEG-2 in transport streams, and
 other than H.264, H.265 and MPEG-4 Part 2 in AVI, video other than MPEG-1 and MPEG-2 in program streams,
-MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
+MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP8, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where
 neither a Vulkan device nor NVDEC decodes the stream, nor the processor for its own encoder or under
-`auto` (for MPEG-2, MPEG-4 Part 2 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or
+`auto` (for MPEG-2, MPEG-4 Part 2, VP8 and 10-bit H.264, where the encoder's GPU isn't a Vulkan device; another size or
 bit depth of other H.264 and of H.265 only needs VA-API to do both),
 encoder settings no encoder here takes, audio its codec can't carry, FLAC or ALAC in MPEG-TS,
 copied audio the output's container can't carry or from a transport or program stream, Matroska output from

@@ -115,7 +115,7 @@ fn refuses_what_its_container_does_not_hold() {
     invalid(units(&[0x12, 0x05, 0x00], Container::Obu, 1 << 20));
     let data = stream("access");
     let want = temporal_units(&data, &Limits::default()).unwrap();
-    invalid(units(&ivf(&want, b"VP80"), Container::Ivf, 1 << 20));
+    invalid(units(&ivf(&want, b"H264"), Container::Ivf, 1 << 20));
     let largest = want.iter().map(|u| u.len()).max().unwrap();
     invalid(units(&data, Container::Obu, largest - 1));
     invalid(units(&ivf(&want, b"AV01"), Container::Ivf, largest - 1));

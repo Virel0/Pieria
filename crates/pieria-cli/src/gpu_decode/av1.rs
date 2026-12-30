@@ -63,6 +63,8 @@ pub(crate) struct TemporalUnits<R> {
     /// Whether the IVF file's header names VP9 (`VP90`) rather than AV1, once it's read: each
     /// frame is then a VP9 chunk, a frame or a superframe.
     pub(crate) vp9: bool,
+    /// Whether it names VP8 (`VP80`): each frame is then a VP8 frame.
+    pub(crate) vp8: bool,
 }
 
 /// An error for data that isn't what the container says.
@@ -81,6 +83,7 @@ impl<R: Read> TemporalUnits<R> {
             bytes: 0,
             stamps: Rc::default(),
             vp9: false,
+            vp8: false,
         }
     }
 
@@ -181,10 +184,13 @@ impl<R: Read> TemporalUnits<R> {
             if header.get(..4) != Some(b"DKIF") {
                 return Err(invalid("not an IVF file"));
             }
-            self.vp9 = match header.get(8..12) {
-                Some(b"AV01") => false,
-                Some(b"VP90") => true,
-                _ => return Err(invalid("an IVF file of another codec than AV1 or VP9")),
+            (self.vp8, self.vp9) = match header.get(8..12) {
+                Some(b"AV01") => (false, false),
+                Some(b"VP80") => (true, false),
+                Some(b"VP90") => (false, true),
+                _ => {
+                    return Err(invalid("an IVF file of another codec than AV1, VP8 or VP9"));
+                }
             };
             let mut rest = Vec::new();
             self.append(&mut rest, u64::from(length.saturating_sub(32)))?;
