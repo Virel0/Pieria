@@ -401,6 +401,7 @@ dependencies = [
  "pieria-subs",
  "pieria-ts",
  "pieria-vaapi",
+ "pieria-vc1",
  "pieria-vp8",
  "pieria-vp9",
  "serde",
@@ -797,6 +798,14 @@ dependencies = [
  "pieria-headers",
  "pieria-mpeg2",
  "serde",
+]
+
+[[package]]
+name = "pieria-vc1"
+version = "0.0.0"
+dependencies = [
+ "pieria-core",
+ "pieria-headers",
 ]
 
 [[package]]

@@ -14,8 +14,7 @@ pub(crate) fn frame(
     decoder: &mut Decoder,
     units: &[(u8, Vec<u8>)],
     coding: &Coding,
-    range_map: [Option<u8>; 2],
-    tag: Option<u64>,
+    meta: Meta,
     out: &mut Sink<'_>,
 ) -> Result<(), Error> {
     let Some((_, first)) = units.first() else {
@@ -57,11 +56,8 @@ pub(crate) fn frame(
     let meta = Meta {
         kind: header.kind,
         coding: header.fcm,
-        size: coding.size,
         top_field_first: header.tff,
-        tag,
-        range_map,
-        ..Meta::default()
+        ..meta
     };
     if header.kind == PictureType::Skipped {
         return decoder.picture(coding, &header, &[], meta, out);

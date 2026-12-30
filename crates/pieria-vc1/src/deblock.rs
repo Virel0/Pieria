@@ -42,28 +42,36 @@ pub(crate) fn segment(data: &mut [u8], at: usize, across: usize, along: usize, p
     let Some(first) = at.checked_sub(4 * across) else {
         return;
     };
-    let mut one = |k: usize| -> bool {
-        let base = first + k * along;
+    // Every sample of the segment lies in this window.
+    let Some(window) = data.get_mut(first..first + 7 * across + 3 * along + 1) else {
+        return;
+    };
+    let load = |window: &[u8], k: usize| -> [i32; 8] {
+        let base = k * along;
         let mut p = [0i32; 8];
         for (i, v) in p.iter_mut().enumerate() {
-            *v = data.get(base + i * across).copied().map_or(0, i32::from);
+            *v = window.get(base + i * across).copied().map_or(0, i32::from);
         }
-        let Some((p4, p5)) = pair(p, pq) else {
-            return false;
-        };
-        if let Some(v) = data.get_mut(base + 3 * across) {
+        p
+    };
+    let store = |window: &mut [u8], k: usize, (p4, p5): (i32, i32)| {
+        let base = k * along;
+        if let Some(v) = window.get_mut(base + 3 * across) {
             *v = p4 as u8;
         }
-        if let Some(v) = data.get_mut(base + 4 * across) {
+        if let Some(v) = window.get_mut(base + 4 * across) {
             *v = p5 as u8;
         }
-        true
     };
     // The third pair decides for the others.
-    if one(2) {
-        one(0);
-        one(1);
-        one(3);
+    let Some(third) = pair(load(window, 2), pq) else {
+        return;
+    };
+    store(window, 2, third);
+    for k in [0, 1, 3] {
+        if let Some(new) = pair(load(window, k), pq) {
+            store(window, k, new);
+        }
     }
 }
 

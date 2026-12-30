@@ -1,7 +1,7 @@
 //! What the decoder gives out: each picture in display order with what the display process
 //! needs to know of it, and counts of what the decoder did.
 
-use pieria_headers::vc1::{FrameCoding, PictureType};
+use pieria_headers::vc1::{FrameCoding, PictureType, Profile};
 
 use crate::frame::Frame;
 
@@ -11,6 +11,7 @@ pub(crate) struct Meta {
     pub(crate) kind: PictureType,
     pub(crate) coding: FrameCoding,
     pub(crate) size: (u32, u32),
+    pub(crate) stream: Stream,
     pub(crate) top_field_first: bool,
     pub(crate) repeat_first_field: bool,
     pub(crate) repeat_frames: u8,
@@ -22,9 +23,24 @@ pub(crate) struct Meta {
     pub(crate) range_map: [Option<u8>; 2],
 }
 
+/// What a picture's sequence says of the whole stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Stream {
+    /// The profile.
+    pub profile: Profile,
+    /// `LEVEL`, as the sequence header or annex L's sequence layer codes it.
+    pub level: u8,
+    /// The largest coded width and height in the sequence.
+    pub max_size: (u32, u32),
+    /// Whether the sequence is interlaced: `INTERLACE` without `PSF`.
+    pub interlaced: bool,
+}
+
 /// A decoded picture as the decoder gives it out, in display order.
 #[derive(Debug, Clone, Copy)]
 pub struct Picture<'a> {
+    /// What its sequence says of the stream.
+    pub stream: Stream,
     /// The type of the frame's picture, or of its first field.
     pub kind: PictureType,
     /// How the frame was coded: progressive, as an interlaced frame, or as two fields.
@@ -60,6 +76,7 @@ impl<'a> Picture<'a> {
         frame: &Frame,
     ) -> Self {
         Self {
+            stream: meta.stream,
             kind: meta.kind,
             coding: meta.coding,
             size: meta.size,

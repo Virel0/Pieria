@@ -126,33 +126,25 @@ pub(crate) fn luma(
     }
     let mut patch = [0u8; PATCH * PATCH];
     r.fetch(ix - 1, iy - 1, w + 3, h + 3, &mut patch, PATCH);
-    let at = |i: usize, j: usize| patch.get(j * PATCH + i).copied().map_or(0, i32::from);
-    let (hf, hs) = TAPS[fx];
-    let (vf, vs) = TAPS[fy];
-    let rows = out.chunks_mut(MAX).take(h).enumerate();
+    let (hf, hs) = TAPS.get(fx).copied().unwrap_or(TAPS[0]);
+    let (vf, vs) = TAPS.get(fy).copied().unwrap_or(TAPS[0]);
+    let lines = patch.as_chunks::<PATCH>().0;
+    let rows = out.as_chunks_mut::<MAX>().0.iter_mut().take(h);
     if fy == 0 {
         let round = (1 << (hs - 1)) - rnd;
-        for (j, row) in rows {
-            for (i, o) in row.iter_mut().take(w).enumerate() {
-                let s = [
-                    at(i, j + 1),
-                    at(i + 1, j + 1),
-                    at(i + 2, j + 1),
-                    at(i + 3, j + 1),
-                ];
+        for (row, line) in rows.zip(lines.iter().skip(1)) {
+            for (o, s) in row.iter_mut().take(w).zip(line.windows(4)) {
+                let s = [s[0], s[1], s[2], s[3]].map(i32::from);
                 *o = ((tap(&hf, s) + round) >> hs).clamp(0, 255) as u8;
             }
         }
     } else if fx == 0 {
         let round = (1 << (vs - 1)) - (1 - rnd);
-        for (j, row) in rows {
-            for (i, o) in row.iter_mut().take(w).enumerate() {
-                let s = [
-                    at(i + 1, j),
-                    at(i + 1, j + 1),
-                    at(i + 1, j + 2),
-                    at(i + 1, j + 3),
-                ];
+        for (row, four) in rows.zip(lines.windows(4)) {
+            let [a, b, c, d] = [&four[0], &four[1], &four[2], &four[3]];
+            let columns = a.iter().zip(b).zip(c.iter().zip(d)).skip(1);
+            for (o, ((&a, &b), (&c, &d))) in row.iter_mut().take(w).zip(columns) {
+                let s = [a, b, c, d].map(i32::from);
                 *o = ((tap(&vf, s) + round) >> vs).clamp(0, 255) as u8;
             }
         }
@@ -160,11 +152,12 @@ pub(crate) fn luma(
         // Vertically first, kept unclipped, then horizontally.
         let shift = hs + vs - 7;
         let round = (1 << (shift - 1)) - 1 + rnd;
-        for (j, row) in rows {
-            let mut mid = [0i32; MAX + 3];
-            for (i, m) in mid.iter_mut().take(w + 3).enumerate() {
-                let s = [at(i, j), at(i, j + 1), at(i, j + 2), at(i, j + 3)];
-                *m = (tap(&vf, s) + round) >> shift;
+        for (row, four) in rows.zip(lines.windows(4)) {
+            let [a, b, c, d] = [&four[0], &four[1], &four[2], &four[3]];
+            let mut mid = [0i32; PATCH];
+            let columns = a.iter().zip(b).zip(c.iter().zip(d));
+            for (m, ((&a, &b), (&c, &d))) in mid.iter_mut().zip(columns) {
+                *m = (tap(&vf, [a, b, c, d].map(i32::from)) + round) >> shift;
             }
             for (o, s) in row.iter_mut().take(w).zip(mid.windows(4)) {
                 let s = [s[0], s[1], s[2], s[3]];
@@ -191,14 +184,16 @@ pub(crate) fn bilinear(
     }
     let mut patch = [0u8; PATCH * PATCH];
     r.fetch(ix, iy, w + 1, h + 1, &mut patch, PATCH);
-    let at = |i: usize, j: usize| patch.get(j * PATCH + i).copied().map_or(0, i32::from);
     let weights = [(4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy];
-    for (j, row) in out.chunks_mut(MAX).take(h).enumerate() {
-        for (i, o) in row.iter_mut().take(w).enumerate() {
-            let sum = weights[0] * at(i, j)
-                + weights[1] * at(i + 1, j)
-                + weights[2] * at(i, j + 1)
-                + weights[3] * at(i + 1, j + 1);
+    let lines = patch.as_chunks::<PATCH>().0;
+    let rows = out.as_chunks_mut::<MAX>().0.iter_mut().take(h);
+    for (row, two) in rows.zip(lines.windows(2)) {
+        let pairs = two[0].windows(2).zip(two[1].windows(2));
+        for (o, (top, bottom)) in row.iter_mut().take(w).zip(pairs) {
+            let sum = weights[0] * i32::from(top[0])
+                + weights[1] * i32::from(top[1])
+                + weights[2] * i32::from(bottom[0])
+                + weights[3] * i32::from(bottom[1]);
             *o = ((sum + 8 - rnd) >> 4) as u8;
         }
     }

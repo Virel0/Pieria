@@ -27,6 +27,7 @@ enum Mode {
     },
     SimpleMain {
         coding: Coding,
+        level: u8,
     },
 }
 
@@ -123,12 +124,15 @@ impl Decoder {
             && let vc1::StructC::SimpleMain(m) = layer.struct_c
         {
             let coding = Coding::simple_main(&m, layer.width, layer.height);
-            self.mode = Mode::SimpleMain { coding };
+            self.mode = Mode::SimpleMain {
+                coding,
+                level: layer.level,
+            };
             return Ok(());
         }
-        if let Mode::SimpleMain { coding } = &self.mode {
-            let coding = *coding;
-            return self.simple_main_frame(unit, &coding, out);
+        if let Mode::SimpleMain { coding, level } = &self.mode {
+            let (coding, level) = (*coding, *level);
+            return self.simple_main_frame(unit, &coding, level, out);
         }
         self.advanced_unit(unit, out)
     }
@@ -226,8 +230,19 @@ impl Decoder {
             return Ok(());
         };
         let coding = Coding::advanced(sequence, entry);
-        let range_map = [entry.range_map_y, entry.range_map_uv];
-        crate::advanced::frame(self, &frame.units, &coding, range_map, frame.tag, out)
+        let meta = Meta {
+            size: coding.size,
+            stream: crate::output::Stream {
+                profile: coding.profile,
+                level: sequence.level,
+                max_size: (sequence.max_coded_width, sequence.max_coded_height),
+                interlaced: sequence.interlace && !sequence.psf,
+            },
+            tag: frame.tag,
+            range_map: [entry.range_map_y, entry.range_map_uv],
+            ..Meta::default()
+        };
+        crate::advanced::frame(self, &frame.units, &coding, meta, out)
     }
 
     /// A Simple or Main profile frame, as stored.
@@ -235,6 +250,7 @@ impl Decoder {
         &mut self,
         data: &[u8],
         coding: &Coding,
+        level: u8,
         out: &mut Sink<'_>,
     ) -> Result<(), Error> {
         let header = match vc1::parse_picture(data, coding, &self.limits) {
@@ -264,6 +280,12 @@ impl Decoder {
             kind: header.kind,
             coding: FrameCoding::Progressive,
             size: coding.size,
+            stream: crate::output::Stream {
+                profile: coding.profile,
+                level,
+                max_size: coding.size,
+                interlaced: false,
+            },
             top_field_first: true,
             tag: self.tag,
             range_reduced: header.range_reduced,

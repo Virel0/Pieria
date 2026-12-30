@@ -33,5 +33,5 @@ mod transform;
 mod vlc;
 
 pub use decoder::{Decoder, Sink};
-pub use output::{Picture, Stats};
-pub use pieria_headers::vc1::{FrameCoding, PictureType};
+pub use output::{Picture, Stats, Stream};
+pub use pieria_headers::vc1::{FrameCoding, PictureType, Profile};

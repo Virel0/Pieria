@@ -29,6 +29,7 @@ pub(crate) mod held;
 pub(crate) mod mpeg2;
 mod mpeg4;
 mod sets;
+mod vc1;
 mod vp8;
 mod vp9;
 
@@ -37,6 +38,7 @@ use held::{HeldSink, frame, of_hevc, of_one_depth};
 use mpeg2::Mpeg2;
 use mpeg4::Mpeg4;
 pub(crate) use sets::Sets;
+use vc1::Vc1;
 use vp8::Vp8;
 use vp9::Vp9;
 
@@ -75,7 +77,7 @@ pub(crate) fn chosen(
 ) -> Result<bool, Failure> {
     match (api, codec) {
         (Api::Cpu, Codec::H264 | Codec::H265 | Codec::Av1 | Codec::Vp9) => Ok(true),
-        (Api::Auto | Api::Cpu, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Ok(true),
+        (Api::Auto | Api::Cpu, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 | Codec::Vc1) => Ok(true),
         (_, Codec::Mpeg4) => Err(Failure::new(4, NO_GPU_MPEG4)),
         (_, Codec::Vp8) => Err(Failure::new(4, NO_GPU_VP8)),
         (Api::Vaapi, Codec::Mpeg2) => Err(Failure::new(4, super::vaapi::NO_MPEG2)),
@@ -211,7 +213,11 @@ pub(crate) fn with_decoder_at<R>(
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
         }
-        Codec::Vc1 => return Err(undecoded().into()),
+        Codec::Vc1 => Ok(body(&mut decoder(
+            CpuDecoder::new(Vc1::new(limits), limits),
+            host,
+            limits,
+        ))),
     };
     ran.map_err(|e| Stopped::from(crate::failure(e)))?
 }
@@ -236,6 +242,13 @@ pub(crate) enum Engine<'a> {
     Mpeg4(Box<Mpeg4<'a>>),
     Vp8(Vp8<'a>),
     Vp9(Box<Vp9<'a>>),
+    Vc1(Box<Vc1>),
+}
+
+impl From<Vc1> for Engine<'_> {
+    fn from(decoder: Vc1) -> Self {
+        Self::Vc1(Box::new(decoder))
+    }
 }
 
 impl<'a> From<&'a mut pieria_h264::Decoder> for Engine<'a> {
@@ -318,7 +331,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::Vp9(d) => d.set_wanted(wanted),
             Engine::Av1(d) => d.set_wanted(Box::new(wanted)),
             Engine::Mpeg4(d) => d.set_wanted(Box::new(wanted)),
-            Engine::H264(..) | Engine::H265(..) | Engine::Mpeg2(_) => {}
+            Engine::H264(..) | Engine::H265(..) | Engine::Mpeg2(_) | Engine::Vc1(_) => {}
         }
     }
 
@@ -364,6 +377,7 @@ impl<'a> CpuDecoder<'a> {
             }
             Engine::Av1(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
+            Engine::Vc1(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg4(d) => d.push(nal, &self.limits, &mut |f| sink(f, None))?,
             Engine::Vp8(d) => d.push(nal, &mut |f| sink(f, None))?,
             Engine::Vp9(d) => d.push(nal, &mut |f| sink(f, None))?,
@@ -379,6 +393,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::H265(d, _) => d.finish(&mut |f| of_hevc(f, (sink, held)))?,
             Engine::Av1(d) => d.finish(&mut |f| sink(f, None))?,
             Engine::Mpeg2(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
+            Engine::Vc1(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
             Engine::Mpeg4(d) => d.finish(&self.limits, &mut |f| sink(f, None))?,
             Engine::Vp8(d) => d.finish(&mut |f| sink(f, None))?,
             Engine::Vp9(d) => d.finish(&mut |f| sink(f, None))?,
@@ -391,6 +406,7 @@ impl<'a> CpuDecoder<'a> {
         match &self.engine {
             Engine::Av1(d) => d.format(),
             Engine::Mpeg2(d) => d.format(),
+            Engine::Vc1(d) => d.format(),
             Engine::Mpeg4(d) => d.format(),
             Engine::Vp8(d) => d.format(),
             Engine::Vp9(d) => d.format(),
@@ -427,6 +443,7 @@ impl<'a> CpuDecoder<'a> {
             }
             Engine::Av1(d) => d.stats(),
             Engine::Mpeg2(d) => d.stats(),
+            Engine::Vc1(d) => d.stats(),
             Engine::Mpeg4(d) => d.stats(),
             Engine::Vp8(d) => d.stats(),
             Engine::Vp9(d) => d.stats(),
@@ -450,6 +467,7 @@ impl<'a> CpuDecoder<'a> {
             Engine::H265(d, _) => d.set_tag(tag),
             Engine::Av1(d) => d.set_tag(tag),
             Engine::Mpeg2(d) => d.set_tag(tag),
+            Engine::Vc1(d) => d.set_tag(tag),
             Engine::Mpeg4(d) => d.set_tag(tag),
             Engine::Vp8(d) => d.set_tag(tag),
             Engine::Vp9(d) => d.set_tag(tag),
