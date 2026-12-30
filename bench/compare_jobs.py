@@ -21,6 +21,8 @@ class Tools:
     # What Pieria's bit rate is multiplied by, so that both sides spend the same bits.
     bits: float = 1.0
     vmaf: bool = False
+    # What ffmpeg's SVT-AV1 is given in -svtav1-params, if anything.
+    svt_params: str = ""
 
     def read(self, *args):
         done = subprocess.run([str(a) for a in args], capture_output=True, check=True)

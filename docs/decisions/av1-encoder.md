@@ -602,7 +602,9 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
   on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
-  memory.
+  memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses less memory,
+  but isn't there yet by speed on fast processors or by quality anywhere
+  (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`).
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial
