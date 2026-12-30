@@ -3,7 +3,8 @@
 //! they replace: a block of coefficients the bytes give (places, values, the order read) added
 //! to a prediction, and predictions from a plane the bytes fill, at places, sizes and
 //! half-sample or quarter-sample positions they pick, halves rounded up or down, one block or both
-//! chroma blocks at once or a whole macroblock, inside the plane or past it. Where the processor lacks the instructions, the twins run twice.
+//! chroma blocks at once or a whole macroblock, inside the plane or past it, and lines
+//! written past the caches. Where the processor lacks the instructions, the twins run twice.
 
 #![no_main]
 
@@ -107,6 +108,20 @@ fn macroblock(data: &mut &[u8]) {
     assert_eq!(wide, twin, "whole macroblocks' predictions differ");
 }
 
+/// Lines written past the caches, from the bytes.
+fn stream(data: &mut &[u8]) {
+    let lines = usize::from(byte(data)) % 17;
+    let stride = 64 + usize::from(byte(data)) % 70;
+    let after = usize::from(byte(data)) % 65;
+    let len = (lines * stride + 64).saturating_sub(usize::from(byte(data)));
+    let from: Vec<[u8; 64]> = (0..lines)
+        .map(|_| std::array::from_fn(|_| byte(data)))
+        .collect();
+    let out: Vec<u8> = (0..len).map(|_| byte(data)).collect();
+    let [wide, twin] = twins::stream(&from, &out, stride, after);
+    assert_eq!(wide, twin, "lines written differ");
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&choice, mut rest)) = data.split_first() else {
         return;
@@ -132,6 +147,7 @@ fuzz_target!(|data: &[u8]| {
             assert_eq!(wide, twin, "wide and twin predictions differ");
         }
         _ if choice & 48 == 16 => macroblock(&mut rest),
+        _ if choice & 48 == 48 => stream(&mut rest),
         _ => {
             let cb = prediction(&mut rest, 8);
             let cr = if choice & 4 == 0 {

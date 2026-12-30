@@ -1,10 +1,10 @@
 //! Putting a row of macroblocks together: each one's prediction from the reference frames, then its
 //! coefficients scaled, transformed and added.
 
-use pieria_mpeg2::parts::{Halves, Planes, PlanesMut, Residual, predict_macroblock};
+use pieria_mpeg2::parts::{Halves, Planes, PlanesMut, Residual, fetch, predict_macroblock, stream};
 
 use crate::block::Level;
-use crate::frame::{Frame, Out};
+use crate::frame::{BATCH, Frame, Out};
 use crate::headers::{Header, Layer};
 use crate::parse::{Mb, Mode, Vector};
 use crate::predict::{Style, Target, View, half, half_pair, quarter};
@@ -29,21 +29,70 @@ struct Row<'a> {
     refs: [Option<[View<'a>; 3]>; 2],
 }
 
-/// Rebuilds macroblock row `at` of a frame `width` luma samples wide into `out`.
-pub(crate) fn row(ctx: &Ctx<'_>, at: usize, width: usize, out: &mut Out<'_>) {
-    let mbs = ctx.mbs.get(at * (width / 16)..(at + 1) * (width / 16));
+/// Rebuilds macroblock row `at` of `frame` into `out`. A large frame's macroblocks are put together
+/// a batch at a time in a room the processor's nearest cache holds, and go from there past the
+/// caches, which would otherwise read every line of the frame before it is written over.
+pub(crate) fn row(ctx: &Ctx<'_>, at: usize, frame: &Frame, out: &mut Out<'_>) {
+    let width = frame.width / 16;
+    let mbs = ctx.mbs.get(at * width..(at + 1) * width);
     let mbs = mbs.unwrap_or_default();
     wait(ctx, mbs, at);
     let refs = ctx
         .refs
         .map(|f| f.map(|f| [f.view(0), f.view(1), f.view(2)]));
-    Row { ctx, at, refs }.rebuild(mbs, out);
+    let row = Row { ctx, at, refs };
+    let mut residual = Residual::default();
+    if !frame.large() {
+        row.batch(mbs, 0, &mut residual, out);
+        return;
+    }
+    let mut luma = [[0; BATCH * 16]; 16];
+    let mut chroma = [[[0; BATCH * 8]; 8]; 2];
+    for (mbs, first) in mbs.chunks(BATCH).zip((0..).step_by(BATCH)) {
+        row.ahead(mbs, first);
+        let [cb, cr] = &mut chroma;
+        let mut room = Out {
+            planes: [
+                luma.as_flattened_mut(),
+                cb.as_flattened_mut(),
+                cr.as_flattened_mut(),
+            ],
+            stride: [BATCH * 16, BATCH * 8, BATCH * 8],
+        };
+        row.batch(mbs, first, &mut residual, &mut room);
+        let ([y, to_cb, to_cr], [stride, stride_c, _]) = (&mut out.planes, out.stride);
+        let past = |plane, at| <[u8]>::get_mut(plane, at..).unwrap_or_default();
+        stream(&luma, past(y, first * 16), stride);
+        for (from, to) in chroma.iter().zip([to_cb, to_cr]) {
+            stream(from, past(to, first * 8), stride_c);
+        }
+    }
 }
 
+/// How many lines further down than a batch lies its reference samples are fetched ahead of time:
+/// few vectors point lower.
+const LOWER: usize = 8;
+
 impl Row<'_> {
-    /// Rebuilds the row's macroblocks `mbs` into `out`.
-    fn rebuild(&self, mbs: &[Mb], out: &mut Out<'_>) {
-        let residual = &mut Residual::default();
+    /// Has the processor fetch the lines of the reference frames that the batch below `mbs`, whose
+    /// first is `first` across, is likely to be the first to read.
+    fn ahead(&self, mbs: &[Mb], first: usize) {
+        for (way, planes) in self.refs.iter().enumerate() {
+            if !mbs.iter().any(|m| m.from.get(way) == Some(&true)) {
+                continue;
+            }
+            for (view, size) in planes.iter().flatten().zip([16, 8, 8]) {
+                let y = (self.at + 1) * size + LOWER * size / 16;
+                let from = y * view.stride + first * size;
+                // Lines another thread is still to write are left alone.
+                let lines = view.data.get(from..from + size * view.stride);
+                fetch(lines.unwrap_or_default(), view.stride, BATCH * size);
+            }
+        }
+    }
+
+    /// Rebuilds the macroblocks `mbs`, the first `first` across, into `out`.
+    fn batch(&self, mbs: &[Mb], first: usize, residual: &mut Residual, out: &mut Out<'_>) {
         if let [None, _] = self.refs {
             // What a stream's first picture doesn't hold is grey.
             for ((plane, stride), lines) in out.planes.iter_mut().zip(out.stride).zip([16, 8, 8]) {
@@ -51,20 +100,20 @@ impl Row<'_> {
                 lines.unwrap_or_default().fill(128);
             }
         }
-        for (mb, col) in mbs.iter().zip(0..) {
+        for (to, mb) in mbs.iter().enumerate() {
             if mb.mode == Mode::Intra {
-                intra(self.ctx, mb, col, residual, out);
+                intra(self.ctx, mb, to, residual, out);
                 continue;
             }
-            self.prediction(mb, col, out);
+            self.prediction(mb, (first + to, to), out);
             if mb.counts != [0; 6] {
-                inter(self.ctx, mb, col, residual, out);
+                inter(self.ctx, mb, to, residual, out);
             }
         }
     }
 
-    /// Forms the prediction of `mb`, at column `col`.
-    fn prediction(&self, mb: &Mb, col: usize, out: &mut Out<'_>) {
+    /// Forms the prediction of `mb`, at column `col.0` of the frame and `col.1` of `out`.
+    fn prediction(&self, mb: &Mb, col: (usize, usize), out: &mut Out<'_>) {
         let mut style = Style {
             down: self.ctx.header.round_down,
             average: false,
@@ -88,16 +137,16 @@ impl Row<'_> {
         mode: Mode,
         planes: &[View<'_>; 3],
         (vectors, bottom): (&[Vector; 4], [bool; 2]),
-        col: usize,
+        (col, to): (usize, usize),
         style: Style,
         out: &mut Out<'_>,
     ) {
-        let place = (col as i32 * 16, self.at as i32 * 16);
+        let place = (col as i32 * 16, self.at as i32 * 16, to);
         let fine = self.ctx.layer.quarter;
         match mode {
             Mode::Warp => {
                 if let Some(w) = &self.ctx.header.warp {
-                    w.predict(planes, (col, self.at), style, out);
+                    w.predict(planes, (col, self.at, to), style, out);
                 }
             }
             Mode::Field => fields(fine, planes, place, (vectors, bottom), style, out),
@@ -206,8 +255,8 @@ fn chroma_of_four(sum: i32) -> i32 {
 /// frame, and whether it is.
 #[inline(always)]
 fn halves_inside(
-    [y, cb, cr]: &[View<'_>; 3],
-    place: (i32, i32),
+    [luma, cb, cr]: &[View<'_>; 3],
+    (x, y, to): (i32, i32, usize),
     vector: Vector,
     style: Style,
     out: &mut Out<'_>,
@@ -220,10 +269,10 @@ fn halves_inside(
         inside.then_some(y * view.stride + x)
     };
     let of_chroma = chroma(vector);
-    let Some(from) = at(place, vector, y, 16) else {
+    let Some(from) = at((x, y), vector, luma, 16) else {
         return false;
     };
-    let Some(from_c) = at((place.0 / 2, place.1 / 2), of_chroma, cb, 8) else {
+    let Some(from_c) = at((x / 2, y / 2), of_chroma, cb, 8) else {
         return false;
     };
     let half = |[x, y]: [i32; 2]| (x & 1 == 1, y & 1 == 1);
@@ -234,15 +283,14 @@ fn halves_inside(
         average: style.average,
     };
     let src = Planes {
-        planes: [y.data, cb.data, cr.data],
+        planes: [luma.data, cb.data, cr.data],
         at: [from, from_c],
-        stride: [y.stride, cb.stride],
+        stride: [luma.stride, cb.stride],
     };
-    let across = place.0 as usize;
     let [stride, stride_c, _] = out.stride;
     let mut to = PlanesMut {
         planes: out.planes.each_mut().map(|p| &mut **p),
-        at: [across, across / 2],
+        at: [to * 16, to * 8],
         stride: [stride, stride_c],
     };
     predict_macroblock(&src, by, &mut to)
@@ -252,21 +300,21 @@ fn halves_inside(
 fn whole(
     fine: bool,
     planes: &[View<'_>; 3],
-    (x, y): (i32, i32),
+    (x, y, to): (i32, i32, usize),
     vector: Vector,
     style: Style,
     out: &mut Out<'_>,
 ) {
     let [luma, cb, cr] = planes;
     let v = vector.map(i32::from);
-    let mut t = target(out, 0, (x as usize, 0), 16, 1);
+    let mut t = target(out, 0, (to * 16, 0), 16, 1);
     if fine {
         quarter::<16>(luma, (x, y), v, style, &mut t);
     } else {
         half::<16>(luma, (x, y), v, style, &mut t);
     }
     let v = chroma(halves(vector, fine));
-    let [t_cb, t_cr] = &mut targets(out, (x as usize / 2, 0), 8, 1);
+    let [t_cb, t_cr] = &mut targets(out, (to * 8, 0), 8, 1);
     half_pair([cb, cr], (x / 2, y / 2), v, style, [t_cb, t_cr]);
 }
 
@@ -274,7 +322,7 @@ fn whole(
 fn four(
     fine: bool,
     planes: &[View<'_>; 3],
-    (x, y): (i32, i32),
+    (x, y, to): (i32, i32, usize),
     vectors: &[Vector; 4],
     style: Style,
     out: &mut Out<'_>,
@@ -283,7 +331,7 @@ fn four(
     let mut sum = [0; 2];
     for (n, vector) in vectors.iter().enumerate() {
         let (i, j) = (n % 2 * 8, n / 2 * 8);
-        let mut t = target(out, 0, (x as usize + i, j), 8, 1);
+        let mut t = target(out, 0, (to * 16 + i, j), 8, 1);
         let at = (x + i as i32, y + j as i32);
         let v = vector.map(i32::from);
         if fine {
@@ -295,7 +343,7 @@ fn four(
         sum = [sum[0] + v[0], sum[1] + v[1]];
     }
     let v = sum.map(chroma_of_four);
-    let [t_cb, t_cr] = &mut targets(out, (x as usize / 2, 0), 8, 1);
+    let [t_cb, t_cr] = &mut targets(out, (to * 8, 0), 8, 1);
     half_pair([cb, cr], (x / 2, y / 2), v, style, [t_cb, t_cr]);
 }
 
@@ -303,31 +351,30 @@ fn four(
 fn fields(
     fine: bool,
     planes: &[View<'_>; 3],
-    (x, y): (i32, i32),
+    (x, y, to): (i32, i32, usize),
     (vectors, bottom): (&[Vector; 4], [bool; 2]),
     style: Style,
     out: &mut Out<'_>,
 ) {
-    let col = x as usize;
     for (field, (v, from)) in vectors.iter().zip(bottom).enumerate() {
         let at = (x, y / 2);
         let [luma, cb, cr] = planes.map(|p| p.field(from));
         if fine {
             // A field's 16 by 8 samples are two blocks, each filtered with edges of its own.
             for i in 0..2 {
-                let mut t = target(out, 0, (col + i * 8, field), 8, 2);
+                let mut t = target(out, 0, (to * 16 + i * 8, field), 8, 2);
                 let at = (at.0 + i as i32 * 8, at.1);
                 quarter::<8>(&luma, at, v.map(i32::from), style, &mut t);
             }
         } else {
-            let mut t = target(out, 0, (col, field), 8, 2);
+            let mut t = target(out, 0, (to * 16, field), 8, 2);
             half::<16>(&luma, at, v.map(i32::from), style, &mut t);
         }
         // Across, half a quarter-sample component goes towards zero as elsewhere; down, it goes down.
         let [across, down] = halves(*v, fine);
         let down = if fine { i32::from(v[1]) >> 1 } else { down };
         let v = chroma([across, down]);
-        let [t_cb, t_cr] = &mut targets(out, (col / 2, field), 4, 2);
+        let [t_cb, t_cr] = &mut targets(out, (to * 8, field), 4, 2);
         half_pair([&cb, &cr], (x / 2, y / 4), v, style, [t_cb, t_cr]);
     }
 }

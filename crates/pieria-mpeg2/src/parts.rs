@@ -9,7 +9,7 @@ pub use crate::vlc::Vlc;
 use crate::block::Block;
 use crate::reconstruct::residual;
 use crate::simd::Dest;
-pub use crate::simd::macroblock as predict_macroblock;
+pub use crate::simd::{fetch, macroblock as predict_macroblock, stream};
 
 /// Predicts a block `W` samples wide, 8 or 16, from `src` at (x, y), every sample it reads inside
 /// the plane: `flags` says whether half a sample to the right, half a line down, and whether to

@@ -124,6 +124,28 @@ fn both_ways<const DOWN: bool>(p: &Prediction<'_>) -> (Vec<u8>, Vec<u8>) {
     (wide, twin)
 }
 
+/// Lines `from` written over `out`, `stride` apart, `after` samples past a cache line's place, past
+/// the caches where this processor can, and by the twin: `out` after each.
+pub fn stream<const W: usize>(
+    from: &[[u8; W]],
+    out: &[u8],
+    stride: usize,
+    after: usize,
+) -> [Vec<u8>; 2] {
+    let run = |write: &dyn Fn(&mut [u8])| {
+        let mut room = vec![0; 64 + after + out.len()];
+        let at = room.as_ptr().align_offset(64).min(64) + after;
+        let room = room.get_mut(at..at + out.len()).unwrap_or_default();
+        room.iter_mut().zip(out).for_each(|(r, &o)| *r = o);
+        write(room);
+        room.to_vec()
+    };
+    [
+        run(&|to| simd::stream(from, to, stride)),
+        run(&|to| simd::stream_twin(from, to, stride)),
+    ]
+}
+
 /// The prediction of a macroblock from `src` at `from`, each its luma's and its chroma's, over
 /// `out`, planes of `stride` samples a line, from the start, by the code for wider instructions and
 /// by its twin: whether it was formed and `out` after each.

@@ -3,11 +3,14 @@
 mod idct;
 mod predict;
 mod quarter;
+mod stream;
 
 use super::Dest;
 use crate::block::Block;
 use crate::predict::{Halves, Planes, PlanesMut, Target, View};
 use crate::quarter::Quarter;
+
+pub(super) use stream::fetch;
 
 /// Whether the processor has SSE4.1, every instruction set the functions here are compiled
 /// for.
@@ -93,4 +96,15 @@ pub(super) unsafe fn quarter<const W: usize>(
     // SAFETY: the caller made sure the processor has SSE4.1, all `quarter::predict` is compiled
     // for.
     unsafe { quarter::predict::<W>(src, at, by, t) }
+}
+
+/// [`super::stream`] with SSE4.1.
+///
+/// # Safety
+///
+/// The processor must have SSE4.1, as [`has_sse41`] checks.
+#[inline]
+pub(super) unsafe fn stream<const W: usize>(from: &[[u8; W]], to: &mut [u8], stride: usize) {
+    // SAFETY: the caller made sure the processor has SSE4.1, all `stream` is compiled for.
+    unsafe { stream::stream(from, to, stride) }
 }

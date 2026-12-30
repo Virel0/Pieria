@@ -232,6 +232,34 @@ fn quarter_sample_predictions_match_their_twin() {
     }
 }
 
+/// Checks lines of `W` samples, on a cache line's place or not, short of the last one or not.
+fn check_stream<const W: usize>(rng: &mut Lcg) {
+    for i in 0..if cfg!(miri) { 100 } else { 2_000 } {
+        let stride = W + [0, 64, 1, 16][i % 4];
+        let lines = rng.range(1, 16) as usize;
+        let from: Vec<[u8; W]> = (0..lines)
+            .map(|_| rng.bytes(W).try_into().unwrap())
+            .collect();
+        let short = i / 4 % 2;
+        let out = rng.bytes(stride * (lines - 1) + W - short);
+        let [wide, twin] = twins::stream(&from, &out, stride, [0, 16, 3][i % 3]);
+        assert_eq!(wide, twin, "{i}");
+        let after = twin.chunks(stride).zip(out.chunks(stride));
+        for (j, (from, (to, before))) in from.iter().zip(after).enumerate() {
+            let written = if j + short < lines { from } else { before };
+            assert!(to.starts_with(written), "{i} {j}");
+            assert_eq!(to.get(W..), before.get(W..), "{i} {j}");
+        }
+    }
+}
+
+#[test]
+fn samples_written_past_the_caches_match_their_twin() {
+    let mut rng = Lcg(7);
+    check_stream::<64>(&mut rng);
+    check_stream::<128>(&mut rng);
+}
+
 #[test]
 fn whole_macroblocks_match_their_twin() {
     let mut rng = Lcg(8);
