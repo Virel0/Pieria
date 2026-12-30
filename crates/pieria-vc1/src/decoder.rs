@@ -85,9 +85,9 @@ impl Decoder {
     }
 
     /// Takes the stream's next unit, giving `out` each picture that is ready. Fails on a
-    /// stream past the limits, and as unsupported on an interlaced field picture or a picture
-    /// coded at a smaller size (`RESPIC`); damage within a picture isn't an error: what it hides is
-    /// concealed and counted.
+    /// stream past the limits, and as unsupported on a picture coded at a smaller size
+    /// (`RESPIC`); damage within a picture isn't an error: what it hides is concealed and
+    /// counted.
     pub fn push(&mut self, unit: &[u8], out: &mut Sink<'_>) -> Result<(), Error> {
         if matches!(self.mode, Mode::Unknown)
             && let Ok(layer) = vc1::parse_sequence_layer(unit)

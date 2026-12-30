@@ -19,5 +19,8 @@ with ffmpeg, comparing its pictures with `NAME.yuv`:
 `VC1_SYNTH_PRINT=1` prints the table of checksums instead of checking it, for when the writer
 changes. `docs/observations/vc1-cpu-decode.md` names the streams ffmpeg decodes otherwise.
 
-`files/` holds six of the streams as the writer makes them, which seed the `vc1_cpu` fuzz
+`src/tests/fields.rs` does the same for streams of interlaced field pictures
+(`src/synth/field.rs`); its test is `written_field_streams`.
+
+`files/` holds nine of the streams as the writer makes them, which seed the `vc1_cpu` fuzz
 target; a test checks they are still what the writer makes.

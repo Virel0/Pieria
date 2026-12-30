@@ -1,13 +1,32 @@
 Decision: Pieria decodes VC-1 on the processor in its own crate, `pieria-vc1`, written from
 SMPTE ST 421:2013 alone, which SMPTE publishes free, with no other decoder's code read. It
 decodes the Simple, Main and Advanced profiles' progressive pictures and the Advanced profile's
-interlaced frame pictures: I, P, B, BI and skipped pictures; 1-MV, 4-MV and mixed pictures at
+interlaced frame and field pictures: I, P, B, BI and skipped pictures; 1-MV, 4-MV and mixed pictures at
 quarter and half sample precision with the bicubic and bilinear filters; in interlaced frames
 1-MV, 2 Field MV, 4 Frame MV and 4 Field MV macroblocks and field transforms; intensity
 compensation; overlap smoothing and the loop filter; every transform size and signalling level;
 every `DQUANT` profile; raw and coded bitplanes; slices; `FASTUVMC`; `RANGERED` and the entry
-point's range mapping. Refused as unsupported, as the first picture needing them comes:
-interlaced field pictures, and pictures coded at a smaller size (`RESPIC` other than 0).
+point's range mapping. Refused as unsupported, as the first one comes: pictures coded at a
+smaller size (`RESPIC` other than 0).
+
+- **Field pictures** (clauses 10.1 to 10.4): each field is decoded into its lines of the frame,
+  every pair of `FPTYPE`; P fields with one or two reference fields (`NUMREF`, `REFFIELD`),
+  the second field predicting from the first of its own frame; 1-MV, mixed and 4-MV; hybrid
+  prediction; `REFDIST`'s scaling of the predictors; B fields forward, backward, interpolated
+  and direct, from the later anchor's field of the same parity; `DMVRANGE`; intensity
+  compensation of either reference field, kept for the pictures that predict from it later
+  while the frame is shown as decoded; slices, whose rows count through both fields; overlap
+  smoothing and the loop filter field by field. A frame counts as one picture given out, its
+  type its first field's; a second field that is missing or doesn't read is filled from the
+  same lines of the anchor before. A stream's frames have two fields' whole macroblocks, which
+  can be a row more than a frame's.
+- **Where ffmpeg decodes field pictures otherwise, the standard is followed**
+  (`docs/observations/vc1-cpu-decode.md`): a predictor taken unscaled from the other field is
+  still held to the vector range (figures 119 and 127); a slice of a second field that repeats
+  the picture header repeats the frame's fields and then its field's (clause 9.1.2), and a
+  repeated header's intensity compensation isn't applied again; samples outside a reference
+  are repeated after intensity compensation, by the reference frame's coding (clause 10.3.8);
+  a colour difference plane of an odd number of lines keeps its last line.
 
 - **Where the standard leaves room,** ffmpeg's decoder was measured as a black box
   (`docs/observations/vc1-cpu-decode.md`): a Simple or Main stream whose `STRUCT_C` has
@@ -51,8 +70,11 @@ the interlaced Advanced profile stream (1080 lines, 725 frames) and the 30 frame
 another's first field pictures decode bit for bit as ffmpeg decodes them, as do 39 of 46
 streams the tests write, which cover what those don't: the Advanced profile's progressive
 pictures, B pictures in every profile, overlap smoothing, slices and each `DQUANT` profile. On
-the seven others ffmpeg departs from the standard's text. Field pictures wait for a later
-change: the streams at hand hold six such frames between them, and the tests' writer none.
+the seven others ffmpeg departs from the standard's text. The six frames of field pictures
+the streams at hand hold (I/P and B/B pairs) decode as ffmpeg decodes them, as do 18 of the 23
+streams of field pictures the tests write, which have every pair of field types with each
+coding tool; on the other five ffmpeg departs from the standard, or doesn't apply range
+mapping.
 With its default three threads the decoder takes 0.73 to 0.86 of ffmpeg's wall time and a third
 to four fifths of its memory; on one thread it takes about twice ffmpeg's time, so the speed
 half of `speed-and-memory.md` isn't met there yet (`docs/benchmarks/2026-12-30-vc1-cpu.md`).

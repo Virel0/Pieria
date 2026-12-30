@@ -349,7 +349,8 @@ fn limits_bound_the_frames() {
 #[test]
 fn seed_files_are_the_written_streams() {
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
-    let all = streams();
+    let mut all = streams();
+    all.extend(fields::streams());
     let mut seen = 0;
     for entry in std::fs::read_dir(files).unwrap() {
         let path = entry.unwrap().path();
@@ -359,7 +360,7 @@ fn seed_files_are_the_written_streams() {
         assert_eq!(std::fs::read(&path).unwrap(), written, "{name}");
         seen += 1;
     }
-    assert_eq!(seen, 6);
+    assert_eq!(seen, 9);
 }
 
 /// Writes larger streams for timing the decoder, into the folder `VC1_BENCH_DIR` names:
