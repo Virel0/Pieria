@@ -174,7 +174,7 @@ def sound():
 
 def stills():
     for file in ("h264.mkv", "h264-10.mkv", "hevc.mkv", "hevc-10.mkv", "av1.mkv", "mpeg2.ts",
-                 "mpeg2.mpg", "vp9.webm", "mpeg4.avi"):
+                 "mpeg2.mpg", "vp9.webm", "vp8.webm", "mpeg4.avi"):
         def height(t, f=file):
             video = t.report(t.files / f)["streams"][0]["details"]
             shape = video.get("sample_aspect_ratio") or [1, 1]
@@ -191,7 +191,8 @@ def stills():
                        f"scale=320:{h(t)},showinfo,tile=10x10", "-fps_mode", "vfr", "-q:v", "5",
                        "-start_number", "0", "-f", "image2", out / "%d.jpg"]],
                   check.previews)
-    for file in ("h264.mkv", "h264-10.mkv", "hevc.mkv", "av1.mkv", "mpeg2.ts", "vp9.webm"):
+    for file in ("h264.mkv", "h264-10.mkv", "hevc.mkv", "av1.mkv", "mpeg2.ts", "vp9.webm",
+                 "vp8.webm"):
         yield Job("credits search", file, file,
                   lambda t, out, f=file: [[t.ours, "black-frames", t.files / f, "--api", "cpu"]],
                   lambda t, out, f=file: [
@@ -206,7 +207,7 @@ def stills():
 def pictures():
     """Every picture decoded on the processor and thrown away."""
     for file in ("h264.mkv", "h264-10.mkv", "hevc.mkv", "hevc-10.mkv", "av1.mkv", "vp9.webm",
-                 "mpeg4.avi"):
+                 "vp8.webm"):
         yield Job("decode video", file, file,
                   lambda t, out, f=file: [[t.ours, "gpu-decode", t.files / f, "-o", "/dev/null",
                                            "--api", "cpu"]],

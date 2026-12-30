@@ -56,7 +56,8 @@ def on_the_processor():
 
     for name, file in (("H.264", "h264.mkv"), ("10-bit H.264", "h264-10.mkv"),
                        ("H.265", "hevc.mkv"), ("10-bit H.265", "hevc-10.mkv"), ("AV1", "av1.mkv"),
-                       ("MPEG-2", "mpeg2.ts"), ("VP9", "vp9.webm"), ("MPEG-4 Part 2", "mpeg4.avi")):
+                       ("MPEG-2", "mpeg2.ts"), ("VP9", "vp9.webm"), ("VP8", "vp8.webm"),
+                       ("MPEG-4 Part 2", "mpeg4.avi")):
         yield job(f"{name} to 720 lines", file, HD, {"height": 720}, {"filters": [small, flat]})
     for name, file in (("H.264 in a transport stream", "h264.ts"),
                        ("a damaged transport stream", "damaged.ts"),
@@ -128,8 +129,9 @@ def on_a_gpu():
                        match_bits=True, uses_gpu=True, **options)
 
         for name, file in sources:
-            # Named VA-API processes only H.264 and H.265; a host leaves the rest to `auto`.
-            named = card == "nvidia" or name.endswith(("H.264", "H.265"))
+            # Named VA-API processes only H.264 and H.265, and NVDEC no MPEG-2; a host leaves the
+            # rest to `auto`.
+            named = name.endswith(("H.264", "H.265")) or (card == "nvidia" and name != "MPEG-2")
             yield job(f"{name} to 720 lines", file, HD,
                       {"height": 720, **({} if named else {"api": "auto"})},
                       # The low-power GPU here has no AV1 decoder: the processor hands it frames.
