@@ -20,8 +20,10 @@ use pieria_fmp4::{WholeTrack, file_type, whole_movie};
 use super::audio::AudioSetup;
 use super::encoders::VideoCodec;
 use super::hls::{Segment, VideoSetup, audio_track, ticks, video_track};
+use super::light;
 use super::order;
 use super::output::{Leftovers, Output};
+use super::setup::Described;
 use super::units::ParameterSets;
 use crate::remux::output::write_failure;
 use crate::{Failure, failure};
@@ -51,6 +53,8 @@ pub(crate) struct Mp4File<'a> {
     written: u64,
     video: Option<VideoSetup>,
     audio: Option<AudioSetup>,
+    /// What the pictures' samples stand for.
+    described: Described,
     record: Option<Vec<u8>>,
     tables: [Table; 2],
     /// The first picture's time, and the first audio frame's in its track's ticks.
@@ -74,6 +78,7 @@ impl<'a> Mp4File<'a> {
             written: 0,
             video: None,
             audio: None,
+            described: Described::default(),
             record: None,
             tables: [Table::default(), Table::default()],
             first_ns: None,
@@ -118,7 +123,8 @@ impl<'a> Mp4File<'a> {
         let (Some(video), Some(record)) = (self.video, self.record.clone()) else {
             return Err(Failure::new(5, "no picture was encoded"));
         };
-        let video_setup = video_track(video, record).map_err(failure)?;
+        let mut video_setup = video_track(video, record).map_err(failure)?;
+        video_setup.extra.extend(light::boxes(&self.described));
         let audio_setup = self
             .audio
             .as_ref()
@@ -201,6 +207,10 @@ impl Output for Mp4File<'_> {
     fn set_streams(&mut self, video: VideoSetup, audio: Option<AudioSetup>) {
         self.video = Some(video);
         self.audio = audio;
+    }
+
+    fn set_described(&mut self, described: Described) {
+        self.described = described;
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {

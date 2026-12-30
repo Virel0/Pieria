@@ -1,7 +1,9 @@
 //! What a stream says of its samples in the usability information of its sequence parameter set,
 //! which H.264 (E.1.1) and H.265 (E.2.1) write alike.
 
-use crate::bits::BitWriter;
+use std::ops::Range;
+
+use crate::bits::{BitWriter, escaped};
 
 /// `video_format`'s "unspecified video format".
 const UNSPECIFIED: u32 = 5;
@@ -44,5 +46,46 @@ impl Signal {
             w.ue(u32::from(siting));
             w.ue(u32::from(siting));
         }
+    }
+
+    /// The sequence parameter set of NAL unit header `header` and payload `rbsp`, which another
+    /// encoder wrote, saying this of its samples: in place of the bits `fields` says it in now, or
+    /// where it has no usability information in one that says nothing else. `present` is the bit of
+    /// its `vui_parameters_present_flag`, and `flags` the ones that end the codec's
+    /// `vui_parameters( )` after these fields, each saying something is absent.
+    pub fn put(
+        &self,
+        (header, rbsp): (&[u8], &[u8]),
+        (present, fields): (u64, Option<Range<u64>>),
+        flags: u32,
+    ) -> Vec<u8> {
+        let bit = |at: u64| {
+            let byte = usize::try_from(at / 8).ok().and_then(|i| rbsp.get(i));
+            byte.is_some_and(|b| b & (0x80 >> (at % 8)) != 0)
+        };
+        let mut w = BitWriter::default();
+        let rest = match fields {
+            Some(fields) => {
+                (0..fields.start).for_each(|at| w.flag(bit(at)));
+                self.write(&mut w);
+                fields.end
+            }
+            None => {
+                (0..present).for_each(|at| w.flag(bit(at)));
+                w.flag(true);
+                // Neither the pixels' shape nor overscan.
+                w.u(2, 0);
+                self.write(&mut w);
+                w.u(flags, 0);
+                present + 1
+            }
+        };
+        // The payload ends with its last bit that is set.
+        let bits = 8 * rbsp.len() as u64;
+        let end = (rest..bits).rev().find(|&at| bit(at)).unwrap_or(rest);
+        (rest..end).for_each(|at| w.flag(bit(at)));
+        let mut out = header.to_vec();
+        escaped(&mut out, &w.trailing());
+        out
     }
 }

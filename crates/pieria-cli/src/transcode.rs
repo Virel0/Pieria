@@ -133,6 +133,7 @@ mod encode;
 mod encoders;
 pub(crate) mod hls;
 mod lending;
+mod light;
 mod matroska;
 mod mp4;
 pub(crate) mod options;
@@ -250,7 +251,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
     let of = ([details.width, details.height], bits, limited);
     let unprocessed = Wanted::default();
     let sound = sound((source, &file), &report, o)?;
-    let (colour, described) = said(o, &input, details, &processing);
+    let (colour, described) = said(&input, details, &processing);
     let written = AtomicBool::new(false);
     let encoding = |settled| -> Result<Encoding<'_>, Failure> {
         Ok(Encoding {

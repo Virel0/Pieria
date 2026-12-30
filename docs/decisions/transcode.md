@@ -322,8 +322,16 @@ Pieria already has, with no codec of its own:
     so every run writes the same. Tone-mapped pictures say BT.709 and no light. A display with a
     value missing is left out. H.264's says the colours, range and chroma's place too (Decided
     2026-12-29): a transport stream has nowhere else for them, and MP4 none for the range alone, so
-    full-range and HLG pictures were shown wrong. At 8 bits it says nothing of HDR10. The GPUs'
-    encoders say none of this in the stream itself; there the container alone has the colours.
+    full-range and HLG pictures were shown wrong. At 8 bits it says nothing of HDR10. Of a GPU
+    encoder's output the same is said (Decided 2026-12-29), put in afterwards
+    (`transcode/units/saying.rs`): its sequence parameter sets are written again with these fields
+    and every other bit as it was, and H.265's key pictures get the SEI messages. One place then
+    serves Vulkan, VA-API and NVENC, and no driver is asked for something new. A set Pieria can't
+    read stays as the driver wrote it. AV1's stream still says nothing; its container does.
+  - **The container gives the light too** (Decided 2026-12-29), whichever encoder ran: `mdcv` and
+    `clli` boxes in MP4 and fMP4, `MasteringMetadata`, `MaxCLL` and `MaxFALL` in Matroska where the
+    source's own `Colour` lacks them. Players that set the display up before they decode read it
+    there.
   - **B pictures** are stored in the order they're coded in (`transcode/order.rs`). In segments,
     each picture is decoded at the time shown in its turn, less a delay that holds for the whole
     run: the two pictures a decoder holds back, at the stream's frame rate, and a millisecond for

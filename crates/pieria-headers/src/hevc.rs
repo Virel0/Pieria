@@ -43,6 +43,7 @@ pub use slice::{
 };
 pub use sps::{
     LongTermRefPicSps, Pcm, Sps, SpsRangeExtension, SubLayerOrdering, parse_sequence, sequence_id,
+    signal_place,
 };
 pub use unit::{NalHeader, nal_header};
 pub use usability::{BitstreamRestriction, SignalType, Timing, Vui};

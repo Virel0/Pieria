@@ -23,8 +23,10 @@ use pieria_ts::{Codec as TsCodec, StreamSetup, Writer};
 
 use super::audio::{AudioFrame, AudioSetup};
 use super::encoders::VideoCodec;
+use super::light;
 use super::order;
 use super::output::{Leftovers, Output};
+use super::setup::Described;
 use super::units::{ParameterSets, Sample};
 use crate::remux::output::{Output as Segments, write_atomically, write_failure};
 use crate::{Failure, failure};
@@ -83,6 +85,8 @@ pub(crate) struct Hls<'a> {
     /// The streams, once the first picture and the audio's first block are in.
     video: Option<VideoSetup>,
     audio: Option<AudioSetup>,
+    /// What the pictures' samples stand for.
+    described: Described,
     /// Made from the first segment's parameter sets.
     muxer: Option<Muxer>,
     fmp4: bool,
@@ -116,6 +120,7 @@ impl<'a> Hls<'a> {
             offset_ns,
             video: None,
             audio: None,
+            described: Described::default(),
             muxer: None,
             fmp4,
             delay_ns: 0,
@@ -154,7 +159,9 @@ impl<'a> Hls<'a> {
             }
             return Ok(Muxer::Ts(Writer::new(&setups).map_err(failure)?));
         }
-        let mut tracks = vec![video_track(video, record).map_err(failure)?];
+        let mut track = video_track(video, record).map_err(failure)?;
+        track.extra.extend(light::boxes(&self.described));
+        let mut tracks = vec![track];
         if let Some(a) = &self.audio {
             tracks.push(audio_track(a).map_err(failure)?);
         }
@@ -172,6 +179,10 @@ impl Output for Hls<'_> {
 
     fn set_delay(&mut self, ns: i64) {
         self.delay_ns = ns.min(self.room_ns).max(0);
+    }
+
+    fn set_described(&mut self, described: Described) {
+        self.described = described;
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {

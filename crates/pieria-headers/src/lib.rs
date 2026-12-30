@@ -75,6 +75,8 @@ pub mod vorbis;
 pub mod vp9;
 mod vui;
 
+pub use vui::SignalPlace;
+
 use pieria_bits::BitReader;
 use pieria_core::Error;
 

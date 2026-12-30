@@ -39,11 +39,11 @@ pub(crate) fn check(wanted: &Wanted, shape: &Shape) -> Result<(), Failure> {
         .map_err(refused)
 }
 
-/// The pictures' shape, and what an H.265 stream says of them.
-pub(super) struct Given<'a>(&'a Shape, Described);
+/// The pictures' shape, and what their samples stand for.
+pub(super) struct Given<'a>(pub(super) &'a Shape, pub(super) Described);
 
 impl<'a> From<&'a Shape> for Given<'a> {
-    /// Pictures the stream says nothing of.
+    /// Pictures nothing is said of.
     fn from(shape: &'a Shape) -> Self {
         Self(shape, Described::default())
     }
@@ -68,7 +68,7 @@ pub(super) fn encode_all<'a>(
     settings.describe(described);
     let by = ("cpu", "processor".to_owned());
     let whole = encoding.last.is_none();
-    let writing = Writing::new(encoding, by, (shape, REORDERED));
+    let writing = Writing::new(encoding, by, (shape, REORDERED)).describing(described, None);
     written(writing, first.ns, |last, parts| {
         let mut cut = Cut::new(parts, shape.gop, whole);
         // The run's own failure comes inside: the encoder's are all it can end with itself.

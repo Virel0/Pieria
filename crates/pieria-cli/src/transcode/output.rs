@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::audio::AudioSetup;
 use super::hls::{Segment, VideoSetup};
+use super::setup::Described;
 use super::units::ParameterSets;
 use crate::Failure;
 
@@ -17,6 +18,9 @@ pub(crate) trait Output: Send {
     /// that a decoder may show them in order ([`super::order::delay`]), before the first segment:
     /// not at all unless said, as where pictures are coded in the order shown.
     fn set_delay(&mut self, _ns: i64) {}
+    /// Says what the pictures' samples stand for, before the first segment, for a container that
+    /// gives the light of HDR10.
+    fn set_described(&mut self, _described: Described) {}
     /// Writes `segment`, its pictures coded with `sets`.
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure>;
     /// Finishes what's been written.
@@ -37,6 +41,10 @@ impl Output for Noted<'_> {
 
     fn set_delay(&mut self, ns: i64) {
         self.output.set_delay(ns);
+    }
+
+    fn set_described(&mut self, described: Described) {
+        self.output.set_described(described);
     }
 
     fn write(&mut self, segment: &Segment<'_>, sets: &ParameterSets) -> Result<(), Failure> {

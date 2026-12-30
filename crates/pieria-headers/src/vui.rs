@@ -2,10 +2,60 @@
 //! share: the sample aspect ratio, overscan, and the video signal type with its colour
 //! description.
 
+use std::ops::Range;
+
 use pieria_bits::BitReader;
 use pieria_core::Error;
 
 use crate::{Colour, byte};
+
+/// Where a sequence parameter set says what its pictures' samples stand for, in bits from the
+/// first one after the NAL unit's header, its emulation prevention bytes taken out: for a writer
+/// that puts something else there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignalPlace {
+    /// `vui_parameters_present_flag`.
+    pub present: u64,
+    /// From `video_signal_type_present_flag` to the end of the chroma samples' place; none in a set
+    /// without video usability information.
+    pub fields: Option<Range<u64>>,
+}
+
+impl SignalPlace {
+    /// The place in `rbsp`, whose `vui_parameters_present_flag` is its bit `present`.
+    pub(crate) fn of(rbsp: &[u8], present: u64) -> Result<Self, Error> {
+        let mut r = BitReader::new(rbsp);
+        r.skip_bits(present)?;
+        let fields = match r.read_bit()? {
+            true => Some(signal_fields(&mut r)?),
+            false => None,
+        };
+        Ok(Self { present, fields })
+    }
+}
+
+/// The place of the video signal type and the chroma samples' place in the VUI `r` is at.
+fn signal_fields(r: &mut BitReader<'_>) -> Result<Range<u64>, Error> {
+    if r.read_bit()? {
+        aspect_ratio(r)?;
+    }
+    if r.read_bit()? {
+        r.skip_bits(1)?; // overscan_appropriate_flag
+    }
+    let start = r.position();
+    if r.read_bit()? {
+        r.skip_bits(4)?; // video_format, video_full_range_flag
+        if r.read_bit()? {
+            r.skip_bits(24)?;
+        }
+    }
+    if r.read_bit()? {
+        // The top field's place and the bottom's.
+        r.read_ue()?;
+        r.read_ue()?;
+    }
+    Ok(start..r.position())
+}
 
 /// A sample aspect ratio, as width and height.
 pub(crate) type AspectRatio = (u16, u16);

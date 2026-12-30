@@ -31,7 +31,7 @@ pub use slice::{
     ListModification, Mmco, PredWeight, PredWeightTable, RefPicMarking, SliceHeader, SliceKind,
     parse_slice_header, slice_pps_id,
 };
-pub use sps::{PicOrderCntType, Sps, parse_sequence};
+pub use sps::{PicOrderCntType, Sps, parse_sequence, signal_place};
 pub use usability::{BitstreamRestriction, CpbSchedule, Hrd, Timing, Vui};
 
 /// What an H.264 sequence parameter set says about the video.
