@@ -1,0 +1,232 @@
+//! Motion compensated prediction (clauses 8.3.2 and 8.3.6.5): a block of the reference
+//! picture at a quarter-sample position, its out-of-bounds samples replicated from the edge,
+//! interpolated with the bicubic or the bilinear filter.
+
+use crate::frame::{Frame, Lines};
+
+/// A reference picture's plane as a prediction reads it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reference<'a> {
+    pub(crate) data: &'a [u8],
+    pub(crate) stride: usize,
+    /// The picture's width in samples: columns past it repeat the last.
+    pub(crate) width: usize,
+    /// Its height in lines of the view: lines past it repeat the last.
+    pub(crate) height: usize,
+    /// Which frame lines the view covers.
+    pub(crate) lines: Lines,
+    /// For a view of every line of a frame that was coded interlaced: lines above and below
+    /// repeat the nearest line of the same field (clause 8.3.2).
+    pub(crate) by_field: bool,
+}
+
+impl<'a> Reference<'a> {
+    /// Plane `plane` of `frame`, whose pictures are `width` by `height` luma samples, seen
+    /// through `lines`.
+    pub(crate) fn new(
+        frame: &'a Frame,
+        plane: usize,
+        (width, height): (usize, usize),
+        lines: Lines,
+        by_field: bool,
+    ) -> Self {
+        let (data, stride) = frame.plane(plane);
+        let shift = usize::from(plane != 0);
+        Self {
+            data,
+            stride,
+            width: (width + shift) >> shift,
+            height: ((height + shift) >> shift) / lines.step,
+            lines,
+            by_field,
+        }
+    }
+
+    /// The view's line `y`, clamped into the picture.
+    #[inline(always)]
+    fn line(&self, y: i32) -> usize {
+        let last = self.height as i32 - 1;
+        let y = if !self.by_field {
+            y.clamp(0, last)
+        } else if y < 0 {
+            y & 1
+        } else if y > last {
+            // The last line of the same parity.
+            last - ((last - y) & 1)
+        } else {
+            y
+        };
+        self.lines.at(y.max(0) as usize, self.stride)
+    }
+
+    /// Copies the `w` by `h` samples at (`x`, `y`) into `out`, `pitch` apart.
+    #[inline]
+    fn fetch(&self, x: i32, y: i32, w: usize, h: usize, out: &mut [u8], pitch: usize) {
+        let inside = x >= 0 && x as usize + w <= self.width;
+        let last = self.width as i32 - 1;
+        for (j, row) in out.chunks_mut(pitch).take(h).enumerate() {
+            let start = self.line(y + j as i32);
+            if inside
+                && let (Some(src), Some(dst)) = (
+                    self.data.get(start + x as usize..start + x as usize + w),
+                    row.get_mut(..w),
+                )
+            {
+                dst.copy_from_slice(src);
+                continue;
+            }
+            for (i, o) in row.iter_mut().take(w).enumerate() {
+                let sx = (x + i as i32).clamp(0, last.max(0)) as usize;
+                *o = self.data.get(start + sx).copied().unwrap_or(0);
+            }
+        }
+    }
+}
+
+/// The widest and highest block predicted at once.
+pub(crate) const MAX: usize = 16;
+
+/// A fetched patch: the block with one sample before and two after each way.
+const PATCH: usize = MAX + 3;
+
+/// The bicubic filters by quarter-sample shift, and each one's shift (clause 8.3.6.5.2).
+const TAPS: [([i32; 4], u32); 4] = [
+    ([0, 1, 0, 0], 0),
+    ([-4, 53, 18, -3], 6),
+    ([-1, 9, 9, -1], 4),
+    ([-3, 18, 53, -4], 6),
+];
+
+#[inline(always)]
+fn tap(f: &[i32; 4], s: [i32; 4]) -> i32 {
+    f[0] * s[0] + f[1] * s[1] + f[2] * s[2] + f[3] * s[3]
+}
+
+/// Predicts the `w` by `h` luma block at quarter-sample position (`x`, `y`) of `r` into
+/// `out`, [`MAX`] samples a row. `rnd` is the rounding control value.
+pub(crate) fn luma(
+    r: &Reference<'_>,
+    (x, y): (i32, i32),
+    (w, h): (usize, usize),
+    bicubic: bool,
+    rnd: i32,
+    out: &mut [u8; MAX * MAX],
+) {
+    let (fx, fy) = ((x & 3) as usize, (y & 3) as usize);
+    let (ix, iy) = (x >> 2, y >> 2);
+    if fx == 0 && fy == 0 {
+        r.fetch(ix, iy, w, h, out, MAX);
+        return;
+    }
+    if !bicubic {
+        bilinear(r, (x, y), (w, h), rnd, out);
+        return;
+    }
+    let mut patch = [0u8; PATCH * PATCH];
+    r.fetch(ix - 1, iy - 1, w + 3, h + 3, &mut patch, PATCH);
+    let at = |i: usize, j: usize| patch.get(j * PATCH + i).copied().map_or(0, i32::from);
+    let (hf, hs) = TAPS[fx];
+    let (vf, vs) = TAPS[fy];
+    let rows = out.chunks_mut(MAX).take(h).enumerate();
+    if fy == 0 {
+        let round = (1 << (hs - 1)) - rnd;
+        for (j, row) in rows {
+            for (i, o) in row.iter_mut().take(w).enumerate() {
+                let s = [
+                    at(i, j + 1),
+                    at(i + 1, j + 1),
+                    at(i + 2, j + 1),
+                    at(i + 3, j + 1),
+                ];
+                *o = ((tap(&hf, s) + round) >> hs).clamp(0, 255) as u8;
+            }
+        }
+    } else if fx == 0 {
+        let round = (1 << (vs - 1)) - (1 - rnd);
+        for (j, row) in rows {
+            for (i, o) in row.iter_mut().take(w).enumerate() {
+                let s = [
+                    at(i + 1, j),
+                    at(i + 1, j + 1),
+                    at(i + 1, j + 2),
+                    at(i + 1, j + 3),
+                ];
+                *o = ((tap(&vf, s) + round) >> vs).clamp(0, 255) as u8;
+            }
+        }
+    } else {
+        // Vertically first, kept unclipped, then horizontally.
+        let shift = hs + vs - 7;
+        let round = (1 << (shift - 1)) - 1 + rnd;
+        for (j, row) in rows {
+            let mut mid = [0i32; MAX + 3];
+            for (i, m) in mid.iter_mut().take(w + 3).enumerate() {
+                let s = [at(i, j), at(i, j + 1), at(i, j + 2), at(i, j + 3)];
+                *m = (tap(&vf, s) + round) >> shift;
+            }
+            for (o, s) in row.iter_mut().take(w).zip(mid.windows(4)) {
+                let s = [s[0], s[1], s[2], s[3]];
+                *o = ((tap(&hf, s) + 64 - rnd) >> 7).clamp(0, 255) as u8;
+            }
+        }
+    }
+}
+
+/// Predicts the `w` by `h` block at quarter-sample position (`x`, `y`) of `r` with the
+/// bilinear filter (clause 8.3.6.5.1), as every colour difference block is.
+pub(crate) fn bilinear(
+    r: &Reference<'_>,
+    (x, y): (i32, i32),
+    (w, h): (usize, usize),
+    rnd: i32,
+    out: &mut [u8; MAX * MAX],
+) {
+    let (fx, fy) = (x & 3, y & 3);
+    let (ix, iy) = (x >> 2, y >> 2);
+    if fx == 0 && fy == 0 {
+        r.fetch(ix, iy, w, h, out, MAX);
+        return;
+    }
+    let mut patch = [0u8; PATCH * PATCH];
+    r.fetch(ix, iy, w + 1, h + 1, &mut patch, PATCH);
+    let at = |i: usize, j: usize| patch.get(j * PATCH + i).copied().map_or(0, i32::from);
+    let weights = [(4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy];
+    for (j, row) in out.chunks_mut(MAX).take(h).enumerate() {
+        for (i, o) in row.iter_mut().take(w).enumerate() {
+            let sum = weights[0] * at(i, j)
+                + weights[1] * at(i + 1, j)
+                + weights[2] * at(i, j + 1)
+                + weights[3] * at(i + 1, j + 1);
+            *o = ((sum + 8 - rnd) >> 4) as u8;
+        }
+    }
+}
+
+/// Replaces each sample of `a` with its average with `b`'s, rounded up (clause 8.4.5.3).
+pub(crate) fn average(a: &mut [u8; MAX * MAX], b: &[u8; MAX * MAX]) {
+    for (a, &b) in a.iter_mut().zip(b) {
+        *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
+    }
+}
+
+/// Writes the `w` by `h` prediction `pred` at `start` of `plane`, lines `pitch` apart.
+#[inline]
+pub(crate) fn put(
+    plane: &mut [u8],
+    start: usize,
+    pitch: usize,
+    pred: &[u8; MAX * MAX],
+    (w, h): (usize, usize),
+) {
+    for (j, row) in pred.chunks(MAX).take(h).enumerate() {
+        if let (Some(dst), Some(src)) = (
+            plane.get_mut(start + j * pitch..start + j * pitch + w),
+            row.get(..w),
+        ) {
+            dst.copy_from_slice(src);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

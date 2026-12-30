@@ -62,6 +62,8 @@ pub struct Coding {
     pub overlap: bool,
     /// `QUANTIZER`.
     pub quantizer: u8,
+    /// A Simple or Main stream whose `Reserved6` is 0: one made before the standard.
+    pub early: bool,
 }
 
 impl Coding {
@@ -112,6 +114,7 @@ impl Coding {
             vstransform: m.vstransform,
             overlap: m.overlap,
             quantizer: m.quantizer,
+            early: !m.reserved6,
             ..Self::default()
         }
     }
