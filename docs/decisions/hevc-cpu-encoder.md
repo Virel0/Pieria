@@ -92,7 +92,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   along the lines. With SSE4.1 both ways go eight columns at a time as sums of products of
   16-bit numbers added in pairs, and the forward one ends in levels: 3 to 4 times as fast as
   before on whole blocks. NEON has the forward one of blocks of 8 to 32 the same way, 1.5 to 5
-  times as fast as the twin; the way back on aarch64 is the twin's.
+  times as fast as the twin, and the inverse one of every size, 1.5 to 9 times
+  (`docs/benchmarks/2026-12-30-hevc-cpu-encoder-neon.md`).
 - **Inner loops are plain Rust shaped for the compiler's vector code, and timed one by one**
   by the `kernels` example. Interpolation down a block sums its eight lines place by place;
   predictions are rounded, averaged and added within 16 bits and levels worked out in 32, as
@@ -103,8 +104,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   a prediction leaves of a block, from the samples to the sums of its 8x8 Hadamard transforms
   without writing the residual out; the sample adaptive offset of samples of 8 bits, sixteen at
   a time in bytes; blocks' lines for their columns; and a sub-block's levels in the scan's
-  order; and the forward transforms with quantising. With SSE4.1 alone: scaling and the transforms
-  back, sums of absolute differences a block at a time, squared differences in blocks of 16 and
+  order; scaling; and the transforms, the forward ones with quantising. With SSE4.1 alone:
+  sums of absolute differences a block at a time, squared differences in blocks of 16 and
   up (at 8 they gained nothing), and interpolation. A Hadamard transform's last step is left out,
   as the magnitudes of a sum and a difference together are twice the larger of the two.
 - **Interpolation on x86-64 takes a whole block,** in strips of eight columns, or of four for
@@ -345,9 +346,8 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   without vectors from the picture before; on the excerpt from 330 seconds those are 1.9, 7.8,
   5.1 and 3.0 %, and weighted prediction changes nothing on either. So scene cuts and quality
   for what others are predicted from come with the look ahead.
-- **What comes next,** in order. NEON for the transforms back, whose twin takes 6.8 µs for 32x32.
-  The shared control's settings measured for H.264. The look ahead on all threads
-  and shared with `pieria-h264enc`, with runs of B pictures by content. A second reference
+- **What comes next,** in order. The shared control's settings measured for H.264. The look
+  ahead on all threads and shared with `pieria-h264enc`, with runs of B pictures by content. A second reference
   picture and transform trees. The `medium` job. Speed at the higher bit rates, where a low-power machine is only
   6 % ahead of libx265.
 
