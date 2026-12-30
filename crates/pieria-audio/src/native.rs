@@ -1,13 +1,14 @@
-//! Files that are one audio stream with no container around it: FLAC, WAV, AIFF and WavPack
-//! files, and raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams.
+//! Files that are one audio stream with no container around it: FLAC, WAV, AIFF, WavPack and
+//! Monkey's Audio files, and raw AC-3, E-AC-3, DTS, AAC (ADTS) and TrueHD streams.
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 use pieria_probe::RawFile;
 
 use crate::frames::{AHEAD, ByteStream, Frames, Tally};
-use crate::sink::{Sink, Trim};
+use crate::sink::{Placed, Sink, Trim};
 use crate::speakers;
+use crate::window::Seek;
 
 mod carrier;
 
@@ -54,6 +55,37 @@ pub(crate) fn wavpack<S: Source + Sync + ?Sized>(
         let (audio, order) = crate::frames::wavpack_audio(frame, &mut layout);
         sink.send(&audio, order)
     })?;
+    Ok(())
+}
+
+/// A Monkey's Audio file, its frames decoded on `threads` threads, its speakers as the WAV
+/// header it keeps gives them; from the sample `seek` asks for.
+pub(crate) fn ape<S: Source + Sync + ?Sized>(
+    source: &S,
+    limits: &Limits,
+    threads: Threads,
+    seek: &Seek<'_>,
+    sink: &mut Sink<'_, '_>,
+) -> Result<(), Error> {
+    let file = pieria_ape::read(source, limits)?;
+    let order = speakers::wavpack(file.info.mask, file.info.channels);
+    let from = seek.first_sample(file.info.sample_rate);
+    sink.place(Placed {
+        at: from as f64,
+        within: 0.0,
+        frames_from: None,
+    });
+    pieria_ape::each_block(
+        source,
+        &file,
+        limits,
+        threads,
+        from,
+        |samples| match samples {
+            pieria_ape::Samples::Int(b) => sink.send(&Audio::Int(*b), &order),
+            pieria_ape::Samples::Float(b) => sink.send(&Audio::Float(*b), &order),
+        },
+    )?;
     Ok(())
 }
 
@@ -104,6 +136,8 @@ pub(crate) enum Native {
     Aac,
     /// A WavPack block.
     WavPack,
+    /// A Monkey's Audio file, perhaps after an ID3v2 tag.
+    Ape,
     /// A TrueHD access unit with a major sync, as Dolby's TrueHD files start (Dolby's bitstream
     /// description, section 5.3).
     TrueHd,
@@ -183,6 +217,7 @@ impl Native {
         start: u64,
         limits: &Limits,
         threads: Threads,
+        seek: &Seek<'_>,
         sink: &mut Sink<'_, '_>,
     ) -> Result<(), Error> {
         match self {
@@ -194,6 +229,7 @@ impl Native {
             Self::Mp3 | Self::Mp2 | Self::Mp1 => raw(source, Frames::mp3(), start, limits, sink),
             Self::Aac => raw(source, Frames::adts(), start, limits, sink),
             Self::WavPack => wavpack(source, limits, threads, sink),
+            Self::Ape => ape(source, limits, threads, seek, sink),
             Self::TrueHd => raw(source, Frames::truehd(), start, limits, sink),
         }
     }
@@ -211,6 +247,7 @@ impl From<RawFile> for Native {
             RawFile::Mp1 => Self::Mp1,
             RawFile::Adts => Self::Aac,
             RawFile::WavPack => Self::WavPack,
+            RawFile::Ape => Self::Ape,
             RawFile::TrueHd => Self::TrueHd,
         }
     }

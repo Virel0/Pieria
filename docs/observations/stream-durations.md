@@ -25,7 +25,7 @@ to do; the differences that remain are listed after them.
   time (11.0 s for DVB subtitles whose packets came 1.5 s apart).
 - **Ogg:** the last granule position over the rate; for Opus that counts the pre-skip in.
 - **AVI:** the stream header's length in its ticks.
-- **FLAC, WAV, AIFF, WavPack and TrueHD files:** the file's duration.
+- **FLAC, WAV, AIFF, WavPack, Monkey's Audio and TrueHD files:** the file's duration.
 
 ## Where Pieria differs
 

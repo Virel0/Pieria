@@ -1,8 +1,9 @@
-//! Files that are one audio stream with no container around it: FLAC, WAV and AIFF, WavPack and
-//! MPEG audio files, and raw AAC (ADTS), AC-3, E-AC-3, DTS and TrueHD streams. Each is told by
-//! its first bytes, past an ID3v2 tag where one comes first, and described from its own headers:
-//! FLAC's STREAMINFO, the WAV or AIFF header, the first WavPack block, the first frames of the
-//! others. `docs/decisions/probe-raw-audio.md` says how long each lasts.
+//! Files that are one audio stream with no container around it: FLAC, WAV and AIFF, WavPack,
+//! Monkey's Audio and MPEG audio files, and raw AAC (ADTS), AC-3, E-AC-3, DTS and TrueHD
+//! streams. Each is told by its first bytes, past an ID3v2 tag where one comes first, and
+//! described from its own headers: FLAC's STREAMINFO, the WAV or AIFF header, the first WavPack
+//! block, Monkey's Audio's header, the first frames of the others.
+//! `docs/decisions/probe-raw-audio.md` says how long each lasts.
 
 mod dtshd;
 pub use dtshd::{DtsHdStream, dts_hd_stream};
@@ -36,6 +37,8 @@ pub enum RawFile {
     Adts,
     /// A WavPack block.
     WavPack,
+    /// A Monkey's Audio file, perhaps after an ID3v2 tag.
+    Ape,
     /// A TrueHD access unit with a major sync, as Dolby's TrueHD files start (Dolby's bitstream
     /// description, section 5.3).
     TrueHd,
@@ -51,13 +54,14 @@ impl RawFile {
         let Some(after) = id3_end(head) else {
             return Ok(Self::of(head));
         };
-        let mut marker = [0u8; 4];
+        let mut marker = [0u8; 6];
         let got = read_up_to(source, after, &mut marker)?;
         let marker = marker.get(..got).unwrap_or_default();
-        if marker == b"fLaC" {
-            return Ok(Some(Self::Flac));
-        }
-        Ok(Self::mpeg(marker))
+        Ok(match Self::of(marker) {
+            file @ Some(Self::Flac | Self::Ape) => file,
+            None if marker.first() == Some(&0) => past_zeros(source, after)?,
+            _ => Self::mpeg(marker),
+        })
     }
 
     /// The kind of file `head`, its first bytes, starts.
@@ -73,6 +77,8 @@ impl RawFile {
             [0x0B, 0x77, ..] => Some(Self::Ac3),
             [_, _, _, _, 0xF8, 0x72, 0x6F, 0xBA, ..] => Some(Self::TrueHd),
             [b'w', b'v', b'p', b'k', ..] => Some(Self::WavPack),
+            // Then the version times a thousand, which no text has: 3584 to 4095.
+            [b'M', b'A', b'C', b' ' | b'F', _, 0x0E | 0x0F, ..] => Some(Self::Ape),
             [0x7F, 0xFE, 0x80, 0x01, ..] | [0x64, 0x58, 0x20, 0x25, ..] => Some(Self::Dts),
             // ADTS's sync word and its two bits after the ID clear; MPEG audio sets them
             // (`docs/observations/aac-setup-data.md`).
@@ -103,6 +109,17 @@ pub fn id3_end(head: &[u8]) -> Option<u64> {
         .fold(0u64, |n, &x| (n << 7) | u64::from(x & 0x7F));
     let footer = if flags & 0x10 != 0 { 10 } else { 0 };
     Some(10 + size + footer)
+}
+
+/// The Monkey's Audio file after the zeros at byte `at`, which some of its taggers leave after an
+/// ID3v2 tag without counting them in its size.
+fn past_zeros<S: Source + ?Sized>(source: &S, at: u64) -> Result<Option<RawFile>, Error> {
+    let mut window = vec![0u8; 64 * 1024];
+    let got = read_up_to(source, at, &mut window)?;
+    let window = window.get(..got).unwrap_or_default();
+    let from = window.iter().position(|&b| b != 0).unwrap_or(got);
+    let file = RawFile::of(window.get(from..).unwrap_or_default());
+    Ok(file.filter(|&file| file == RawFile::Ape))
 }
 
 /// The kind of file in `source`, as [`RawFile::sniff`] tells it, where the probe takes it as
@@ -169,6 +186,7 @@ pub(crate) fn probe<S: Source + ?Sized>(
         RawFile::Flac => flac(source)?,
         RawFile::Pcm => pcm(source, limits)?,
         RawFile::WavPack => wavpack(source, limits)?,
+        RawFile::Ape => ape(source, limits)?,
         RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => frames::mpeg(source)?,
         RawFile::Adts => frames::adts(source)?,
         RawFile::Ac3 => frames::dolby(source)?,
@@ -221,8 +239,8 @@ fn report<S: Source + ?Sized>(
             bit_rate: stream_bit_rate,
             details: audio,
         }],
-        // FLAC and MPEG audio files keep their chapters and pictures in their tags, the pictures
-        // after the one stream.
+        // FLAC and MPEG audio files keep their chapters in their tags, and with Monkey's Audio
+        // files their pictures, which come after the one stream.
         chapters: match kind {
             RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => {
                 crate::tags::chapters(source, limits, d.duration_ns)?
@@ -230,7 +248,7 @@ fn report<S: Source + ?Sized>(
             _ => Vec::new(),
         },
         attachments: match kind {
-            RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 => {
+            RawFile::Flac | RawFile::Mp3 | RawFile::Mp2 | RawFile::Mp1 | RawFile::Ape => {
                 crate::tags::pictures::attachments(source, limits, 1)?
             }
             _ => Vec::new(),
@@ -307,12 +325,7 @@ fn wavpack<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Described,
     let layout = pieria_wavpack::layout(&body)?;
     let (channels, mask) = layout.channels.unwrap_or((header.channels(), 0));
     let sample_rate = header.sample_rate().or(layout.sample_rate);
-    let speakers = match (mask, channels) {
-        (0, 1) => Some(speakers::C),
-        (0, 2) => Some(speakers::L | speakers::R),
-        (0, _) => None,
-        (mask, n) => pieria_pcm::wave_order(mask, n).map(|o| o.iter().fold(0, |m, s| m | s)),
-    };
+    let speakers = masked(mask, channels);
     let bit_depth = if header.float() {
         32
     } else {
@@ -337,6 +350,40 @@ fn wavpack<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Described,
         codec: Codec::WavPack,
         audio: details,
         duration_ns,
+        start_ns: Some(0),
+    })
+}
+
+/// The speakers of `channels` channels with the WAV channel mask `mask`; mono's centre and
+/// stereo's pair without one.
+fn masked(mask: u32, channels: u8) -> Option<u32> {
+    match (mask, channels) {
+        (0, 1) => Some(speakers::C),
+        (0, 2) => Some(speakers::L | speakers::R),
+        (0, _) => None,
+        (mask, n) => pieria_pcm::wave_order(mask, n).map(|o| o.iter().fold(0, |m, s| m | s)),
+    }
+}
+
+/// A Monkey's Audio file, by its header, and the header it keeps of the WAV file it was made
+/// from for the speakers.
+fn ape<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Described, Error> {
+    let info = pieria_ape::read(source, limits)?.info;
+    let details = Audio {
+        sample_rate: Some(info.sample_rate),
+        channels: Some(u32::from(info.channels)),
+        speakers: masked(info.mask, info.channels),
+        bit_depth: Some(info.bits_per_sample),
+        profile: None,
+        encoder_delay: None,
+        atmos: Some(false),
+        dts_x: None,
+    };
+    Ok(Described {
+        container: Container::Ape,
+        codec: Codec::Ape,
+        audio: details,
+        duration_ns: duration_ns(info.samples(), info.sample_rate),
         start_ns: Some(0),
     })
 }

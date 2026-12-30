@@ -34,6 +34,8 @@ OWN = (("MIT", "Rust's standard library: Copyright (c) The Rust Project Develope
 HEADERS = (("NVIDIA's nvEncodeAPI.h", "crates/pieria-nvenc/src/ffi.rs"),
            ("libva's headers", "crates/pieria-vaapi/src/ffi*"),
            ("the Khronos registry's Vulkan headers", "crates/pieria-gpu/src/vulkan/**/*.rs"))
+# Decoders ported from their makers' own, whose licences are in the crates they went into.
+PORTED = (("Monkey's Audio's decoder", "crates/pieria-ape/LICENSE-MONKEYS-AUDIO"),)
 RULE = "-" * 78
 
 
@@ -109,6 +111,13 @@ def translated():
         yield f"{name}: {'; '.join(sorted(set(held)))}", tidy(rest)
 
 
+def ported():
+    """The notices of the ported decoders, each with the licence as its maker words it."""
+    for name, file in PORTED:
+        held, rest = parted(tidy((ROOT / file).read_text(encoding="utf-8")))
+        yield f"{name}: {'; '.join(held)}", rest
+
+
 def main():
     linked, left = cargo()
     folders = [(f"{p['name']} {p['version']}", Path(p["manifest_path"]).parent, p) for p in linked]
@@ -126,13 +135,16 @@ def main():
             extra.setdefault(note, []).append(name)
     for notice, rest in translated():
         groups.setdefault(("MIT", same(rest)), [rest, []])[1].append(notice)
+    for notice, rest in ported():
+        groups.setdefault(("BSD-3-Clause", same(rest)), [rest, []])[1].append(notice)
     # What came without its licence's text goes with the text most others came with.
     bare = [(k[0], c) for k in groups if k[1] is None for c in groups[k][1]]
     groups = {k: g for k, g in groups.items() if k[1]}
     for licence, notice in (*bare, *OWN):
         most = max((k for k in groups if k[0] == licence), key=lambda k: len(groups[k][1]))
         groups[most][1].append(notice)
-    parts = ["The libraries and headers below are built in too, each under the licence it is listed with."]
+    parts = ["The libraries, headers and decoders below are built in too, each under the licence it is "
+             "listed with."]
     for (licence, _), (rest, crates) in sorted(groups.items(), key=lambda g: (g[0][0], -len(g[1][1]), g[0])):
         parts.append("\n".join([RULE, f"{licence} licence:", "", *(f"- {c}" for c in crates), "", rest]))
     for note, crates in extra.items():

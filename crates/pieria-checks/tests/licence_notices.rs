@@ -1,8 +1,9 @@
 //! Code translated from another project keeps that project's notice
 //! (`docs/decisions/dependency-licences.md`): every file the decision's table of translated code
 //! names starts with a copyright line and a permission notice, and every source file that says in
-//! its opening comments it was translated from the Khronos registry is in that table. The notices
-//! `pieria licences` prints are those of the libraries `Cargo.lock` gives.
+//! its opening comments it was translated from the Khronos registry is in that table. A crate the
+//! table of ported decoders names has its licence beside it, and every ported file says so. The
+//! notices `pieria licences` prints are those of the libraries `Cargo.lock` gives.
 
 #![allow(
     clippy::unwrap_used,
@@ -93,6 +94,44 @@ fn code_from_the_khronos_registry_is_listed() {
                 "{relative} is translated from the Khronos registry but not in the table"
             );
         }
+    }
+}
+
+/// The crates the table of ported decoders names, each with its licence's file.
+fn ported() -> Vec<(PathBuf, String)> {
+    let text = fs::read_to_string(root().join("docs/decisions/dependency-licences.md")).unwrap();
+    text.lines()
+        .skip_while(|l| !l.starts_with("| Ported into"))
+        .skip(2)
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| {
+            let named: Vec<&str> = l.split('`').collect();
+            (root().join(named[1]), named[3].to_owned())
+        })
+        .collect()
+}
+
+#[test]
+fn every_ported_decoder_keeps_its_licence() {
+    let crates = ported();
+    assert!(!crates.is_empty());
+    let printed = root().join("crates/pieria-cli/src/licences/linked.txt");
+    let printed = fs::read_to_string(printed).unwrap();
+    for (folder, licence) in crates {
+        let text = fs::read_to_string(folder.join(&licence)).unwrap();
+        assert!(text.contains("Redistribution and use in source and binary forms"));
+        let notice = text.lines().find(|l| l.contains("Copyright")).unwrap();
+        assert!(printed.contains(notice.trim()), "{licence} isn't printed");
+        let manifest = fs::read_to_string(folder.join("Cargo.toml")).unwrap();
+        assert!(manifest.contains("AND BSD-3-Clause"), "{folder:?}");
+        let mut files = Vec::new();
+        sources(&folder.join("src"), &mut files);
+        let says = |f: &&PathBuf| {
+            let opening = opening(&fs::read_to_string(f).unwrap());
+            opening.contains("Ported from") && opening.contains(&licence)
+        };
+        let ported = files.iter().filter(says).count();
+        assert!(ported > 5, "{ported} files of {folder:?} name {licence}");
     }
 }
 

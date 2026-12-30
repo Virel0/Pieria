@@ -73,6 +73,14 @@ impl<'a> Seek<'a> {
         }
     }
 
+    /// The sample at `rate` a second to start at, for a file whose decoder can start at any one:
+    /// 0 where no time is asked for, or where blocks' own times are, which such files don't have.
+    pub(crate) fn first_sample(&self, rate: u32) -> u64 {
+        let from = self.from_ns.filter(|_| !self.times()).unwrap_or(0);
+        let sample = u128::from(from) * u128::from(rate) / 1_000_000_000;
+        u64::try_from(sample).unwrap_or(u64::MAX)
+    }
+
     /// The time to start reading at, in nanoseconds on the file's timeline: a little before
     /// the time asked for. `None` reads from the start.
     pub(crate) fn read_from_ns(&self) -> Option<u64> {
@@ -88,11 +96,11 @@ impl<'a> Seek<'a> {
 /// speakers of its channels and where its first sample sits: samples at the block's rate from
 /// the timeline's 0, so that sample `n` plays at `n / rate` seconds. A Matroska file with cues
 /// and an MP4 file's sample tables are read from where the index puts the time, less a second
-/// so the decoder settles, and AC-3 and DTS in a program stream from where its clock does; other
-/// files are decoded from their start. In Matroska, whose times
-/// are coarser than a sample, a block's place is the nearest whole frame for codecs whose
-/// frames all last the same. One thread decodes. `found` is called with the codec before the
-/// first block.
+/// so the decoder settles, AC-3 and DTS in a program stream from where its clock does, and a
+/// Monkey's Audio file from the very sample; other files are decoded from their start. In
+/// Matroska, whose times are coarser than a sample, a block's place is the nearest whole frame
+/// for codecs whose frames all last the same. One thread decodes. `found` is called with the
+/// codec before the first block.
 pub fn each_block_from<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,

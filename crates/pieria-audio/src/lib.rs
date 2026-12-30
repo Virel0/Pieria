@@ -3,8 +3,8 @@
 //!
 //! [`each_block`] opens a file, picks an audio stream by its place in `pieria_probe`'s report
 //! (or the first), and hands its audio to the caller a planar block at a time, as Pieria's
-//! decoders give it: integers from FLAC, ALAC, WavPack, TrueHD and PCM, floats from AC-3, E-AC-3, DTS,
-//! Opus and float PCM.
+//! decoders give it: integers from FLAC, ALAC, WavPack, Monkey's Audio, TrueHD and PCM,
+//! floats from AC-3, E-AC-3, DTS, Opus and float PCM.
 //! With each block come the speakers its channels feed. The containers and codecs:
 //!
 //! - **FLAC** (`pieria-flac`): FLAC files, and FLAC in Matroska and MP4.
@@ -27,6 +27,7 @@
 //!   correction file where the source has one ([`Source::companion`](pieria_core::Source::companion)),
 //!   hybrid Matroska tracks with the correction blocks their blocks carry, and both lossy where
 //!   there's no correction.
+//! - **Monkey's Audio** (`pieria-ape`): its own files, from version 3.93 on.
 //! - **TrueHD** (`pieria-truehd`): raw, and in Matroska, MP4 and Blu-ray transport streams
 //!   (beside the AC-3 stream that shares its packets); its presentation of up to eight
 //!   channels, the bed of a stream with Dolby Atmos.
@@ -120,7 +121,7 @@ pub fn each_block<S: Source + Sync + ?Sized>(
 
 /// [`each_block`], calling `found` with the stream's codec once it is known, before the first
 /// block. Decoders that split their own work, as FLAC files, Ogg's Vorbis and FLAC, WavPack
-/// files, and ALAC in MP4 and Matroska do, use `threads`.
+/// and Monkey's Audio files, and ALAC in MP4 and Matroska do, use `threads`.
 fn decode<S: Source + Sync + ?Sized>(
     source: &S,
     stream: Option<usize>,
@@ -170,6 +171,7 @@ fn choose<S: Source + ?Sized>(
             Native::Mp1 => Codec::Mp1,
             Native::Aac => Codec::Aac,
             Native::WavPack => Codec::WavPack,
+            Native::Ape => Codec::Ape,
             Native::TrueHd => Codec::TrueHd,
         };
         return Ok((Chosen::Native(native), codec));
@@ -202,6 +204,7 @@ fn choose<S: Source + ?Sized>(
         | Codec::Mp1
         | Codec::Alac
         | Codec::WavPack
+        | Codec::Ape
         | Codec::TrueHd => true,
         // DTS is left to the frames: the core's extensions, lossless audio and DTS Express
         // (LBR alone) decode where `pieria_dts` decodes them, and a frame with what it doesn't
@@ -267,7 +270,7 @@ impl Chosen {
                 let (start, trim) = native.start(source)?;
                 let mut sink = Sink::new(&mut each, trim);
                 seek.tell(&mut sink);
-                native.decode(source, start, limits, threads, &mut sink)?;
+                native.decode(source, start, limits, threads, seek, &mut sink)?;
                 return Ok(sink.samples);
             }
             Self::Contained { report, place } => (report, *place),
@@ -296,6 +299,7 @@ impl Chosen {
             | Container::Wave
             | Container::Aiff
             | Container::WavPack
+            | Container::Ape
             | Container::Mp3
             | Container::Adts
             | Container::Ac3

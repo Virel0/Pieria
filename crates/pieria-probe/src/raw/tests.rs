@@ -7,6 +7,9 @@ fn tells_files_by_their_first_bytes() {
     assert_eq!(RawFile::of(b"RIFF"), Some(RawFile::Pcm));
     assert_eq!(RawFile::of(b"FORM"), Some(RawFile::Pcm));
     assert_eq!(RawFile::of(b"wvpk"), Some(RawFile::WavPack));
+    assert_eq!(RawFile::of(b"MAC \x96\x0F"), Some(RawFile::Ape));
+    assert_eq!(RawFile::of(b"MACF\x96\x0F"), Some(RawFile::Ape));
+    assert_eq!(RawFile::of(b"MAC address"), None);
     assert_eq!(RawFile::of(&[0x0B, 0x77, 0x12, 0x34]), Some(RawFile::Ac3));
     assert_eq!(RawFile::of(&[0x7F, 0xFE, 0x80, 0x01]), Some(RawFile::Dts));
     assert_eq!(RawFile::of(&[0x64, 0x58, 0x20, 0x25]), Some(RawFile::Dts));
@@ -32,6 +35,12 @@ fn looks_past_an_id3_tag() {
     let mp3 = [&tag[..], &[0xFF, 0xFB, 0x90, 0x00]].concat();
     assert_eq!(RawFile::sniff(flac.as_slice()), Ok(Some(RawFile::Flac)));
     assert_eq!(RawFile::sniff(mp3.as_slice()), Ok(Some(RawFile::Mp3)));
+    // Zeros between belong to no format; Monkey's Audio files are read past them.
+    let zeros = |file: &[u8]| [&tag[..], &[0; 500], file].concat();
+    let ape = zeros(b"MAC \x96\x0F");
+    assert_eq!(RawFile::sniff(ape.as_slice()), Ok(Some(RawFile::Ape)));
+    let flac = zeros(b"fLaC");
+    assert_eq!(RawFile::sniff(flac.as_slice()), Ok(None));
     assert_eq!(RawFile::sniff(&tag[..4]), Ok(None));
     assert_eq!(id3_end(tag), Some(15));
     // Sizes are seven bits a byte; a footer adds 10.

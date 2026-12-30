@@ -14,7 +14,31 @@ const MPEG2: [u32; 256] = table(POLY, false);
 /// The CRC-32 of ISO 3309 (as in zip, PNG and Matroska): reflected, starting at all ones and
 /// inverted at the end.
 pub fn crc32_ieee(data: &[u8]) -> u32 {
-    !data.iter().fold(u32::MAX, |crc, &byte| {
+    crc32_ieee_after(0, data)
+}
+
+/// [`crc32_ieee`] of data in pieces: `crc` is that of the bytes before `data`, 0 for none. Eight
+/// bytes are taken at a time, as [`crc32_ogg`] takes them, for the seconds of samples one covers
+/// in Monkey's Audio.
+pub fn crc32_ieee_after(crc: u32, data: &[u8]) -> u32 {
+    let (words, rest) = data.as_chunks::<8>();
+    let crc = words.iter().fold(!crc, |crc, word| {
+        let [a, b, c, d, e, f, g, h] = *word;
+        let x = crc ^ u32::from_le_bytes([a, b, c, d]);
+        let at = |k: usize, byte: u32| {
+            let table = IEEE8.get(k).unwrap_or(&IEEE);
+            table.get((byte & 0xFF) as usize).copied().unwrap_or(0)
+        };
+        at(7, x)
+            ^ at(6, x >> 8)
+            ^ at(5, x >> 16)
+            ^ at(4, x >> 24)
+            ^ at(3, u32::from(e))
+            ^ at(2, u32::from(f))
+            ^ at(1, u32::from(g))
+            ^ at(0, u32::from(h))
+    });
+    !rest.iter().fold(crc, |crc, &byte| {
         let i = usize::from((crc as u8) ^ byte);
         (crc >> 8) ^ IEEE.get(i).copied().unwrap_or(0)
     })
@@ -58,7 +82,9 @@ pub fn crc32_ogg(crc: u32, data: &[u8]) -> u32 {
 }
 
 /// The unreflected table, then that table for a byte followed by one to seven zero bytes.
-const OGG8: [[u32; 256]; 8] = slices(MPEG2);
+const OGG8: [[u32; 256]; 8] = slices(MPEG2, false);
+/// The same of the reflected table.
+const IEEE8: [[u32; 256]; 8] = slices(IEEE, true);
 
 /// Table `k` gives the CRC of a byte followed by `k` zero bytes: table `k - 1`'s entry moved on
 /// a byte through the first table.
@@ -66,14 +92,18 @@ const OGG8: [[u32; 256]; 8] = slices(MPEG2);
     clippy::indexing_slicing,
     reason = "a const fn can't use get; k runs to 7 over 8 tables and i to 255 over 256 entries"
 )]
-const fn slices(first: [u32; 256]) -> [[u32; 256]; 8] {
+const fn slices(first: [u32; 256], reflected: bool) -> [[u32; 256]; 8] {
     let mut tables = [first; 8];
     let mut k = 1;
     while k < 8 {
         let mut i = 0;
         while i < 256 {
             let before = tables[k - 1][i];
-            tables[k][i] = (before << 8) ^ first[(before >> 24) as usize];
+            tables[k][i] = if reflected {
+                (before >> 8) ^ first[(before & 0xFF) as usize]
+            } else {
+                (before << 8) ^ first[(before >> 24) as usize]
+            };
             i += 1;
         }
         k += 1;

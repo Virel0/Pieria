@@ -60,6 +60,8 @@ pub enum Codec {
     Alac,
     /// WavPack.
     WavPack,
+    /// Monkey's Audio.
+    Ape,
     /// Uncompressed PCM.
     Pcm,
     /// SubRip text subtitles.

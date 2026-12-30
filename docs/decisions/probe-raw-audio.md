@@ -1,25 +1,26 @@
 Decision: `pieria probe` describes files that are one audio stream without a container: FLAC,
-WAV (RF64 and BW64 too), AIFF and AIFF-C, WavPack and MPEG audio files, and raw ADTS, AC-3,
-E-AC-3, DTS and TrueHD streams. `pieria_probe::RawFile` tells them by their first bytes, past an
+WAV (RF64 and BW64 too), AIFF and AIFF-C, WavPack, Monkey's Audio and MPEG audio files, and
+raw ADTS, AC-3, E-AC-3, DTS and TrueHD streams. `pieria_probe::RawFile` tells them by their first bytes, past an
 ID3v2 tag where one comes first, after every container's own test, Blu-ray's transport stream
 test included; where that one-byte test matches but the transport stream reader refuses the
 file, it may still be a raw stream. The probe takes AC-3, DTS, ADTS and MPEG audio only where a
 second frame header starts where the first frame ends, or the file ends there, so bytes of
 another kind that start like a frame aren't taken for one. `pieria-audio` tells raw files by the
 first bytes alone, as it did. Each file's report names its kind as its container (`flac`,
-`wave`, `aiff`, `wavpack`, `mp3`, `adts`, `ac3`, `eac3`, `dts`, `truehd`), holds one stream with
+`wave`, `aiff`, `wavpack`, `ape`, `mp3`, `adts`, `ac3`, `eac3`, `dts`, `truehd`), holds one stream with
 ID 0 that isn't default, as ffprobe reports it, and starts at 0.
 
 The stream's details come from the codec's headers as in the containers: FLAC's STREAMINFO, the
 WAV or AIFF header as `pieria-pcm` reads it, the first WavPack block's header and its channel
-info and sample rate sub-blocks (not decoded, so hybrid files are described too), the first MPEG
+info and sample rate sub-blocks (not decoded, so hybrid files are described too), Monkey's
+Audio's header and the WAV header it keeps, the first MPEG
 audio frame, the first ADTS frames, the first AC-3 or E-AC-3 program (E-AC-3 when any of its
 frames is), and the first DTS frame. A TrueHD stream's first access unit is decoded, as
 `pieria-audio` decodes it, for its rate, channels and speakers, which nothing else in the stream
 gives without decoding.
 
 The length is exact where the file says or the frames add up cheaply: STREAMINFO's sample count,
-the PCM header's, the first WavPack block's; an MPEG audio file's Xing or Info frame count,
+the PCM header's, the first WavPack block's, Monkey's Audio's; an MPEG audio file's Xing or Info frame count,
 trimmed by the encoder's delay and padding where it names them, as `pieria-audio` trims them;
 otherwise MPEG audio, ADTS and E-AC-3 frames, whose sizes vary, are counted, stepping over bytes
 where no frame starts: an ADTS frame's samples are 1024 for each raw data block its header

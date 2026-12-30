@@ -261,7 +261,7 @@ def compare_sound(one, two, channels, apart, shifts=()):
     return wrong, f"{len(one) // channels} samples, {db:.0f} dB"
 
 
-LOSSLESS = ("flac", "alac", "pcm", "truehd", "wavpack", "mlp")
+LOSSLESS = ("flac", "alac", "pcm", "truehd", "wavpack", "ape", "mlp")
 
 
 def apart_for(codec):

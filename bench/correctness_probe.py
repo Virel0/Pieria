@@ -3,7 +3,7 @@ import json
 
 CONTAINERS = {"matroska": "matroska", "webm": "webm", "mp4": "mp4", "quicktime": "mov", "mpegts": "mpegts",
               "mpegps": "mpeg", "ogg": "ogg", "avi": "avi", "asf": "asf", "flac": "flac",
-              "wave": "wav", "aiff": "aiff", "wavpack": "wv", "mp3": "mp3", "adts": "aac",
+              "wave": "wav", "aiff": "aiff", "wavpack": "wv", "ape": "ape", "mp3": "mp3", "adts": "aac",
               "ac3": "ac3", "eac3": "eac3", "dts": "dts", "truehd": "truehd"}
 CODECS = {"mpeg4part2": "mpeg4", "pgs": "hdmv_pgs_subtitle", "dvbsub": "dvb_subtitle",
           "vobsub": "dvd_subtitle", "movtext": "mov_text", "mpeg2video": "mpeg2video", "ssa": "ass"}

@@ -49,6 +49,8 @@ pub enum Kind {
     /// WavPack.
     #[cfg_attr(feature = "serde", serde(rename = "wavpack"))]
     WavPack,
+    /// Monkey's Audio.
+    Ape,
     /// MPEG audio of any layer.
     Mp3,
     /// AAC in ADTS frames.
@@ -271,6 +273,7 @@ const KINDS: &[(Kind, Group, &[&str])] = &[
     (Kind::Wave, Group::Media, &["wav", "wave", "w64", "bw64", "rf64"]),
     (Kind::Aiff, Group::Media, &["aiff", "aif", "aifc"]),
     (Kind::WavPack, Group::Media, &["wv", "wvc"]),
+    (Kind::Ape, Group::Media, &["ape"]),
     (Kind::Mp3, Group::Media, &["mp3", "mp2", "mp1", "mpa"]),
     (Kind::Adts, Group::Media, &["aac", "adts"]),
     (Kind::Ac3, Group::Media, &["ac3", "eac3", "ec3"]),
@@ -433,6 +436,7 @@ pub(crate) fn of_container(container: Container) -> Kind {
         Container::Wave => Kind::Wave,
         Container::Aiff => Kind::Aiff,
         Container::WavPack => Kind::WavPack,
+        Container::Ape => Kind::Ape,
         Container::Mp3 => Kind::Mp3,
         Container::Adts => Kind::Adts,
         Container::Ac3 => Kind::Ac3,

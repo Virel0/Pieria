@@ -142,6 +142,53 @@ fn wavpack_files_by_their_first_block() {
 }
 
 #[test]
+fn monkeys_audio_files_by_their_header() {
+    // ffprobe: ape, 44100 Hz, stereo, 16 bits, 0.050000 s, and 900 samples at 44100 Hz from a
+    // file of version 3.93.
+    let stereo = |ns| {
+        (
+            Codec::Ape,
+            Some(44100),
+            Some(2),
+            Some(L | R),
+            Some(16),
+            Some(ns),
+        )
+    };
+    let r = report("pieria-ape", "stereo16-2.ape");
+    assert_eq!((r.container, r.start_ns), (Container::Ape, Some(0)));
+    assert_eq!(summary(&r), stereo(50 * MS));
+    assert_eq!(
+        summary(&report("pieria-ape", "v393-1.ape")),
+        stereo(20_408_163)
+    );
+    // Its APE tag, as ffprobe names it but for the letter case.
+    let r = report("pieria-ape", "tagged.ape");
+    let tags: Vec<_> = r.tags.iter().map(|(n, v)| (&n[..], &v[..])).collect();
+    assert_eq!(
+        tags,
+        [
+            ("album", "An Album"),
+            ("artist", "An Artist"),
+            ("genre", "Test"),
+            ("title", "A Title"),
+            ("track", "3/9"),
+            ("year", "2003"),
+        ]
+    );
+    // ffprobe doesn't describe these: more channels than two, as the WAV header kept says, 32
+    // bits, and a file that starts with an ID3v2 tag, here with zeros after it that the tag's
+    // size doesn't count.
+    let r = report("pieria-ape", "six32-2.ape");
+    let s = summary(&r);
+    assert_eq!(s.3, Some(L | R | C | LFE1 | LS | RS));
+    assert_eq!(s.4, Some(32));
+    let r = report("pieria-ape", "wrapped.ape");
+    assert_eq!(summary(&r), stereo(50 * MS));
+    assert_eq!(r.tags.get("title").map(String::as_str), Some("Some title"));
+}
+
+#[test]
 fn mpeg_audio_files_by_their_info_frame_or_their_frames() {
     // ffprobe: mp3, 32000 Hz, stereo, 0.500000 s, trimmed as its LAME tag says.
     let r = report("pieria-audio", "mp3.mp3");
