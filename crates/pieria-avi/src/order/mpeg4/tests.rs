@@ -138,3 +138,20 @@ fn chunks_that_all_hold_several_frames_dont_pile_up() {
         assert!(u.waiting.len() <= MOST_WAITING + 2);
     }
 }
+
+#[test]
+fn says_how_many_frames_wait_and_what_stands_in_for_them() {
+    let mut u = Unpacker::new(&LAYER);
+    u.take(0, picture(I, true, 0), true);
+    assert_eq!(u.waiting(), 0);
+    u.take(
+        1,
+        [picture(P, true, 1), picture(B, true, 2)].concat(),
+        false,
+    );
+    assert_eq!(u.waiting(), 1);
+    assert!(u.stands_in(&picture(P, false, 3)));
+    assert!(!u.stands_in(&picture(P, true, 3)));
+    u.take(2, picture(P, false, 3), false);
+    assert_eq!(u.waiting(), 0);
+}

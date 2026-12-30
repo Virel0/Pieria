@@ -10,7 +10,7 @@
 
 use std::ops::ControlFlow;
 
-use pieria_asf::{Asf, each_frame, keyframes, read, read_index};
+use pieria_asf::{Asf, ShownOrder, each_frame, keyframe_before, keyframes, read, read_index};
 use pieria_core::Limits;
 
 const FILES: [&str; 15] = [
@@ -183,5 +183,149 @@ fn the_index_leads_to_the_keyframe_before_a_time() {
             Ok(None),
             "{name}"
         );
+    }
+}
+
+/// The frames of the file's first stream, from its packet number `from`: when each is decoded and
+/// shown, and whether it's a keyframe, in decode order.
+fn shown(name: &str, from: u64) -> Vec<(i64, i64, bool)> {
+    let (data, asf) = open(name);
+    let limits = Limits::default();
+    let mut order = ShownOrder::new(data.as_slice(), &asf, 0, from == 0, &limits).unwrap();
+    let mut out = Vec::new();
+    each_frame(data.as_slice(), &asf, &[0], from, &limits, |f| {
+        out.extend(order.push(f));
+        Ok(ControlFlow::Continue(()))
+    })
+    .unwrap();
+    out.extend(order.finish());
+    out.iter()
+        .map(|s| (s.frame.time, s.time, s.frame.keyframe))
+        .collect()
+}
+
+#[test]
+fn every_frame_is_shown_when_ffmpegs_decoder_shows_it() {
+    let all = String::from_utf8(bytes("expected-frames.txt")).unwrap();
+    assert_eq!(all.lines().count(), 15);
+    for line in all.lines() {
+        let mut words = line.split(' ');
+        let name = words.next().unwrap();
+        let expected: Vec<Option<i64>> = words.map(|w| w.parse().ok()).collect();
+        let mut times: Vec<i64> = shown(&format!("shown/{name}"), 0)
+            .iter()
+            .map(|t| t.1)
+            .collect();
+        times.sort_unstable();
+        assert_eq!(times.len(), expected.len(), "{name}");
+        if name == "mpeg4-packed.wmv" {
+            // ffmpeg gives the B-frames of one packet one time; they're a frame apart.
+            let steps: Vec<i64> = (1..=24).map(|n| n * 40).collect();
+            assert_eq!(times, steps);
+            continue;
+        }
+        for (n, (time, expected)) in times.iter().zip(&expected).enumerate() {
+            // ffprobe times no frame past the last packet; they go on at the stream's pace.
+            let past = times[n.saturating_sub(1)] + if name.starts_with("vc1") { 20 } else { 40 };
+            assert_eq!(*time, expected.unwrap_or(past), "{name} {n}");
+        }
+    }
+}
+
+#[test]
+fn frames_from_a_later_keyframe_are_shown_when_they_are_from_the_start() {
+    for name in [
+        "h264",
+        "h264-silent",
+        "hevc",
+        "mpeg4",
+        "mpeg4-none",
+        "mpeg2",
+        "mpeg1",
+        "vp8",
+    ] {
+        let name = format!("shown/{name}.wmv");
+        let (data, asf) = open(&name);
+        let limits = Limits::default();
+        let whole = shown(&name, 0);
+        let keys = keyframes(data.as_slice(), &asf, 0, &limits).unwrap();
+        assert_eq!(keys.len(), 3, "{name}");
+        for key in &keys {
+            // Other frames can come before it in its packet.
+            let mut order =
+                ShownOrder::new(data.as_slice(), &asf, 0, key.decode == 0, &limits).unwrap();
+            let mut later = Vec::new();
+            let from = asf.packet_at(key.offset);
+            each_frame(data.as_slice(), &asf, &[0], from, &limits, |f| {
+                if f.time >= key.decode {
+                    later.extend(order.push(f));
+                }
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+            later.extend(order.finish());
+            let later: Vec<_> = later
+                .iter()
+                .map(|s| (s.frame.time, s.time, s.frame.keyframe))
+                .collect();
+            let expected: Vec<_> = whole
+                .iter()
+                .filter(|f| f.0 >= key.decode)
+                .copied()
+                .collect();
+            assert_eq!(later, expected, "{name}");
+        }
+    }
+}
+
+#[test]
+fn the_keyframe_shown_by_a_time_is_found() {
+    for name in [
+        "h264-aac.wmv",
+        "shown/mpeg4.wmv",
+        "shown/mpeg2.wmv",
+        "wmv2-wmav2.wmv",
+    ] {
+        let (data, asf) = open(name);
+        let limits = Limits::default();
+        let keys = keyframes(data.as_slice(), &asf, 0, &limits).unwrap();
+        for ms in (-40..1300).step_by(20) {
+            let found = keyframe_before(data.as_slice(), &asf, 0, ms, &limits).unwrap();
+            let expected = keys.iter().rfind(|k| k.time <= ms).copied();
+            assert_eq!(found, expected, "{name} {ms}");
+        }
+    }
+}
+
+#[test]
+fn a_file_is_cut_short_where_its_packets_go_on_past_its_end() {
+    for name in FILES {
+        let (data, asf) = open(name);
+        assert_eq!(asf.cut_short(data.as_slice(), &Ok(())), None, "{name}");
+    }
+    let (data, asf) = open("truncated.wmv");
+    let end = data.len() as u64;
+    assert_eq!(asf.cut_short(data.as_slice(), &Ok(())), Some(end));
+    // Damage before the cut is none of it.
+    let damaged = Err(pieria_core::Error::Truncated { at: end - 1 });
+    assert_eq!(asf.cut_short(data.as_slice(), &damaged), None);
+}
+
+#[test]
+fn keyframes_are_the_stored_frames_the_file_marks() {
+    for name in ["shown/mpeg4-packed.wmv", "shown/mpeg2.wmv", "h264-aac.wmv"] {
+        let (data, asf) = open(name);
+        let limits = Limits::default();
+        let mut marked = Vec::new();
+        each_frame(data.as_slice(), &asf, &[0], 0, &limits, |f| {
+            if f.keyframe {
+                marked.push((f.offset, f.time));
+            }
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        let keys = keyframes(data.as_slice(), &asf, 0, &limits).unwrap();
+        let keys: Vec<(u64, i64)> = keys.iter().map(|k| (k.offset, k.decode)).collect();
+        assert!(keys.len() > 1 && keys == marked, "{name}");
     }
 }

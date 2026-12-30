@@ -255,6 +255,32 @@ decoder shows an H.264 stream's first frame as many frames later as its paramete
 For MPEG-1, MPEG-2, MPEG-4 Part 2 with B-frames and VC-1's Advanced profile, the decoder shows a later keyframe
 when the next frame that isn't a B-frame is decoded: 236 keyframes of 236.
 
+### Every frame's
+
+The times ffmpeg's decoder gives every frame, over files of 288 frames copied into ASF by ffmpeg, with
+B-frames and without, and files laid out by hand:
+
+- H.264 and HEVC: the n-th frame shown has the time of frame n plus the frames reordered. An H.264 stream without a VUI
+  doesn't say how many; ffmpeg's times then match the most its frames were seen to be reordered by.
+- MPEG-1 and MPEG-2: a B-frame has its own time, and any other the next such frame's. The file's first frame has
+  its own time, also where B-frames follow it. A sequence that says it's of low delay has every frame at its own time.
+- MPEG-4 Part 2: the same, but for the first frame, which is no exception. Without a B-frame in the stream and
+  with the header saying there is none, every frame has its own time. Where the header says nothing and a B-frame
+  comes, ffmpeg gives one frame twice.
+- VC-1's Advanced profile, and Main where it says it has B-frames: as MPEG-4 Part 2.
+- VP8, VP9 and AV1: every frame has its own time.
+- The frames the end leaves without a time have none from ffprobe.
+
+A chunk of packed MPEG-4 Part 2 keeps its frames together. ffmpeg's writer leaves out the empty frames
+that stand for the packed ones, and its decoder gives both frames of one chunk the same time.
+
+ffmpeg names HEVC `HEVC` when it's asked for by that code, and also reads `H265`. Its writer has no code of its
+own for it, nor does it write the parameter sets apart, so they're in the first keyframe. The Advanced profile's
+frames may come without the start code before them: ffprobe's decoder gives the same frames with it and without.
+
+With `-skip_frame nokey`, ffmpeg gives a keyframe the time of the next keyframe's packet, not the time it's shown at
+when every frame is decoded.
+
 No frame rate is stored. ffprobe works one out from the times. Over the random files, it gave the
 rate the times fit best, but for clips of a few frames and for two low rates in MPEG-2 and MPEG-4 Part 2, which it
 doubled.

@@ -108,12 +108,8 @@ impl Unpacker {
         }
         self.next = decode;
         self.layer = find_layer(&data).or(self.layer);
-        let starts: Vec<(usize, PictureType)> = pictures(&data).collect();
-        let empty = |&(at, _): &(usize, PictureType)| {
-            let picture = data.get(at..).unwrap_or_default();
-            self.layer.is_some_and(|l| !l.coded(picture))
-        };
-        if self.waiting.is_empty() || !starts.iter().all(empty) {
+        if self.waiting.is_empty() || !self.stands_in(&data) {
+            let starts: Vec<(usize, PictureType)> = pictures(&data).collect();
             let mut rest = Vec::new();
             if self.waiting.len() < MOST_WAITING {
                 for &(at, kind) in starts.iter().skip(1).rev() {
@@ -125,6 +121,19 @@ impl Unpacker {
         }
         self.give(&mut out);
         out
+    }
+
+    /// How many frames wait for a chunk that stands in for them.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// Whether the chunk `data` holds no picture, only the headers of ones left out.
+    pub fn stands_in(&self, data: &[u8]) -> bool {
+        pictures(data).all(|(at, _)| {
+            let picture = data.get(at..).unwrap_or_default();
+            self.layer.is_some_and(|l| !l.coded(picture))
+        })
     }
 
     /// The frames no chunk held a place for, at the stream's end.
