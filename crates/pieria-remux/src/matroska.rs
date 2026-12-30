@@ -57,6 +57,11 @@ pub fn to_matroska<S: Source + ?Sized, W: Write + Seek>(
             what: "copying from AVI into Matroska",
         }
         .into()),
+        File::Asf(_) => Err(Error::Unsupported {
+            at: 0,
+            what: "copying from ASF into Matroska",
+        }
+        .into()),
         File::Ts(_) => Err(Error::Unsupported {
             at: 0,
             what: "copying from a transport stream into Matroska",

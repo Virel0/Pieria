@@ -118,11 +118,17 @@ impl Ts {
             (Codec::H264, File::Avi(avi, index)) => TsCodec::H264 {
                 record: crate::input::avi::avc_config(source, avi, index, id, limits)?,
             },
+            (Codec::H264, File::Asf(asf)) => TsCodec::H264 {
+                record: crate::input::asf::avc_config(source, asf, id, limits)?,
+            },
             (Codec::H264, _) => TsCodec::H264 {
                 record: config(file, id, b"avcC")?,
             },
             (Codec::Hevc, File::Avi(avi, index)) => TsCodec::Hevc {
                 record: crate::input::avi::hevc_config(source, avi, index, id, limits)?,
+            },
+            (Codec::Hevc, File::Asf(asf)) => TsCodec::Hevc {
+                record: crate::input::asf::hevc_config(source, asf, id, limits)?,
             },
             (Codec::Hevc, _) => TsCodec::Hevc {
                 record: config(file, id, b"hvcC")?,
@@ -264,6 +270,10 @@ pub(crate) fn config(file: &File<'_>, id: u64, name: &[u8; 4]) -> Result<Vec<u8>
             pieria_avi::Format::Video(b) => Some(b.extra.clone()),
             pieria_avi::Format::Other(_) => None,
         },
+        File::Asf(asf) => match &crate::input::asf::stream(asf, id)?.format {
+            pieria_asf::Format::Audio(w) => Some(w.extra.clone()),
+            pieria_asf::Format::Video(b) => Some(b.extra.clone()),
+        },
         // Its streams carry theirs among their frames.
         File::Ts(_) | File::Ps(_) => None,
     };
@@ -287,7 +297,7 @@ pub(crate) fn audio(
     Ok(match stream.codec {
         Codec::Aac => {
             let config = match file {
-                File::Matroska(_) | File::Avi(..) | File::Ts(_) | File::Ps(_) => {
+                File::Matroska(_) | File::Avi(..) | File::Asf(_) | File::Ts(_) | File::Ps(_) => {
                     config(file, id, b"esds")?
                 }
                 File::Mp4(_) => pieria_headers::esds::parse_esds(&config(file, id, b"esds")?)?

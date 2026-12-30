@@ -3,6 +3,7 @@ use pieria_probe::Container;
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
 
+mod asf;
 mod av1;
 mod avi_audio;
 mod edits;

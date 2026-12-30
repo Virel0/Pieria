@@ -31,8 +31,8 @@ pub use dolby_vision::To81;
 pub use elementary::{Elementary, VideoFrame, each_video_frame};
 pub use fmp4::{AvcFragment, Fmp4, HevcFragment, Streams};
 pub use input::{
-    Clock, File, Packet, Role, Shown, ShownOrder, Start, Tracks, audio_clock, clocks, cut_short,
-    each_audio_packet, each_packet, edit_shift, ends_early,
+    Clock, File, Packet, Role, Shown, ShownOrder, Start, Tracks, asf_start, audio_clock, clocks,
+    cut_short, each_audio_packet, each_packet, edit_shift, ends_early,
     program::{program_rises, program_start, program_time},
     start_at,
     transport::copy::{Form, each_transport_packet, transport_copy_start},

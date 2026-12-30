@@ -1,4 +1,4 @@
-//! A video track of a Matroska, MP4 or AVI file, or a transport stream, as the elementary stream a
+//! A video track of a Matroska, MP4, AVI or ASF file, or a transport stream, as the elementary stream a
 //! decoder takes, a unit at a time, with each frame's presentation time: what lets a decoder of
 //! H.264, HEVC or AV1 byte streams decode the video stored in those files.
 //!
@@ -9,12 +9,12 @@
 //! their own, then each frame, which MP4 and Matroska store as one temporal unit without its
 //! delimiter, as it is.
 //!
-//! VC-1 comes from Matroska as `elementary/vc1.rs` lays it out: the Advanced profile's units
+//! VC-1 comes from Matroska and ASF as `elementary/vc1.rs` lays it out: the Advanced profile's units
 //! after their start codes, the Simple and Main profiles' frames whole after a sequence layer.
 //!
 //! A transport stream's H.264 and HEVC come after start codes, their parameter sets among them, so
 //! none come first. AVI's come as [`crate::each_packet`] gives them, after 4-byte lengths, and
-//! the parameter sets the file stores apart come first.
+//! the parameter sets the file stores apart come first. ASF's come likewise.
 //!
 //! MPEG-2 comes a frame of the file's at a time, start codes and all: from Matroska after its
 //! CodecPrivate, which holds the sequence header, and from a transport stream as it is.
@@ -81,17 +81,17 @@ fn unsupported(what: &'static str) -> Error {
 
 impl Elementary {
     /// The video stream `stream` (of the probe's report of `file`) as its elementary stream.
-    /// Refused: video in a codec Pieria doesn't decode, VC-1 other than in Matroska, a Dolby Vision
+    /// Refused: video in a codec Pieria doesn't decode, VC-1 other than in Matroska or ASF, a Dolby Vision
     /// track without a base layer to show alone, an H.264 or HEVC track without a configuration record that
     /// reads, an AV1 track whose record doesn't read, an MP4 track with more than one sample
-    /// description, and a track of an AVI file, whose parameter sets [`Elementary::read`] reads.
+    /// description, and a track of an AVI or ASF file, whose parameter sets [`Elementary::read`] reads.
     /// Units of no bytes in the record are left out.
     pub fn new(file: &File<'_>, stream: &Stream) -> Result<Self, Error> {
         let Details::Video(video) = &stream.details else {
             return Err(unsupported("a stream that isn't video"));
         };
-        if matches!(file, File::Avi(..)) {
-            return Err(unsupported("decoding an AVI file's video"));
+        if matches!(file, File::Avi(..) | File::Asf(_)) {
+            return Err(unsupported("decoding an AVI or ASF file's video"));
         }
         if let Some(dv) = &video.dolby_vision
             && (dv.profile == 5 || (dv.compatibility == 0 && dv.profile != 7))
@@ -151,19 +151,7 @@ impl Elementary {
                 };
                 (split, units.flat_map(|a| a.units).collect())
             }
-            Codec::Av1 => {
-                // Matroska's CodecPrivate, which holds the record, may be left out.
-                let obus = match crate::ts::config(file, id, b"av1C") {
-                    Ok(record) => av1::parse_av1_config(&record)?.config_obus,
-                    Err(_) => Vec::new(),
-                };
-                let config = if obus.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![obus]
-                };
-                (Split::Av1, config)
-            }
+            Codec::Av1 => (Split::Av1, av1_config(file, id)?),
             Codec::Vc1 => vc1::layout(file, id)?,
             // Each frame is a VP8 frame, or a VP9 frame or superframe, handed on whole as AV1's
             // temporal units are; neither has setup data a decoder needs.
@@ -187,27 +175,29 @@ impl Elementary {
 
     /// [`Elementary::new`] for any file: an AVI file's parameter sets are read from `source`,
     /// its H.264, HEVC or MPEG-4 Part 2 stream's own setup data or its first keyframe. Other video in
-    /// AVI is refused.
+    /// AVI is refused. An ASF file's are read likewise, and it may hold VC-1, VP8, VP9, AV1, MPEG-1
+    /// and MPEG-2 too.
     pub fn read<S: Source + ?Sized>(
         source: &S,
         file: &File<'_>,
         stream: &Stream,
         limits: &Limits,
     ) -> Result<Self, Error> {
-        let File::Avi(avi, index) = file else {
-            return Self::new(file, stream);
-        };
-        let hevc = match stream.codec {
-            Codec::H264 => false,
-            Codec::Hevc => true,
-            Codec::Mpeg4Part2 => false,
-            _ => {
+        let headed = matches!(stream.codec, Codec::H264 | Codec::Hevc | Codec::Mpeg4Part2);
+        let sets = match file {
+            File::Avi(avi, index) if headed => {
+                crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?
+            }
+            File::Avi(..) => {
                 return Err(unsupported(
                     "decoding video other than H.264, HEVC or MPEG-4 Part 2 from AVI",
                 ));
             }
+            File::Asf(asf) if headed => crate::input::asf::setup(source, asf, stream.id, limits)?,
+            File::Asf(_) => return Self::in_asf(file, stream),
+            _ => return Self::new(file, stream),
         };
-        let sets = crate::input::avi::parameter_sets(source, avi, index, stream.id, limits)?;
+        let hevc = stream.codec == Codec::Hevc;
         if stream.codec == Codec::Mpeg4Part2 {
             return Ok(Self {
                 split: Split::Av1,
@@ -231,6 +221,28 @@ impl Elementary {
                 dropped: &[],
             },
             config: units.map(<[u8]>::to_vec).collect(),
+            tick: tick(file, stream.id)?,
+        })
+    }
+
+    /// The video stream `stream` of an ASF file, of a codec whose headers are all in its frames or
+    /// its format.
+    fn in_asf(file: &File<'_>, stream: &Stream) -> Result<Self, Error> {
+        let (split, config) = match stream.codec {
+            Codec::Vc1 => vc1::layout(file, stream.id)?,
+            Codec::Av1 => (Split::Av1, av1_config(file, stream.id)?),
+            Codec::Vp8 | Codec::Vp9 | Codec::Mpeg1Video | Codec::Mpeg2Video => {
+                (Split::Av1, Vec::new())
+            }
+            _ => {
+                return Err(unsupported(
+                    "decoding video other than H.264, HEVC, MPEG-4 Part 2, MPEG-1, MPEG-2, VC-1, VP8, VP9 or AV1 from ASF",
+                ));
+            }
+        };
+        Ok(Self {
+            split,
+            config,
             tick: tick(file, stream.id)?,
         })
     }
@@ -267,6 +279,16 @@ impl Elementary {
             Split::StartCodes { dropped, .. } => Ok(without(nal::annex_b(frame), dropped)),
         }
     }
+}
+
+/// The OBUs AV1 track `id`'s configuration record holds, which are handed on before the frames.
+fn av1_config(file: &File<'_>, id: u64) -> Result<Vec<Vec<u8>>, Error> {
+    // Matroska's CodecPrivate, which holds the record, may be left out.
+    let obus = match crate::ts::config(file, id, b"av1C") {
+        Ok(record) => av1::parse_av1_config(&record)?.config_obus,
+        Err(_) => Vec::new(),
+    };
+    Ok(Some(obus).filter(|o| !o.is_empty()).into_iter().collect())
 }
 
 /// How a transport stream's video of `codec` is split, HEVC less the units `dropped`.
@@ -325,7 +347,7 @@ fn mpeg4(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
         File::Mp4(_) => pieria_headers::esds::parse_esds(&stored)?
             .decoder_specific_info
             .unwrap_or_default(),
-        File::Avi(..) | File::Ts(_) | File::Ps(_) => {
+        File::Avi(..) | File::Asf(_) | File::Ts(_) | File::Ps(_) => {
             return Err(unsupported(
                 "decoding MPEG-4 Part 2 from a transport or program stream",
             ));
@@ -356,6 +378,7 @@ fn tick(file: &File<'_>, id: u64) -> Result<(u64, u64), Error> {
         }
         // Shown at multiples of `dwScale` on a clock of `dwRate` ticks.
         File::Avi(avi, _) => (1, u64::from(crate::input::avi::clock(avi, id)?.timescale)),
+        File::Asf(_) => (1, u64::from(crate::input::asf::CLOCK.timescale)),
         File::Ts(_) | File::Ps(_) => (1, u64::from(crate::input::transport::CLOCK)),
     };
     if tick.0 == 0 || tick.1 == 0 {
@@ -402,8 +425,14 @@ pub fn each_video_frame<S: Source + ?Sized>(
                 })
             })
         }
+        File::Asf(asf) => crate::input::asf::each_video(source, asf, id, limits, |p| {
+            each(VideoFrame {
+                pts: p.pts,
+                data: p.data,
+            })
+        }),
         File::Avi(..) | File::Ts(_) | File::Ps(_) => Err(unsupported(
-            "a video track's frames as stored from other than Matroska or MP4",
+            "a video track's frames as stored from other than Matroska, MP4 or ASF",
         )),
     }
 }

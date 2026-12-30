@@ -20,7 +20,11 @@ pub(crate) fn whole<S: Source + Sync>(source: &S, limits: &Limits) -> Result<(),
         report => report.map_err(failure)?,
     };
     match report.container {
-        Container::Matroska | Container::WebM | Container::Mp4 | Container::QuickTime => {
+        Container::Matroska
+        | Container::WebM
+        | Container::Mp4
+        | Container::QuickTime
+        | Container::Asf => {
             let read = Read::open(source, &report.container, limits)?;
             pieria_remux::whole(source, &read.file(), limits).map_err(failure)
         }

@@ -8,6 +8,7 @@ use pieria_probe::{Codec, Details, Stream};
 mod avc;
 mod colour;
 mod hevc;
+mod record;
 
 pub use avc::AvcFragment;
 pub use hevc::HevcFragment;
@@ -75,9 +76,9 @@ impl Fmp4 {
             setups.push(setup);
         }
         let video_out = match file {
-            // Matroska counts in milliseconds or the like, and AVI in frames: 90 kHz holds both
+            // Matroska and ASF count in milliseconds or the like, and AVI in frames: 90 kHz holds both
             // exactly at the usual rates.
-            File::Matroska(_) | File::Avi(..) | File::Ts(_) | File::Ps(_) => 90_000,
+            File::Matroska(_) | File::Avi(..) | File::Asf(_) | File::Ts(_) | File::Ps(_) => 90_000,
             File::Mp4(_) => video_clock.timescale,
         };
         if let Some(v) = setups.first_mut() {
@@ -238,55 +239,7 @@ fn video_setup<S: Source + ?Sized>(
     let Details::Video(v) = &streams.video.details else {
         return Err(unsupported("copying a stream that isn't video as video"));
     };
-    let (config, dolby_vision) = match file {
-        File::Matroska(mkv) => {
-            let track = mkv
-                .tracks
-                .iter()
-                .find(|t| t.number == id)
-                .ok_or(unsupported("a track the file doesn't have"))?;
-            (
-                track.codec_private.clone(),
-                crate::dolby_vision::matroska_record(track),
-            )
-        }
-        File::Mp4(movie) => {
-            let entry = movie
-                .tracks
-                .iter()
-                .find(|t| u64::from(t.id) == id)
-                .and_then(|t| t.entries.first())
-                .ok_or(unsupported("a track without a sample description"))?;
-            let name = if streams.video.codec == Codec::Hevc {
-                b"hvcC"
-            } else {
-                b"avcC"
-            };
-            let config = entry.atom(name).map(<[u8]>::to_vec).unwrap_or_default();
-            (config, crate::dolby_vision::mp4_record(entry))
-        }
-        File::Avi(avi, index) if streams.video.codec == Codec::H264 => (
-            crate::input::avi::avc_config(source, avi, index, id, limits)?,
-            None,
-        ),
-        File::Avi(avi, index) if streams.video.codec == Codec::Hevc => (
-            crate::input::avi::hevc_config(source, avi, index, id, limits)?,
-            None,
-        ),
-        File::Avi(..) => {
-            return Err(unsupported(
-                "copying video other than H.264 or HEVC from AVI",
-            ));
-        }
-        File::Ts(_) if v.dolby_vision.is_some() && streams.dolby_vision => {
-            return Err(unsupported("keeping Dolby Vision from a transport stream"));
-        }
-        File::Ts(ts) => (
-            crate::input::transport::copy::record(source, ts, id, limits)?,
-            None,
-        ),
-        File::Ps(_) => return Err(unsupported("copying video from a program stream")),
-    };
+    let (config, dolby_vision) = record::read(source, file, id, (streams, v), limits)?;
     // Profile 7 becomes 8.1 when asked; any other record is kept as it was.
     let converted = dolby_vision
         .as_ref()
@@ -376,6 +329,17 @@ pub(crate) fn audio_setup<S: Source + ?Sized>(
             if stream.codec == Codec::Aac && extra.is_empty() {
                 return Err(unsupported("AAC without its AudioSpecificConfig"));
             }
+            matroska_audio(&stream.codec, extra, first)?
+        }
+        File::Asf(asf) => {
+            let extra = match &crate::input::asf::stream(asf, id)?.format {
+                pieria_asf::Format::Audio(w) => w.extra.as_slice(),
+                pieria_asf::Format::Video(_) => &[],
+            };
+            if stream.codec == Codec::Aac && extra.is_empty() {
+                return Err(unsupported("AAC without its AudioSpecificConfig"));
+            }
+            let first = || crate::input::asf::first_frame(source, asf, id, limits);
             matroska_audio(&stream.codec, extra, first)?
         }
         File::Ts(ts) => {
