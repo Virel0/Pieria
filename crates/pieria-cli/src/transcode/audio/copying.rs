@@ -17,6 +17,7 @@ use pieria_core::{Error, Limits, buffers};
 use pieria_probe::{Codec, Stream};
 use pieria_remux::{AudioCopy, File, Packet, cut_short};
 
+use super::super::video::{nanoseconds, shown};
 use super::{AudioFrame, AudioSetup, Described, FRAMES_AHEAD, Message, Queue, Run};
 use crate::{Failure, failure};
 
@@ -24,6 +25,8 @@ use crate::{Failure, failure};
 pub(crate) struct Copying {
     copy: AudioCopy,
     setup: AudioSetup,
+    /// Where the file's edit list ends the sound, in nanoseconds: a whole file has none after it.
+    ends_ns: i64,
 }
 
 impl Copying {
@@ -53,7 +56,12 @@ impl Copying {
                 aac: stream.codec == Codec::Aac,
             })),
         };
-        Ok(Self { copy, setup })
+        let ends_ns = shown(file, stream.id).map_or(i64::MAX, |(_, to)| to);
+        Ok(Self {
+            copy,
+            setup,
+            ends_ns,
+        })
     }
 
     /// Starts a thread in `scope` that reads the frames of `file` for `run`; gives the queue
@@ -113,6 +121,10 @@ impl Copying {
             .copy
             .each_near(source, file, &limits, from_ns, |packet| {
                 let next = packet.pts;
+                let clock = (1, u64::from(self.copy.clock().timescale));
+                if run.whole && nanoseconds(next, clock) >= self.ends_ns {
+                    return Ok(ControlFlow::Break(()));
+                }
                 Ok(match held.replace(packet) {
                     Some(before) => {
                         lasted = next.saturating_sub(before.pts).max(0);

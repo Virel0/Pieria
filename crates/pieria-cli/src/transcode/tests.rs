@@ -5,6 +5,7 @@ use super::*;
 
 mod av1;
 mod avi_audio;
+mod edits;
 mod fallback;
 mod hevc;
 mod hosted;

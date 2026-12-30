@@ -44,6 +44,12 @@ tables the script writes name which. "Not handled" is status 4, on which a host 
 - All-intra H.264 in Matroska couldn't be copied.
 - A transport stream's length left out sound that went on after the video.
 
+Since then:
+
+- What an edit list cuts from an MP4 was shown again when the file was transcoded into one file: 98
+  pictures became 186 for a clip cut without encoding, the first 3.6 seconds without sound. A cut at
+  the end, which no file here has, was shown too.
+
 ## Open
 
 By how much a viewer would notice:
@@ -51,12 +57,9 @@ By how much a viewer would notice:
 1. **Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
    transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
    Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
-2. **What an edit list cuts from an MP4's start is shown again** when the file is transcoded into
-   one MP4 file: 98 pictures became 186 for a clip cut without encoding, the first 3.6 seconds
-   without sound. HLS segments that start at 0 are right. Variants `film-h264.mp4`,
-   `film-hevc.mp4`, `h264-edit-cut.mp4`, `h264-negative.mp4`. In copies, Pieria places the pictures
-   by the edit's exact time and keeps the sound before it; ffmpeg starts at the nearest picture,
-   33 ms apart in the test file, and drops that sound.
+2. **Copies of an MP4 cut at its start** place the pictures by the edit's exact time and keep the
+   sound before it; ffmpeg starts at the nearest picture, 33 ms apart in the test file, and drops
+   that sound. Variants `film-h264.mp4`, `film-hevc.mp4`, `h264-edit-cut.mp4`, `h264-negative.mp4`.
 3. **H.264 from the processor's encoder doesn't say what its colours are**, as `transcode.md` says,
    and a transport stream has nowhere else to say it. HDR kept as HDR, full-range video and BT.709
    at small sizes are then shown with wrong colours or levels. MP4 has them in its `colr` box, but

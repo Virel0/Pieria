@@ -335,7 +335,8 @@ pub(crate) struct Plan {
 
 /// The run's segments: those `--starts` gives, or for a whole file one at the first picture
 /// [`WHOLE_KEYFRAMES_NS`] or more after the last one's first, from the first picture on,
-/// whatever the file says of its length.
+/// whatever the file says of its length, but for what an MP4's edit list leaves out
+/// ([`super::video::shown`]).
 ///
 /// An AV1 call takes at most 128 pictures (`pieria_gpu::encode::av1::MOST_FRAMES`), each within
 /// 127 of its key frame: a longer segment gets another key frame part way, as one past
