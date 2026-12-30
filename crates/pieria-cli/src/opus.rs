@@ -96,7 +96,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         return None;
     }
     // Measured only once the arguments are known to be good: `Threads::free` takes 50 ms.
-    o.threads = given.unwrap_or_else(Threads::free);
+    o.threads = given.unwrap_or_else(crate::locked::free_threads);
     Some(o)
 }
 

@@ -125,9 +125,9 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
 fn decode(options: &Options) -> Result<Summary, Failure> {
     let started = Instant::now();
     let limits = Limits::default();
-    let threads = options.threads.unwrap_or_else(Threads::free);
+    let threads = options.threads.unwrap_or_else(crate::locked::free_threads);
     let file = open(&options.input)?;
-    let out = File::create(&options.output)
+    let out = crate::locked::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let y4m = std::path::Path::new(&options.output)
         .extension()

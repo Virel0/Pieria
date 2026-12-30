@@ -93,7 +93,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     if to? != "mp3" {
         return None;
     }
-    o.threads = given.unwrap_or_else(Threads::free);
+    o.threads = given.unwrap_or_else(crate::locked::free_threads);
     Some(o)
 }
 

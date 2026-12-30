@@ -20,11 +20,11 @@ use crate::{Files, Lock};
 /// programs or processes. Files already open stay so. Call it on the process's only thread:
 /// others would stay as they are.
 pub fn enter(files: &Files) -> Lock {
-    let rules = landlock::rules(files);
     // Both parts need it, as this process has no privileges of its own.
     if sys::no_new_privileges().is_err() {
         return Lock::default();
     }
+    let rules = landlock::rules(files).filter(|r| r.hold_for(files));
     Lock {
         no_new_privileges: true,
         landlock: rules.and_then(|r| r.enforce()),

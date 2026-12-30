@@ -30,9 +30,9 @@ use mixing::Mixing;
 use samples::{Shape, convert};
 
 /// What to do, from the arguments.
-struct Options {
-    input: OsString,
-    output: OsString,
+pub(crate) struct Options {
+    pub(crate) input: OsString,
+    pub(crate) output: OsString,
     threads: Threads,
     tags: Vec<Tag>,
     /// The tags given, and whether to copy the source's first.
@@ -49,13 +49,15 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         options.tags = tags::tags(&options.given.with_source(&source, &Limits::default())?);
     }
     // Read too, as the frames move up once the movie box is known.
-    let out = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&options.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let out = crate::locked::open_output(
+        options.output.as_ref(),
+        File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true),
+    )
+    .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut job = Job {
         m4a: M4a::new(out)?,
         threads: options.threads,
@@ -88,7 +90,8 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     job.finish(&options.tags)
 }
 
-fn parse(args: &[OsString]) -> Result<Options, Failure> {
+/// Reads the arguments after `convert`.
+pub(crate) fn parse(args: &[OsString]) -> Result<Options, Failure> {
     let usage = || Failure::new(2, USAGE.trim_end());
     let mut threads = None;
     let mut rest = args;
@@ -151,7 +154,7 @@ fn parse(args: &[OsString]) -> Result<Options, Failure> {
     Ok(Options {
         input: input.clone(),
         output: output.clone(),
-        threads: threads.unwrap_or_else(Threads::free),
+        threads: threads.unwrap_or_else(crate::locked::free_threads),
         tags: tags::tags(&given),
         given: tags::Given {
             copy: copy_tags,

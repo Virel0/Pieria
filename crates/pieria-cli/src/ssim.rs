@@ -42,13 +42,13 @@ struct Report {
 
 /// What the arguments ask for.
 #[derive(Default)]
-struct Options<'a> {
+pub(crate) struct Options<'a> {
     threads: Option<Threads>,
     window: Window,
     width: Option<u32>,
     height: Option<u32>,
     format: Option<Format>,
-    files: Vec<&'a OsString>,
+    pub(crate) files: Vec<&'a OsString>,
 }
 
 /// Runs the command on its arguments (those after `ssim`).
@@ -66,7 +66,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let limits = Limits::default();
     let layout = Layout::new(format, width, height, &limits).map_err(failure)?;
     let (reference, copy) = (open(reference)?, open(copy)?);
-    let threads = options.threads.unwrap_or_else(Threads::free);
+    let threads = options.threads.unwrap_or_else(crate::locked::free_threads);
     let window = options.window;
     let summary = compare(&reference, &copy, &layout, window, &limits, threads).map_err(failure)?;
     print_json(&Report {
@@ -80,7 +80,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
 }
 
 /// The options and files in `args`, or `None` if they don't make sense.
-fn options(args: &[OsString]) -> Option<Options<'_>> {
+pub(crate) fn options(args: &[OsString]) -> Option<Options<'_>> {
     let mut o = Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {

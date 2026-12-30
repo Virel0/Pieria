@@ -41,13 +41,13 @@ const SECOND: i64 = 1_000_000_000;
 /// What the command was asked to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Options {
-    input: OsString,
+    pub(crate) input: OsString,
     stream: Option<usize>,
     start_ns: i64,
     length_ns: Option<i64>,
     threshold: u8,
     width: usize,
-    api: Api,
+    pub(crate) api: Api,
     threads: Option<Threads>,
 }
 
@@ -178,7 +178,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
             Codec::Av1 if on_processor(o.api, GpuCodec::Av1, &limits) => 1,
             Codec::Vp9 if o.api == Api::Cpu => 1,
             Codec::Vp9 if o.api == Api::Auto && vp9_choice::here(&limits).is_none() => 1,
-            _ => o.threads.unwrap_or_else(Threads::free).get(),
+            _ => o.threads.unwrap_or_else(crate::locked::free_threads).get(),
         },
     };
     let (send, chosen) = mpsc::sync_channel::<(Chosen, i64)>(QUEUED);

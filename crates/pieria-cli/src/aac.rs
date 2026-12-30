@@ -110,7 +110,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     (o.input, o.output) = (input.clone(), output.clone());
     o.tags = crate::convert::tags::tags(&tags);
     o.given.tags = tags;
-    o.threads = given.unwrap_or_else(Threads::free);
+    o.threads = given.unwrap_or_else(crate::locked::free_threads);
     Some(o)
 }
 
@@ -123,13 +123,15 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         o.tags = crate::convert::tags::tags(&all);
     }
     // Read too, as an M4A file's frames move up once its movie box is known.
-    let created = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&o.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let created = crate::locked::open_output(
+        o.output.as_ref(),
+        File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true),
+    )
+    .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut out = if o.adts {
         Output::Adts(BufWriter::with_capacity(1 << 20, created), None)
     } else {

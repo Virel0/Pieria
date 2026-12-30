@@ -384,6 +384,7 @@ dependencies = [
  "pieria-hevcenc",
  "pieria-identify",
  "pieria-jpeg",
+ "pieria-lock",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",

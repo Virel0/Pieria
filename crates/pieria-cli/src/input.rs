@@ -106,7 +106,7 @@ fn open_without_waiting(_: &OsString) -> Option<File> {
 
 /// Where a WavPack file's correction file would be: its name with a `c` after its `.wv`
 /// (`C` after `.WV`).
-fn correction_path(path: &OsString) -> Option<OsString> {
+pub(crate) fn correction_path(path: &OsString) -> Option<OsString> {
     let bytes = path.as_encoded_bytes();
     let (_, tail) = bytes.split_at_checked(bytes.len().checked_sub(3)?)?;
     let c = match tail {

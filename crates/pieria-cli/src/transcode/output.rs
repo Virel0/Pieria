@@ -80,7 +80,7 @@ impl Drop for Leftovers {
     fn drop(&mut self) {
         for path in &self.0 {
             // Nothing more can be done for a file that can't be removed.
-            let _ = std::fs::remove_file(path);
+            let _ = crate::locked::remove_file(path);
         }
     }
 }

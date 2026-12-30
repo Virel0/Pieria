@@ -297,6 +297,5 @@ fn finishing(folder: &Path) {
     // The file is still the one it may write, by its new name.
     assert_eq!(fs::read(&output).unwrap(), b"whole");
     refused("reading a file beside it", File::open(&other));
-    // It's waited for, which a locked process may do.
-    drop(helper);
+    // Dropped, the helper is waited for, which a locked process may do.
 }

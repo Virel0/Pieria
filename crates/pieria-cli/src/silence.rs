@@ -34,23 +34,27 @@ struct Report {
     sample_rate: u32,
 }
 
-/// Runs the command on its arguments (those after `silence`).
-pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let usage = || Failure::new(2, USAGE.trim_end());
+/// What the arguments ask for.
+pub(crate) struct Options<'a> {
+    threads: Option<Threads>,
+    noise: f64,
+    seconds: f64,
+    pub(crate) path: &'a OsString,
+    stream: Option<usize>,
+}
+
+/// Reads the arguments after `silence`, or `None` where they aren't understood.
+pub(crate) fn options(args: &[OsString]) -> Option<Options<'_>> {
     let (mut threads, mut noise, mut seconds) = (None, NOISE, DURATION);
     let mut rest = args;
     while let [flag, value, more @ ..] = rest {
         let value = value.to_str();
-        let number = || value.and_then(|v| v.parse::<f64>().ok()).ok_or_else(usage);
+        let number = || value.and_then(|v| v.parse::<f64>().ok());
         if flag == "--threads" {
-            let n = number()?;
-            threads = Some(Threads::new(if n >= 1.0 {
-                n as usize
-            } else {
-                return Err(usage());
-            }));
+            let n = number().filter(|&n| n >= 1.0)?;
+            threads = Some(Threads::new(n as usize));
         } else if flag == "--noise" {
-            noise = value.and_then(noise_level).ok_or_else(usage)?;
+            noise = value.and_then(noise_level)?;
         } else if flag == "--duration" {
             seconds = number()?;
         } else {
@@ -60,18 +64,29 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     }
     let (path, stream) = match rest {
         [path] => (path, None),
-        [path, stream] => (
-            path,
-            Some(
-                stream
-                    .to_str()
-                    .and_then(|s| s.parse().ok())
-                    .ok_or_else(usage)?,
-            ),
-        ),
-        _ => return Err(usage()),
+        [path, stream] => (path, Some(stream.to_str()?.parse().ok()?)),
+        _ => return None,
     };
-    let threads = threads.unwrap_or_else(Threads::free);
+    Some(Options {
+        threads,
+        noise,
+        seconds,
+        path,
+        stream,
+    })
+}
+
+/// Runs the command on its arguments (those after `silence`).
+pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
+    let usage = || Failure::new(2, USAGE.trim_end());
+    let Options {
+        threads,
+        noise,
+        seconds,
+        path,
+        stream,
+    } = options(args).ok_or_else(usage)?;
+    let threads = threads.unwrap_or_else(crate::locked::free_threads);
     let file = open_audio(path)?;
     let mut detector: Option<(Detector, u32)> = None;
     let mut refused = None;

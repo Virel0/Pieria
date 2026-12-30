@@ -4,9 +4,9 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::sys::{self, Handled};
 use crate::Files;
@@ -76,6 +76,9 @@ pub(super) struct Rules {
 /// The rules that leave `files` alone, or `None` where the kernel has no Landlock.
 pub(super) fn rules(files: &Files) -> Option<Rules> {
     let mut rules = Rules::new()?;
+    for file in &files.open {
+        rules.allow_open(file, READ);
+    }
     let given = [
         (&files.read, READ),
         (&files.write, WRITE),
@@ -109,10 +112,46 @@ impl Rules {
     /// Gives `rights` back over `path`, if it's there: over all it holds if it's a folder. A path
     /// that can't be given stays refused.
     fn allow(&mut self, path: &Path, rights: u64) {
-        let Ok(file) = named(path) else { return };
+        if let Ok(file) = named(path) {
+            self.allow_open(&file, rights);
+        }
+    }
+
+    /// [`Rules::allow`] for a file already open.
+    fn allow_open(&mut self, file: &File, rights: u64) {
         let folder = file.metadata().is_ok_and(|m| m.is_dir());
         let rights = rights & self.files & if folder { u64::MAX } else { OF_FILES };
         let _ = sys::landlock_allow(self.ruleset.as_fd(), file.as_fd(), rights);
+    }
+
+    /// Whether `files` can be opened under the rules. Landlock knows a file by the kernel's own
+    /// record of it, and some file systems (that of a desktop's shared folders in a container, for
+    /// one) make a new record each time a file is opened, so that it's never the one allowed. Tried
+    /// on a thread, which ends with the rules it took.
+    pub(super) fn hold_for(&self, files: &Files) -> bool {
+        let read = files.read.iter().filter(|path| path.is_file()).cloned();
+        let read = read.chain(files.folders.iter().cloned());
+        let write = files.write.iter().filter(|path| path.is_file()).cloned();
+        let mut tries: Vec<(PathBuf, bool)> = read
+            .chain(files.open.iter().map(by_number))
+            .map(|path| (path, false))
+            .chain(write.map(|path| (path, true)))
+            .collect();
+        let opens = |(path, write): &(PathBuf, bool)| {
+            let mut options = File::options();
+            options.read(!write).write(*write).open(path).is_ok()
+        };
+        // What doesn't open without the rules says nothing of them.
+        tries.retain(opens);
+        if tries.is_empty() {
+            return true;
+        }
+        let tried =
+            || sys::landlock_enforce(self.ruleset.as_fd()).is_ok() && tries.iter().all(opens);
+        std::thread::scope(|scope| {
+            let trial = std::thread::Builder::new().spawn_scoped(scope, tried);
+            trial.is_ok_and(|t| t.join().unwrap_or(false))
+        })
     }
 
     /// Puts the rules in force for good, and gives the interface's version if they hold: a folder
@@ -122,6 +161,11 @@ impl Rules {
         let refused = File::open("/").is_err_and(|e| e.kind() == ErrorKind::PermissionDenied);
         refused.then_some(self.abi)
     }
+}
+
+/// The path that opens the file `file` is open on once more.
+fn by_number(file: &File) -> PathBuf {
+    format!("/proc/self/fd/{}", file.as_raw_fd()).into()
 }
 
 /// `path`, following links, as a handle that only names it.

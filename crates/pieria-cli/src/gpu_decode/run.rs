@@ -148,7 +148,7 @@ pub(crate) struct Output {
 
 impl Output {
     pub(crate) fn create(name: &Path) -> Result<Self, Failure> {
-        let file = File::create(name)
+        let file = crate::locked::create(name)
             .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
         let y4m = name
             .extension()
@@ -192,7 +192,7 @@ impl Output {
         drop(file);
         if std::fs::metadata(&path).is_ok_and(|m| m.is_file()) {
             // Nothing more can be done if this fails: the decoder's failure is reported.
-            let _ = std::fs::remove_file(&path);
+            let _ = crate::locked::remove_file(&path);
         }
     }
 

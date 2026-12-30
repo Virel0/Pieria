@@ -50,6 +50,7 @@ mod filter;
 ))]
 mod linux;
 
+use std::fs::File;
 use std::path::PathBuf;
 
 #[cfg(not(all(
@@ -67,8 +68,10 @@ pub use linux::{Helper, enter, files_can_be_locked, keep_no_driver_caches};
 
 /// The files a locked process may still open, by path. A path that isn't there is passed over; a
 /// folder stands for everything in it.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct Files {
+    /// Files already open, which may be opened again to read.
+    pub open: Vec<File>,
     /// Files and folders to read.
     pub read: Vec<PathBuf>,
     /// Files to write, which must be there already: they can be read, written and emptied, but not
@@ -85,7 +88,8 @@ pub struct Files {
 pub struct Lock {
     /// Nothing this process runs can gain privileges (`no_new_privs`).
     pub no_new_privileges: bool,
-    /// The version of Landlock's interface the files are locked with; `None` where they aren't.
+    /// The version of Landlock's interface the files are locked with; `None` where they aren't:
+    /// without Landlock, or where the files' own system would have them refused too.
     pub landlock: Option<u32>,
     /// No socket can be opened and no program or process started.
     pub calls: bool,

@@ -17,14 +17,13 @@ pub(super) fn transcode(o: &Options) -> Result<Summary, Failure> {
     from_source(o, &source, started)
 }
 
-/// Transcode without a source path. HLS output goes in a new `hls` directory.
-pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
-    use crate::ranges::ReadWindow;
+/// Reads the host command's arguments: whether it takes batched reads, and the options.
+pub(crate) fn host_options(flags: &[OsString]) -> Option<(bool, Options)> {
     let (batch, flags) = match flags {
         [first, rest @ ..] if first == "--batch-reads" => (true, rest),
         _ => (false, flags),
     };
-    let o = options::parse(&OsString::new(), &OsString::from("hls"), flags)
+    options::parse(&OsString::new(), &OsString::from("hls"), flags)
         .filter(|o| {
             !o.format().whole()
                 && (!batch || o.audio.is_some())
@@ -35,7 +34,13 @@ pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
                     .as_ref()
                     .is_none_or(|a| a.codec == audio::Become::Copy)
         })
-        .ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+        .map(|o| (batch, o))
+}
+
+/// Transcode without a source path. HLS output goes in a new `hls` directory.
+pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
+    use crate::ranges::ReadWindow;
+    let (batch, o) = host_options(flags).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
     options::check_starts(&o)?;
     let window = if batch {
         ReadWindow::Batched
@@ -45,10 +50,7 @@ pub(crate) fn host(flags: &[OsString]) -> Result<(), Failure> {
         ReadWindow::Video
     };
     crate::ranges::transcode(window, |source| {
-        let mut dir = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-        dir.create(&o.dir)
+        crate::locked::create_private_dir(&o.dir)
             .map_err(|_| Failure::new(1, "can't create the output folder"))?;
         let summary = from_source(&o, source, Instant::now())
             .map_err(|e| Failure::new(e.code, "can't transcode the source"))?;

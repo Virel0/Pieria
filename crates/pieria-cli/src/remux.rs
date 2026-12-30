@@ -249,7 +249,7 @@ fn beside_video(
             }
             None => None,
         };
-        std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
+        crate::locked::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
         if let Muxer::Fmp4(f) = &muxer {
             write_atomically(&o.dir.join("init.mp4"), &f.init().map_err(failure)?)?;
         }
