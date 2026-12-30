@@ -16,13 +16,6 @@ use crate::cut::Cut;
 use crate::gpu_decode::nvdec::Api;
 use crate::{Failure, failure};
 
-/// What `auto` said of a Simple or Main profile stream where NVDEC is, before the processor
-/// decoded VC-1: kept for the test that still expects it.
-#[cfg(test)]
-pub(crate) const ADVANCED_ONLY: &str = "VC-1 is decoded only with --api vaapi or --api nvdec \
-     outside its Advanced profile: auto takes that one alone through NVDEC, which wasn't seen to \
-     decode the Simple and Main profiles exactly";
-
 /// The interface `auto` decodes a VC-1 stream of `profile` (the probe's number for it)
 /// through: NVDEC, on CUDA's first device, for the Advanced profile where `nvdec_present`
 /// says NVIDIA's libraries load and no `--device` is given (`device`: under `auto` it numbers

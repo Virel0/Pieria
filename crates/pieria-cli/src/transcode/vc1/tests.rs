@@ -8,28 +8,21 @@ fn auto_takes_the_advanced_profile_through_nvdec_where_it_is() {
 }
 
 #[test]
-fn auto_refuses_the_other_profiles_where_nvdec_is() {
+fn auto_takes_the_processor_for_the_other_profiles_where_nvdec_is() {
     // Simple, Main, and a stream whose profile the probe couldn't tell.
     for profile in [Some(0), Some(1), None] {
-        let refused = auto(None, profile, &|| true).unwrap_err();
-        assert_eq!(refused.code, 4, "{profile:?}");
-        assert_eq!(refused.message, ADVANCED_ONLY);
-        // The refusal starts as the one where nothing takes VC-1 does.
-        assert!(
-            refused
-                .message
-                .starts_with("VC-1 is decoded only with --api vaapi or --api nvdec")
-        );
+        let api = auto(None, profile, &|| true).ok();
+        assert_eq!(api, Some(Api::Cpu), "{profile:?}");
     }
 }
 
 #[test]
-fn auto_stays_auto_without_nvdec_or_with_a_device_named() {
+fn auto_takes_the_processor_without_nvdec_or_with_a_device_named() {
     let never = || -> bool { panic!("not to be asked") };
     for profile in [ADVANCED, Some(1)] {
-        assert_eq!(auto(None, profile, &|| false).ok(), Some(Api::Auto));
+        assert_eq!(auto(None, profile, &|| false).ok(), Some(Api::Cpu));
         // `--device` numbers Vulkan's devices under `auto`: NVDEC isn't even asked for.
-        assert_eq!(auto(Some(0), profile, &never).ok(), Some(Api::Auto));
+        assert_eq!(auto(Some(0), profile, &never).ok(), Some(Api::Cpu));
     }
 }
 
@@ -63,15 +56,16 @@ fn processing_never_sends_vc1_to_vulkan_video() {
     };
     let (api, settled) =
         setup::decoding(&o, &processing, (Codec::Vc1, details), (8, [25, 1], 152)).unwrap();
-    // NVDEC where NVIDIA's libraries load, else `auto`, which nothing takes VC-1 for: Vulkan
-    // Video, which the other codecs' processing goes to, has no VC-1.
+    // NVDEC where NVIDIA's libraries load, else the processor: Vulkan Video, which the other
+    // codecs' processing goes to, has no VC-1.
     let expected = if pieria_nvenc::nvdec::present() {
         Api::Nvdec
     } else {
-        Api::Auto
+        Api::Cpu
     };
     assert_eq!(api, expected);
-    assert!(settled.is_none());
+    // With the processor, the encoder is settled before decoding starts.
+    assert_eq!(settled.is_some(), api == Api::Cpu);
     // The other codecs' processing still goes to Vulkan Video.
     let (api, _) =
         setup::decoding(&o, &processing, (Codec::H265, details), (8, [25, 1], 152)).unwrap();
