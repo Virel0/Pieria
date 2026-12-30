@@ -17,7 +17,7 @@ pub(crate) fn frame_chroma_mv(mv: Mv, field: bool) -> (i32, i32) {
     let (x, y) = (i32::from(mv.x), i32::from(mv.y));
     let cx = (x + i32::from(x & 3 == 3)) >> 1;
     let cy = if field {
-        (y >> 4) * 8 + FIELD_ROUND[(y & 15) as usize]
+        (y >> 4) * 8 + FIELD_ROUND.get((y & 15) as usize).copied().unwrap_or(0)
     } else {
         (y + i32::from(y & 3 == 3)) >> 1
     };

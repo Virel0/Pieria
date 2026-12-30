@@ -17,8 +17,6 @@ mod mid_rate_intra;
 pub(crate) mod modes;
 pub(crate) mod mv;
 pub(crate) mod mv_one;
-pub(crate) mod mv_two0;
-pub(crate) mod mv_two1;
 pub(crate) mod scan;
 pub(crate) mod small;
 
@@ -56,6 +54,20 @@ macro_rules! coding_set {
     };
 }
 
+/// The macroblock mode and block pattern tables of interlaced frame pictures (clauses 11.1
+/// and 11.4).
+#[derive(Debug)]
+pub(crate) struct Modes {
+    /// 4-MV block patterns, by `4MVBPTAB`.
+    pub(crate) four_mv_bp: [Vlc; 4],
+    /// 2-MV block patterns, by `2MVBPTAB`.
+    pub(crate) two_mv_bp: [Vlc; 4],
+    /// Macroblock modes where 4-MV is allowed, by `MBMODETAB`.
+    pub(crate) frame_mode_four: [Vlc; 4],
+    /// Macroblock modes where it isn't.
+    pub(crate) frame_mode: [Vlc; 4],
+}
+
 /// Every code table, built on first use.
 #[derive(Debug)]
 pub(crate) struct Tables {
@@ -75,20 +87,8 @@ pub(crate) struct Tables {
     pub(crate) mv_diff: [Vlc; 4],
     /// One-reference interlace motion vectors, by `IMVTAB`.
     pub(crate) mv_one_ref: [Vlc; 4],
-    /// Two-reference interlace motion vectors, by `IMVTAB`.
-    pub(crate) mv_two_ref: [Vlc; 8],
-    /// 4-MV block patterns, by `4MVBPTAB`.
-    pub(crate) four_mv_bp: [Vlc; 4],
-    /// 2-MV block patterns, by `2MVBPTAB`.
-    pub(crate) two_mv_bp: [Vlc; 4],
-    /// Field picture macroblock modes in mixed-MV pictures, by `MBMODETAB`.
-    pub(crate) mb_mode_mixed: [Vlc; 8],
-    /// Field picture macroblock modes in 1-MV pictures.
-    pub(crate) mb_mode_one: [Vlc; 8],
-    /// Interlaced frame macroblock modes where 4-MV is allowed.
-    pub(crate) frame_mode_four: [Vlc; 4],
-    /// Interlaced frame macroblock modes where it isn't.
-    pub(crate) frame_mode: [Vlc; 4],
+    /// The macroblock mode and block pattern tables of interlaced frame pictures.
+    pub(crate) modes: Modes,
     /// `TTMB` by rate (tables 54 to 56).
     pub(crate) ttmb: [Vlc; 3],
     /// `TTBLK` by rate (tables 62 to 64).
@@ -117,12 +117,6 @@ pub(crate) static TABLES: LazyLock<Tables> = LazyLock::new(build);
 
 fn build() -> Tables {
     use cbp::*;
-    use modes::*;
-    macro_rules! v {
-        ($c:ident, $l:ident) => {
-            Vlc::new(&$c, &$l)
-        };
-    }
     Tables {
         intra: [
             coding_set!(high_rate_intra),
@@ -136,22 +130,22 @@ fn build() -> Tables {
             coding_set!(high_motion_inter),
             coding_set!(mid_rate_inter),
         ],
-        cbpcy_i: v!(CBPCY_I_CODES, CBPCY_I_LENS),
+        cbpcy_i: Vlc::new(&CBPCY_I_CODES, &CBPCY_I_LENS),
         cbpcy_p: [
-            v!(CBPCY_P0_CODES, CBPCY_P0_LENS),
-            v!(CBPCY_P1_CODES, CBPCY_P1_LENS),
-            v!(CBPCY_P2_CODES, CBPCY_P2_LENS),
-            v!(CBPCY_P3_CODES, CBPCY_P3_LENS),
+            Vlc::new(&CBPCY_P0_CODES, &CBPCY_P0_LENS),
+            Vlc::new(&CBPCY_P1_CODES, &CBPCY_P1_LENS),
+            Vlc::new(&CBPCY_P2_CODES, &CBPCY_P2_LENS),
+            Vlc::new(&CBPCY_P3_CODES, &CBPCY_P3_LENS),
         ],
         cbpcy_interlace: [
-            v!(CBPCY_INTERLACE0_CODES, CBPCY_INTERLACE0_LENS),
-            v!(CBPCY_INTERLACE1_CODES, CBPCY_INTERLACE1_LENS),
-            v!(CBPCY_INTERLACE2_CODES, CBPCY_INTERLACE2_LENS),
-            v!(CBPCY_INTERLACE3_CODES, CBPCY_INTERLACE3_LENS),
-            v!(CBPCY_INTERLACE4_CODES, CBPCY_INTERLACE4_LENS),
-            v!(CBPCY_INTERLACE5_CODES, CBPCY_INTERLACE5_LENS),
-            v!(CBPCY_INTERLACE6_CODES, CBPCY_INTERLACE6_LENS),
-            v!(CBPCY_INTERLACE7_CODES, CBPCY_INTERLACE7_LENS),
+            Vlc::new(&CBPCY_INTERLACE0_CODES, &CBPCY_INTERLACE0_LENS),
+            Vlc::new(&CBPCY_INTERLACE1_CODES, &CBPCY_INTERLACE1_LENS),
+            Vlc::new(&CBPCY_INTERLACE2_CODES, &CBPCY_INTERLACE2_LENS),
+            Vlc::new(&CBPCY_INTERLACE3_CODES, &CBPCY_INTERLACE3_LENS),
+            Vlc::new(&CBPCY_INTERLACE4_CODES, &CBPCY_INTERLACE4_LENS),
+            Vlc::new(&CBPCY_INTERLACE5_CODES, &CBPCY_INTERLACE5_LENS),
+            Vlc::new(&CBPCY_INTERLACE6_CODES, &CBPCY_INTERLACE6_LENS),
+            Vlc::new(&CBPCY_INTERLACE7_CODES, &CBPCY_INTERLACE7_LENS),
         ],
         dc: [
             Vlc::new(&dc::DC_LOW_LUMA_CODES, &dc::DC_LOW_LUMA_LENS),
@@ -171,16 +165,22 @@ fn build() -> Tables {
             Vlc::new(&mv_one::MV_ONE_REF2_CODES, &mv_one::MV_ONE_REF2_LENS),
             Vlc::new(&mv_one::MV_ONE_REF3_CODES, &mv_one::MV_ONE_REF3_LENS),
         ],
-        mv_two_ref: [
-            Vlc::new(&mv_two0::MV_TWO_REF0_CODES, &mv_two0::MV_TWO_REF0_LENS),
-            Vlc::new(&mv_two0::MV_TWO_REF1_CODES, &mv_two0::MV_TWO_REF1_LENS),
-            Vlc::new(&mv_two0::MV_TWO_REF2_CODES, &mv_two0::MV_TWO_REF2_LENS),
-            Vlc::new(&mv_two0::MV_TWO_REF3_CODES, &mv_two0::MV_TWO_REF3_LENS),
-            Vlc::new(&mv_two1::MV_TWO_REF4_CODES, &mv_two1::MV_TWO_REF4_LENS),
-            Vlc::new(&mv_two1::MV_TWO_REF5_CODES, &mv_two1::MV_TWO_REF5_LENS),
-            Vlc::new(&mv_two1::MV_TWO_REF6_CODES, &mv_two1::MV_TWO_REF6_LENS),
-            Vlc::new(&mv_two1::MV_TWO_REF7_CODES, &mv_two1::MV_TWO_REF7_LENS),
-        ],
+        modes: modes(),
+        ttmb: small::ttmb(),
+        ttblk: small::ttblk(),
+        subblkpat: small::subblkpat(),
+    }
+}
+
+/// The macroblock mode and block pattern tables of interlaced frame pictures.
+fn modes() -> Modes {
+    use modes::*;
+    macro_rules! v {
+        ($c:ident, $l:ident) => {
+            Vlc::new(&$c, &$l)
+        };
+    }
+    Modes {
         four_mv_bp: [
             v!(FOUR_MV_BP0_CODES, FOUR_MV_BP0_LENS),
             v!(FOUR_MV_BP1_CODES, FOUR_MV_BP1_LENS),
@@ -192,26 +192,6 @@ fn build() -> Tables {
             v!(TWO_MV_BP1_CODES, TWO_MV_BP1_LENS),
             v!(TWO_MV_BP2_CODES, TWO_MV_BP2_LENS),
             v!(TWO_MV_BP3_CODES, TWO_MV_BP3_LENS),
-        ],
-        mb_mode_mixed: [
-            v!(MB_MODE_MIXED0_CODES, MB_MODE_MIXED0_LENS),
-            v!(MB_MODE_MIXED1_CODES, MB_MODE_MIXED1_LENS),
-            v!(MB_MODE_MIXED2_CODES, MB_MODE_MIXED2_LENS),
-            v!(MB_MODE_MIXED3_CODES, MB_MODE_MIXED3_LENS),
-            v!(MB_MODE_MIXED4_CODES, MB_MODE_MIXED4_LENS),
-            v!(MB_MODE_MIXED5_CODES, MB_MODE_MIXED5_LENS),
-            v!(MB_MODE_MIXED6_CODES, MB_MODE_MIXED6_LENS),
-            v!(MB_MODE_MIXED7_CODES, MB_MODE_MIXED7_LENS),
-        ],
-        mb_mode_one: [
-            v!(MB_MODE_ONE0_CODES, MB_MODE_ONE0_LENS),
-            v!(MB_MODE_ONE1_CODES, MB_MODE_ONE1_LENS),
-            v!(MB_MODE_ONE2_CODES, MB_MODE_ONE2_LENS),
-            v!(MB_MODE_ONE3_CODES, MB_MODE_ONE3_LENS),
-            v!(MB_MODE_ONE4_CODES, MB_MODE_ONE4_LENS),
-            v!(MB_MODE_ONE5_CODES, MB_MODE_ONE5_LENS),
-            v!(MB_MODE_ONE6_CODES, MB_MODE_ONE6_LENS),
-            v!(MB_MODE_ONE7_CODES, MB_MODE_ONE7_LENS),
         ],
         frame_mode_four: [
             v!(FRAME_MODE_FOUR0_CODES, FRAME_MODE_FOUR0_LENS),
@@ -225,9 +205,6 @@ fn build() -> Tables {
             v!(FRAME_MODE2_CODES, FRAME_MODE2_LENS),
             v!(FRAME_MODE3_CODES, FRAME_MODE3_LENS),
         ],
-        ttmb: small::ttmb(),
-        ttblk: small::ttblk(),
-        subblkpat: small::subblkpat(),
     }
 }
 

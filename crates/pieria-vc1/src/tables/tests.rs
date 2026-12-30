@@ -26,11 +26,6 @@ fn code_tables_read_their_own_codes() {
     round_trip(&t.dc[1], &dc::DC_LOW_CHROMA_CODES, &dc::DC_LOW_CHROMA_LENS);
     round_trip(&t.mv_diff[3], &mv::MV_DIFF3_CODES, &mv::MV_DIFF3_LENS);
     round_trip(
-        &t.mv_two_ref[5],
-        &mv_two1::MV_TWO_REF5_CODES,
-        &mv_two1::MV_TWO_REF5_LENS,
-    );
-    round_trip(
         &t.intra[0].vlc,
         &high_rate_intra::CODES,
         &high_rate_intra::LENS,

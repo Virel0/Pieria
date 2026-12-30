@@ -36,6 +36,7 @@ impl<'a> Bits<'a> {
     }
 
     /// How many bits have been read.
+    #[cfg(test)]
     pub(crate) fn position(&self) -> usize {
         self.pos
     }

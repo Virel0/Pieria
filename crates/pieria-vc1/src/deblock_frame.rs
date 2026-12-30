@@ -2,7 +2,7 @@
 //! within one field's lines, horizontal edges first, and which edges a block has follows its
 //! transform and whether its macroblock's luma blocks hold alternate lines (`FIELDTX`).
 
-use crate::deblock::{Picture, segment};
+use crate::deblock::{Picture, edge_column, edge_row};
 use crate::frame::Frame;
 use crate::state::Mb;
 use crate::tables::small::Transform;
@@ -26,9 +26,7 @@ impl Picture<'_> {
     /// Filters the picture in `frame` as an interlaced frame.
     pub(crate) fn filter_interlaced(&self, frame: &mut Frame) {
         for mby in 0..self.mb_h {
-            for mbx in 0..self.mb_w {
-                self.horizontal(frame, mbx, mby);
-            }
+            self.horizontal(frame, mby);
         }
         for mby in 0..self.mb_h {
             for mbx in 0..self.mb_w {
@@ -44,65 +42,52 @@ impl Picture<'_> {
             && below.map(|m| m.slice) == self.mbs.get(mby * self.mb_w + mbx).map(|m| m.slice)
     }
 
-    /// Filters across a horizontal edge within one field: `row` is the frame line of the
-    /// first sample below it, `x` its first column, `width` 8 or 16.
-    fn across(&self, frame: &mut Frame, plane: usize, x: usize, row: usize, width: usize) {
-        let (data, stride) = frame.plane_mut(plane);
-        for part in 0..width / 4 {
-            segment(
-                data,
-                row * stride + x + part * 4,
-                stride * 2,
-                1,
-                self.pquant,
-            );
-        }
-    }
-
-    /// The horizontal edges of one macroblock (figures 153 and 155).
-    fn horizontal(&self, frame: &mut Frame, mbx: usize, mby: usize) {
-        let Some(mb) = self.mbs.get(mby * self.mb_w + mbx).copied() else {
-            return;
-        };
-        let (x, y) = (mbx * 16, mby * 16);
-        let joins = self.joins_below(mbx, mby);
+    /// The horizontal edges of one macroblock row (figures 153 and 155): each line an edge
+    /// may lie above is filtered along the row, for the blocks that have an edge there. The
+    /// lines go down each field in turn, as the edges of a macroblock do.
+    fn horizontal(&self, frame: &mut Frame, mby: usize) {
+        let w = self.mb_w;
+        let row = self.mbs.get(mby * w..mby * w + w).unwrap_or_default();
         let above = mby > 0;
-        for blk in 0..4 {
-            let bx = x + (blk & 1) * 8;
-            let inner = split(&mb, blk, false);
-            if !mb.field_tx {
-                // Frame blocks: the edge through the block's middle, then the one below it,
-                // each for the top field's lines and then the bottom field's.
-                let top = y + (blk >> 1) * 8;
-                let reaches = if blk < 2 { above } else { joins };
-                if inner && reaches {
-                    self.across(frame, 0, bx, top + 4, 8);
-                    self.across(frame, 0, bx, top + 5, 8);
+        let y = mby * 16;
+        let (data, stride) = frame.plane_mut(0);
+        // The line below each edge, counted from the macroblock's first.
+        for line in [4, 5, 8, 9, 12, 13, 16, 17] {
+            let at = (y + line) * stride;
+            edge_row(data, at, stride * 2, w * 16, self.pquant, |seg| {
+                let (mbx, column) = (seg / 4, (seg / 2) & 1);
+                let Some(mb) = row.get(mbx) else {
+                    return false;
+                };
+                let joins = self.joins_below(mbx, mby);
+                match (mb.field_tx, line) {
+                    (_, 16 | 17) => joins,
+                    // Frame blocks: the edge through blocks 0 and 1, between the block
+                    // rows, and through blocks 2 and 3.
+                    (false, 4 | 5) => above && split(mb, column, false),
+                    (false, 8 | 9) => true,
+                    (false, _) => joins && split(mb, 2 + column, false),
+                    // Field blocks: blocks 0 and 1 hold the top field's lines, 2 and 3 the
+                    // bottom field's, each with one edge through its middle.
+                    (true, 8) => split(mb, column, false),
+                    (true, 9) => split(mb, 2 + column, false),
+                    (true, _) => false,
                 }
-                if blk < 2 || joins {
-                    self.across(frame, 0, bx, top + 8, 8);
-                    self.across(frame, 0, bx, top + 9, 8);
-                }
-            } else {
-                // Field blocks: blocks 0 and 1 are the top field's lines, 2 and 3 the bottom's.
-                let parity = blk >> 1;
-                if inner {
-                    self.across(frame, 0, bx, y + 8 + parity, 8);
-                }
-                if joins {
-                    self.across(frame, 0, bx, y + 16 + parity, 8);
-                }
-            }
+            });
         }
-        let (cx, cy) = (mbx * 8, mby * 8);
+        let cy = mby * 8;
         for blk in 4..6 {
-            if above && joins && split(&mb, blk, false) {
-                self.across(frame, blk - 3, cx, cy + 4, 8);
-                self.across(frame, blk - 3, cx, cy + 5, 8);
-            }
-            if joins {
-                self.across(frame, blk - 3, cx, cy + 8, 8);
-                self.across(frame, blk - 3, cx, cy + 9, 8);
+            let (data, stride) = frame.plane_mut(blk - 3);
+            for line in [4, 5, 8, 9] {
+                let at = (cy + line) * stride;
+                edge_row(data, at, stride * 2, w * 8, self.pquant, |seg| {
+                    let mbx = seg / 2;
+                    let Some(mb) = row.get(mbx) else {
+                        return false;
+                    };
+                    let joins = self.joins_below(mbx, mby);
+                    joins && (line >= 8 || (above && split(mb, blk, false)))
+                });
             }
         }
     }
@@ -110,7 +95,7 @@ impl Picture<'_> {
     /// Filters across a vertical edge at column `x`, on four lines of one field from `row`.
     fn along(&self, frame: &mut Frame, plane: usize, x: usize, row: usize) {
         let (data, stride) = frame.plane_mut(plane);
-        segment(data, row * stride + x, 1, stride * 2, self.pquant);
+        edge_column(data, row * stride + x, stride * 2, self.pquant);
     }
 
     /// The vertical edges of one macroblock (figures 154 and 156).

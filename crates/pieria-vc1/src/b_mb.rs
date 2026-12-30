@@ -1,6 +1,6 @@
 //! The macroblock layer of progressive B pictures (clause 8.4.5, table 30).
 
-use pieria_headers::vc1::{MvMode, Profile};
+use pieria_headers::vc1::MvMode;
 
 use crate::block::Damaged;
 use crate::frame::Frame;
@@ -232,11 +232,5 @@ impl Pic<'_> {
             let chroma_at = (place.0 * 2 + c.0, place.1 * 2 + c.1);
             mc::bilinear(&r, chroma_at, (8, 8), self.rnd, out);
         }
-    }
-
-    /// Whether the stream is of the Main profile.
-    #[inline]
-    pub(crate) fn main_profile(&self) -> bool {
-        self.c.profile == Profile::Main
     }
 }

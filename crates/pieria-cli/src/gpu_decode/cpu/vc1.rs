@@ -14,8 +14,8 @@ use crate::gpu_decode::run::Stopped;
 
 /// Pieria's VC-1 decoder, handing on each frame once, whatever its repeat flags say: its time
 /// in the file is what it's shown by.
-pub(crate) struct Vc1 {
-    decoder: Decoder,
+pub(crate) struct Vc1<'a> {
+    decoder: &'a mut Decoder,
     out: Out,
 }
 
@@ -32,11 +32,11 @@ struct Out {
     stopped: Option<Stopped>,
 }
 
-impl Vc1 {
-    /// A decoder at the start of a stream, within `limits`.
-    pub(super) fn new(limits: &Limits) -> Self {
+impl<'a> Vc1<'a> {
+    /// Wraps `decoder`, at the start of a stream.
+    pub(super) fn new(decoder: &'a mut Decoder) -> Self {
         Self {
-            decoder: Decoder::new(*limits),
+            decoder,
             out: Out::default(),
         }
     }
@@ -65,7 +65,7 @@ impl Vc1 {
         step: impl FnOnce(&mut Decoder, &mut dyn FnMut(&Picture<'_>)) -> Result<(), Error>,
     ) -> Result<(), Stopped> {
         let out = &mut self.out;
-        let ran = step(&mut self.decoder, &mut |p| out.picture(p, limits, sink));
+        let ran = step(self.decoder, &mut |p| out.picture(p, limits, sink));
         match out.stopped.take() {
             Some(stopped) => Err(stopped),
             None => ran.map_err(stopped),

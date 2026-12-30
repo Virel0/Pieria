@@ -99,6 +99,31 @@ pub(crate) struct Mb {
     pub(crate) field_tx: bool,
 }
 
+impl Mb {
+    /// Notes block `blk`'s transform and which of its quarters have coefficients.
+    #[inline]
+    pub(crate) fn set_block(&mut self, blk: usize, transform: Transform, quarters: u8) {
+        if let (Some(t), Some(c)) = (self.transform.get_mut(blk), self.coded.get_mut(blk)) {
+            *t = transform;
+            *c = quarters;
+        }
+    }
+}
+
+/// The first of a pair, or with `second` the second.
+#[inline]
+pub(crate) fn of<T: Copy>(pair: &[T; 2], second: bool) -> T {
+    let [a, b] = pair;
+    if second { *b } else { *a }
+}
+
+/// The same, to change.
+#[inline]
+pub(crate) fn of_mut<T>(pair: &mut [T; 2], second: bool) -> &mut T {
+    let [a, b] = pair;
+    if second { b } else { a }
+}
+
 /// The arrays a picture's decoding fills, kept between pictures to save allocating.
 #[derive(Debug, Default)]
 pub(crate) struct State {

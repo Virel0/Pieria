@@ -213,11 +213,12 @@ pub(crate) fn with_decoder_at<R>(
                 body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
             })
         }
-        Codec::Vc1 => Ok(body(&mut decoder(
-            CpuDecoder::new(Vc1::new(limits), limits),
-            host,
-            limits,
-        ))),
+        Codec::Vc1 => {
+            let threads = threads.unwrap_or_else(pieria_vc1::default_threads);
+            pieria_vc1::decode_threaded(threads, *limits, |d| {
+                body(&mut decoder(CpuDecoder::new(d, limits), host, limits))
+            })
+        }
     };
     ran.map_err(|e| Stopped::from(crate::failure(e)))?
 }
@@ -242,12 +243,12 @@ pub(crate) enum Engine<'a> {
     Mpeg4(Box<Mpeg4<'a>>),
     Vp8(Vp8<'a>),
     Vp9(Box<Vp9<'a>>),
-    Vc1(Box<Vc1>),
+    Vc1(Box<Vc1<'a>>),
 }
 
-impl From<Vc1> for Engine<'_> {
-    fn from(decoder: Vc1) -> Self {
-        Self::Vc1(Box::new(decoder))
+impl<'a> From<&'a mut pieria_vc1::Decoder> for Engine<'a> {
+    fn from(decoder: &'a mut pieria_vc1::Decoder) -> Self {
+        Self::Vc1(Box::new(Vc1::new(decoder)))
     }
 }
 

@@ -36,7 +36,7 @@ pub(crate) fn intensity(frame: &mut Frame, lumscale: u8, lumshift: u8) {
     for (plane, data) in frame.data.iter_mut().enumerate() {
         let table = if plane == 0 { &luma } else { &chroma };
         for v in data {
-            *v = table[usize::from(*v)];
+            *v = table.get(usize::from(*v)).copied().unwrap_or(*v);
         }
     }
 }

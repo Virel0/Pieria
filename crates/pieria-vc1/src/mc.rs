@@ -134,14 +134,15 @@ pub(crate) fn luma(
         let round = (1 << (hs - 1)) - rnd;
         for (row, line) in rows.zip(lines.iter().skip(1)) {
             for (o, s) in row.iter_mut().take(w).zip(line.windows(4)) {
-                let s = [s[0], s[1], s[2], s[3]].map(i32::from);
+                let &[a, b, c, d] = s else { continue };
+                let s = [a, b, c, d].map(i32::from);
                 *o = ((tap(&hf, s) + round) >> hs).clamp(0, 255) as u8;
             }
         }
     } else if fx == 0 {
         let round = (1 << (vs - 1)) - (1 - rnd);
         for (row, four) in rows.zip(lines.windows(4)) {
-            let [a, b, c, d] = [&four[0], &four[1], &four[2], &four[3]];
+            let [a, b, c, d] = four else { continue };
             let columns = a.iter().zip(b).zip(c.iter().zip(d)).skip(1);
             for (o, ((&a, &b), (&c, &d))) in row.iter_mut().take(w).zip(columns) {
                 let s = [a, b, c, d].map(i32::from);
@@ -153,15 +154,15 @@ pub(crate) fn luma(
         let shift = hs + vs - 7;
         let round = (1 << (shift - 1)) - 1 + rnd;
         for (row, four) in rows.zip(lines.windows(4)) {
-            let [a, b, c, d] = [&four[0], &four[1], &four[2], &four[3]];
+            let [a, b, c, d] = four else { continue };
             let mut mid = [0i32; PATCH];
             let columns = a.iter().zip(b).zip(c.iter().zip(d));
             for (m, ((&a, &b), (&c, &d))) in mid.iter_mut().zip(columns) {
                 *m = (tap(&vf, [a, b, c, d].map(i32::from)) + round) >> shift;
             }
             for (o, s) in row.iter_mut().take(w).zip(mid.windows(4)) {
-                let s = [s[0], s[1], s[2], s[3]];
-                *o = ((tap(&hf, s) + 64 - rnd) >> 7).clamp(0, 255) as u8;
+                let &[a, b, c, d] = s else { continue };
+                *o = ((tap(&hf, [a, b, c, d]) + 64 - rnd) >> 7).clamp(0, 255) as u8;
             }
         }
     }
@@ -187,13 +188,15 @@ pub(crate) fn bilinear(
     let weights = [(4 - fx) * (4 - fy), fx * (4 - fy), (4 - fx) * fy, fx * fy];
     let lines = patch.as_chunks::<PATCH>().0;
     let rows = out.as_chunks_mut::<MAX>().0.iter_mut().take(h);
+    let [w0, w1, w2, w3] = weights;
     for (row, two) in rows.zip(lines.windows(2)) {
-        let pairs = two[0].windows(2).zip(two[1].windows(2));
+        let [above, below] = two else { continue };
+        let pairs = above.windows(2).zip(below.windows(2));
         for (o, (top, bottom)) in row.iter_mut().take(w).zip(pairs) {
-            let sum = weights[0] * i32::from(top[0])
-                + weights[1] * i32::from(top[1])
-                + weights[2] * i32::from(bottom[0])
-                + weights[3] * i32::from(bottom[1]);
+            let (&[a, b], &[c, d]) = (top, bottom) else {
+                continue;
+            };
+            let sum = w0 * i32::from(a) + w1 * i32::from(b) + w2 * i32::from(c) + w3 * i32::from(d);
             *o = ((sum + 8 - rnd) >> 4) as u8;
         }
     }
@@ -203,25 +206,6 @@ pub(crate) fn bilinear(
 pub(crate) fn average(a: &mut [u8; MAX * MAX], b: &[u8; MAX * MAX]) {
     for (a, &b) in a.iter_mut().zip(b) {
         *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
-    }
-}
-
-/// Writes the `w` by `h` prediction `pred` at `start` of `plane`, lines `pitch` apart.
-#[inline]
-pub(crate) fn put(
-    plane: &mut [u8],
-    start: usize,
-    pitch: usize,
-    pred: &[u8; MAX * MAX],
-    (w, h): (usize, usize),
-) {
-    for (j, row) in pred.chunks(MAX).take(h).enumerate() {
-        if let (Some(dst), Some(src)) = (
-            plane.get_mut(start + j * pitch..start + j * pitch + w),
-            row.get(..w),
-        ) {
-            dst.copy_from_slice(src);
-        }
     }
 }
 

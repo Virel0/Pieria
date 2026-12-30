@@ -83,29 +83,10 @@ impl Pic<'_> {
         [get(Some(bx), up), get(left, up), get(left, Some(by))]
     }
 
-    /// Decodes intra block `blk` (0 to 3 luma, 4 Cb, 5 Cr) of the macroblock at (`mbx`,
-    /// `mby`), quantized with `q`: its samples before the 128 is added. `ac_coded` says whether
-    /// AC coefficients follow the DC, `ac_pred` whether they are predicted.
-    pub(crate) fn intra_block(
-        &mut self,
-        (mbx, mby): (usize, usize),
-        blk: usize,
-        q: Quant,
-        ac_coded: bool,
-        ac_pred: bool,
-        rule: Rule,
-    ) -> Result<Block, Damaged> {
-        let luma = blk < 4;
-        let h = self.h;
-        let dc_table = self
-            .t
-            .dc
-            .get(usize::from(h.transdctab) * 2 + usize::from(!luma));
-        let diff = dc_differential(&mut self.bits, dc_table.ok_or(Damaged)?, q.mquant)?;
-        let (w, bx, by) = self.st.pred_place(mbx, mby, blk);
-        let [a, b, c] = self.neighbours(blk, w, bx, by);
-        // The predictor and its direction: left (false) or top (true).
-        let (predictor, from_top) = match (rule, a, c) {
+    /// An intra block's DC predictor from its neighbours above, above to the left and to the
+    /// left, and its direction: left (false) or top (true) (figures 39 and 40).
+    fn dc_predictor(&self, rule: Rule, [a, b, c]: [Option<Pred>; 3], q: Quant) -> (i32, bool) {
+        match (rule, a, c) {
             (Rule::SimpleMainIntra, ..) => {
                 let default = if self.overlap {
                     0
@@ -132,7 +113,31 @@ impl Pic<'_> {
             (_, Some(pa), None) => (dc_of(&pa, q), true),
             (_, None, Some(pc)) => (dc_of(&pc, q), false),
             (_, None, None) => (0, false),
-        };
+        }
+    }
+
+    /// Decodes intra block `blk` (0 to 3 luma, 4 Cb, 5 Cr) of the macroblock at (`mbx`,
+    /// `mby`), quantized with `q`: its samples before the 128 is added. `ac_coded` says whether
+    /// AC coefficients follow the DC, `ac_pred` whether they are predicted.
+    pub(crate) fn intra_block(
+        &mut self,
+        (mbx, mby): (usize, usize),
+        blk: usize,
+        q: Quant,
+        ac_coded: bool,
+        ac_pred: bool,
+        rule: Rule,
+    ) -> Result<Block, Damaged> {
+        let luma = blk < 4;
+        let h = self.h;
+        let dc_table = self
+            .t
+            .dc
+            .get(usize::from(h.transdctab) * 2 + usize::from(!luma));
+        let diff = dc_differential(&mut self.bits, dc_table.ok_or(Damaged)?, q.mquant)?;
+        let (w, bx, by) = self.st.pred_place(mbx, mby, blk);
+        let [a, b, c] = self.neighbours(blk, w, bx, by);
+        let (predictor, from_top) = self.dc_predictor(rule, [a, b, c], q);
         let dc = predictor + diff;
         let mut block = [0i16; 64];
         if ac_coded {

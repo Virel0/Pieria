@@ -102,17 +102,18 @@ impl Pic<'_> {
         // For a frame vector: a field macroblock's two vectors on one side, averaged, or the
         // block `frame` of the others. For a field vector: the vector `field` of a field
         // macroblock, or the block `frame` of the others.
+        let at = |m: &[Mv; 4], i: usize| m.get(i).copied().unwrap_or_default();
         let frame_from = |n: Option<([Mv; 4], MvType)>, frame: usize, side: usize| {
             n.map(|(m, t)| {
                 if t.field() {
-                    average(m[side], m[side + 2])
+                    average(at(&m, side), at(&m, side + 2))
                 } else {
-                    v(m[frame])
+                    v(at(&m, frame))
                 }
             })
         };
         let field_from = |n: Option<([Mv; 4], MvType)>, frame: usize, field: usize| {
-            n.map(|(m, t)| if t.field() { v(m[field]) } else { v(m[frame]) })
+            n.map(|(m, t)| v(at(&m, if t.field() { field } else { frame })))
         };
         let corner_block = if last { 3 } else { 2 };
         let corner_side = usize::from(last);

@@ -159,11 +159,13 @@ t = ""
 for k in range(4):
     t += codes_out(f"MV_ONE_REF{k}", 140 + k, f"One-reference interlace motion vector table {k}")
 write("mv_one.rs", "The one-reference interlace motion vector code tables (clause 11.3).", t)
-for half in range(2):
-    t = ""
-    for k in range(4 * half, 4 * half + 4):
-        t += codes_out(f"MV_TWO_REF{k}", 132 + k, f"Two-reference interlace motion vector table {k}")
-    write(f"mv_two{half}.rs", "Two-reference interlace motion vector code tables (clause 11.3).", t)
+# The two-reference tables (132 to 139) and the field pictures' macroblock mode tables (144 to
+# 159) belong to interlaced field pictures, which the decoder doesn't take yet: they are
+# checked here and left out of the files.
+for k in range(8):
+    code_table(132 + k)
+    code_table(144 + k)
+    code_table(152 + k)
 
 # Macroblock modes and block patterns.
 t = ""
@@ -175,11 +177,6 @@ for k in range(4):
     check_prefix(120 + k, [(x[2], x[3]) for x in r])
     t += fmt(f"TWO_MV_BP{k}_CODES", "u16", [x[2] for x in r], f"2-MV block pattern table {k} (table {120 + k}), by top × 2 + bottom.")
     t += fmt(f"TWO_MV_BP{k}_LENS", "u8", [x[3] for x in r], "Its lengths.")
-for k in range(8):
-    t += codes_out(f"MB_MODE_MIXED{k}", 144 + k, f"Field picture mixed-MV macroblock mode table {k}")
-for k in range(8):
-    t += codes_out(f"MB_MODE_ONE{k}", 152 + k, f"Field picture 1-MV macroblock mode table {k}")
-
 
 def frame_modes(n, count):
     got = []

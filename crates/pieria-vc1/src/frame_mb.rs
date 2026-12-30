@@ -147,9 +147,9 @@ impl Pic<'_> {
     pub(crate) fn read_frame_mode(&mut self) -> Result<Option<Mode>, Damaged> {
         let four = self.h.four_mv_switch && self.h.kind == PictureType::P;
         let tables = if four {
-            &self.t.frame_mode_four
+            &self.t.modes.frame_mode_four
         } else {
-            &self.t.frame_mode
+            &self.t.modes.frame_mode
         };
         let table = tables
             .get(usize::from(self.h.mbmodetab & 3))
@@ -249,7 +249,7 @@ impl Pic<'_> {
         let (targets, pattern): ([Target; 4], u32) = match mode.mv_type {
             MvType::OneMv => ([Target::Frame; 4], u32::from(mode.mv_present) << 3),
             MvType::TwoField => {
-                let table = self.t.two_mv_bp.get(usize::from(h.two_mv_bp_tab & 3));
+                let table = self.t.modes.two_mv_bp.get(usize::from(h.two_mv_bp_tab & 3));
                 let p = table.ok_or(Damaged)?.read(&mut self.bits).ok_or(Damaged)?;
                 (
                     [
@@ -262,7 +262,11 @@ impl Pic<'_> {
                 )
             }
             MvType::FourFrame | MvType::FourField => {
-                let table = self.t.four_mv_bp.get(usize::from(h.four_mv_bp_tab & 3));
+                let table = self
+                    .t
+                    .modes
+                    .four_mv_bp
+                    .get(usize::from(h.four_mv_bp_tab & 3));
                 let p = table.ok_or(Damaged)?.read(&mut self.bits).ok_or(Damaged)?;
                 let block = |b| {
                     if mode.mv_type == MvType::FourFrame {
@@ -312,8 +316,7 @@ impl Pic<'_> {
             }
             let (block, transform, quarters) = self.inter_block(&mut transforms, q, &INTERLACE)?;
             if let Some(mb) = self.mb_mut(at.0, at.1) {
-                mb.transform[blk] = transform;
-                mb.coded[blk] = quarters;
+                mb.set_block(blk, transform, quarters);
             }
             let (plane, start, pitch) = self.frame_block_place(at, blk, field_tx);
             let (data, _) = self.cur.plane_mut(plane);

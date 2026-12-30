@@ -34,43 +34,98 @@ fn pair(p: [i32; 8], pq: i32) -> Option<(i32, i32)> {
     Some((p[3] - d, p[4] + d))
 }
 
-/// Filters a segment of four sample pairs across an edge of `data`: `at` is the first
-/// sample after the edge of the segment's first pair, `across` the distance between samples
-/// across the edge and `along` between pairs.
+/// How many columns of an edge are worked out at once.
+const RUN: usize = 64;
+
+/// Filters the segments `wanted` of a horizontal edge: `at` is the first sample below it,
+/// `n` its length (a multiple of four), `pitch` the distance between the lines across it.
+/// Every column's change is worked out first, then applied a segment at a time: a segment's
+/// third pair decides for the others (clause 8.6.4).
+pub(crate) fn edge_row(
+    data: &mut [u8],
+    at: usize,
+    pitch: usize,
+    n: usize,
+    pq: i32,
+    mut wanted: impl FnMut(usize) -> bool,
+) {
+    let Some(first) = at.checked_sub(4 * pitch) else {
+        return;
+    };
+    for start in (0..n).step_by(RUN) {
+        let len = RUN.min(n - start);
+        let mut p = [[0i16; RUN]; 8];
+        for (k, row) in p.iter_mut().enumerate() {
+            let from = first + k * pitch + start;
+            let Some(src) = data.get(from..from + len) else {
+                return;
+            };
+            for (v, &s) in row.iter_mut().zip(src) {
+                *v = i16::from(s);
+            }
+        }
+        // Each column's step, and whether it is taken (figures 82 and 83).
+        let [p1, p2, p3, p4, p5, p6, p7, p8] = &p;
+        let pq = pq as i16;
+        let mut d = [0i16; RUN];
+        let mut ok = [0u8; RUN];
+        let upper = p1.iter().zip(p2).zip(p3.iter().zip(p4));
+        let lower = p5.iter().zip(p6).zip(p7.iter().zip(p8));
+        let columns = d.iter_mut().zip(&mut ok).zip(upper.zip(lower));
+        for ((d, ok), (((&p1, &p2), (&p3, &p4)), ((&p5, &p6), (&p7, &p8)))) in columns {
+            let a0 = (2 * (p3 - p6) - 5 * (p4 - p5) + 4) >> 3;
+            let a1 = (2 * (p1 - p4) - 5 * (p2 - p3) + 4) >> 3;
+            let a2 = (2 * (p5 - p8) - 5 * (p6 - p7) + 4) >> 3;
+            let a3 = a1.abs().min(a2.abs());
+            let clip = (p4 - p5) / 2;
+            let signed = if a0 >= 0 { a3 } else { -a3 };
+            let step = 5 * (signed - a0) / 8;
+            *d = step.max(clip.min(0)).min(clip.max(0));
+            *ok = u8::from(a0.abs() < pq) & u8::from(a3 < a0.abs()) & u8::from(clip != 0);
+        }
+        let (above, below) = (first + 3 * pitch + start, first + 4 * pitch + start);
+        let steps = d.as_chunks::<4>().0.iter().zip(ok.as_chunks::<4>().0);
+        for (s, (d, ok)) in steps.take(len / 4).enumerate() {
+            if ok[2] == 0 || !wanted((start / 4) + s) {
+                continue;
+            }
+            for (row, sign) in [(above, -1), (below, 1)] {
+                let Some(four) = data.get_mut(row + s * 4..row + s * 4 + 4) else {
+                    continue;
+                };
+                for ((v, &d), &ok) in four.iter_mut().zip(d).zip(ok) {
+                    if ok != 0 {
+                        *v = (i16::from(*v) + sign * d) as u8;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Filters a segment of a vertical edge: four lines `pitch` apart, `at` the first sample
+/// after the edge on the first of them.
 #[inline]
-pub(crate) fn segment(data: &mut [u8], at: usize, across: usize, along: usize, pq: i32) {
-    let Some(first) = at.checked_sub(4 * across) else {
+pub(crate) fn edge_column(data: &mut [u8], at: usize, pitch: usize, pq: i32) {
+    let Some(first) = at.checked_sub(4) else {
         return;
     };
-    // Every sample of the segment lies in this window.
-    let Some(window) = data.get_mut(first..first + 7 * across + 3 * along + 1) else {
+    let load = |data: &[u8], k: usize| -> Option<[i32; 8]> {
+        let row = data.get(first + k * pitch..)?.first_chunk::<8>()?;
+        Some(row.map(i32::from))
+    };
+    let store = |data: &mut [u8], k: usize, (p4, p5): (i32, i32)| {
+        if let Some(two) = data.get_mut(first + k * pitch + 3..first + k * pitch + 5) {
+            two.copy_from_slice(&[p4 as u8, p5 as u8]);
+        }
+    };
+    let Some(third) = load(data, 2).and_then(|p| pair(p, pq)) else {
         return;
     };
-    let load = |window: &[u8], k: usize| -> [i32; 8] {
-        let base = k * along;
-        let mut p = [0i32; 8];
-        for (i, v) in p.iter_mut().enumerate() {
-            *v = window.get(base + i * across).copied().map_or(0, i32::from);
-        }
-        p
-    };
-    let store = |window: &mut [u8], k: usize, (p4, p5): (i32, i32)| {
-        let base = k * along;
-        if let Some(v) = window.get_mut(base + 3 * across) {
-            *v = p4 as u8;
-        }
-        if let Some(v) = window.get_mut(base + 4 * across) {
-            *v = p5 as u8;
-        }
-    };
-    // The third pair decides for the others.
-    let Some(third) = pair(load(window, 2), pq) else {
-        return;
-    };
-    store(window, 2, third);
+    store(data, 2, third);
     for k in [0, 1, 3] {
-        if let Some(new) = pair(load(window, k), pq) {
-            store(window, k, new);
+        if let Some(new) = load(data, k).and_then(|p| pair(p, pq)) {
+            store(data, k, new);
         }
     }
 }
@@ -172,8 +227,12 @@ impl Picture<'_> {
         } else {
             ([1, 2], [4, 8])
         };
-        let half = |i: usize| u8::from(ours & near[i] != 0 || theirs & far[i] != 0);
-        half(0) | half(1) << 1
+        let [first, second] = [0, 1].map(|i: usize| {
+            let near = near.get(i).copied().unwrap_or(0);
+            let far = far.get(i).copied().unwrap_or(0);
+            u8::from(ours & near != 0 || theirs & far != 0)
+        });
+        first | second << 1
     }
 
     /// Whether the halves of block `blk`'s inner edge are filtered: the one between an 8 × 4
@@ -203,10 +262,20 @@ impl Picture<'_> {
         u8::from(coded & pairs[0] != 0) | u8::from(coded & pairs[1] != 0) << 1
     }
 
-    /// Filters every edge of the picture in `frame`, in the standard's order.
+    /// Filters every edge of the picture in `frame`, in the standard's order: horizontal
+    /// edges between blocks, then inside them; vertical ones likewise.
     pub(crate) fn filter(&self, frame: &mut Frame) {
-        // Horizontal edges between blocks, then inside them; vertical ones likewise.
-        for (left, inner) in [(false, false), (false, true), (true, false), (true, true)] {
+        for inner in [false, true] {
+            if inner && !self.by_block {
+                continue;
+            }
+            for mby in 0..self.mb_h {
+                for blk in [0, 2, 4, 5] {
+                    self.horizontal_run(frame, mby, blk, inner);
+                }
+            }
+        }
+        for inner in [false, true] {
             if inner && !self.by_block {
                 continue;
             }
@@ -214,12 +283,12 @@ impl Picture<'_> {
                 for mbx in 0..self.mb_w {
                     for blk in 0..6 {
                         let halves = if inner {
-                            self.inner(mbx, mby, blk, left)
+                            self.inner(mbx, mby, blk, true)
                         } else {
-                            self.outer(mbx, mby, blk, left)
+                            self.outer(mbx, mby, blk, true)
                         };
                         if halves != 0 {
-                            self.edge(frame, (mbx, mby), blk, left, inner, halves);
+                            self.vertical_edge(frame, (mbx, mby), blk, inner, halves);
                         }
                     }
                 }
@@ -227,14 +296,40 @@ impl Picture<'_> {
         }
     }
 
-    /// Filters the halves `halves` of an edge of block `blk`: its top or left edge, or the
+    /// Filters the horizontal edge above (or, `inner`, through the middle of) the blocks of
+    /// macroblock row `mby` that lie beside block `blk`: blocks 0 and 1, 2 and 3, or one
+    /// colour difference plane's.
+    fn horizontal_run(&self, frame: &mut Frame, mby: usize, blk: usize, inner: bool) {
+        let (plane, size) = plane_of(blk);
+        let (data, stride) = frame.plane_mut(plane);
+        let y = mby * size + if blk < 4 { (blk >> 1) * 8 } else { 0 } + if inner { 4 } else { 0 };
+        let at = self.lines.at(y, stride);
+        let pitch = stride * self.lines.step;
+        // Two segments to a block; a luma row has two blocks to a macroblock.
+        let per_mb = if blk < 4 { 4 } else { 2 };
+        let mut cached = (usize::MAX, 0u8);
+        edge_row(data, at, pitch, self.mb_w * size, self.pquant, |seg| {
+            let block = seg / 2;
+            if cached.0 != block {
+                let (mbx, b) = (seg / per_mb, if blk < 4 { blk + (block & 1) } else { blk });
+                let halves = if inner {
+                    self.inner(mbx, mby, b, false)
+                } else {
+                    self.outer(mbx, mby, b, false)
+                };
+                cached = (block, halves);
+            }
+            cached.1 >> (seg & 1) & 1 == 1
+        });
+    }
+
+    /// Filters the halves `halves` of a vertical edge of block `blk`: its left edge, or the
     /// one through its middle.
-    fn edge(
+    fn vertical_edge(
         &self,
         frame: &mut Frame,
         (mbx, mby): (usize, usize),
         blk: usize,
-        left: bool,
         inner: bool,
         halves: u8,
     ) {
@@ -248,13 +343,8 @@ impl Picture<'_> {
         let offset = if inner { 4 } else { 0 };
         let pitch = stride * self.lines.step;
         for half in (0..2).filter(|h| halves >> h & 1 == 1) {
-            if left {
-                let at = self.lines.at(y + half * 4, stride) + x + offset;
-                segment(data, at, 1, pitch, self.pquant);
-            } else {
-                let at = self.lines.at(y + offset, stride) + x + half * 4;
-                segment(data, at, pitch, 1, self.pquant);
-            }
+            let at = self.lines.at(y + half * 4, stride) + x + offset;
+            edge_column(data, at, pitch, self.pquant);
         }
     }
 }

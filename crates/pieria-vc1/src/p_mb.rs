@@ -140,8 +140,7 @@ impl Pic<'_> {
             }
             let (block, transform, quarters) = self.inter_block(&mut transforms, q, scans)?;
             if let Some(mb) = self.mb_mut(at.0, at.1) {
-                mb.transform[blk] = transform;
-                mb.coded[blk] = quarters;
+                mb.set_block(blk, transform, quarters);
             }
             self.write_inter(at, blk, prediction, Some(&block));
         }
@@ -188,22 +187,22 @@ impl Pic<'_> {
         let cbp = if skipped { 0 } else { self.read_cbp()? };
         let mut data = [MvData::default(); 4];
         let mut mvs = [Mv::default(); 4];
-        for blk in 0..4 {
+        for (blk, (d, mv)) in data.iter_mut().zip(&mut mvs).enumerate() {
             if cbp >> (5 - blk) & 1 == 1 {
-                data[blk] = self.mv_data()?;
+                *d = self.mv_data()?;
             }
             let (pre, ac) = self.predict_mv(&self.st.mv, at, blk, false);
             // A block coded intra has no vector, so no hybrid prediction either.
-            mvs[blk] = if data[blk].intra {
+            *mv = if d.intra {
                 Mv {
                     intra: true,
                     ..Mv::default()
                 }
             } else {
                 let pred = self.hybrid(pre, ac);
-                self.add_mv(&data[blk], pred)
+                self.add_mv(d, pred)
             };
-            Self::store_mv(&mut self.st.mv, self.mb_w, at, blk, false, mvs[blk]);
+            Self::store_mv(&mut self.st.mv, self.mb_w, at, blk, false, *mv);
         }
         let intra_count = mvs.iter().filter(|m| m.intra).count();
         let chroma_intra = intra_count >= 3;
@@ -261,8 +260,7 @@ impl Pic<'_> {
             } else if coded(blk) {
                 let (block, transform, quarters) = self.inter_block(&mut transforms, q, scans)?;
                 if let Some(mb) = self.mb_mut(mbx, mby) {
-                    mb.transform[blk] = transform;
-                    mb.coded[blk] = quarters;
+                    mb.set_block(blk, transform, quarters);
                 }
                 self.write_inter(at, blk, &prediction, Some(&block));
             } else {
