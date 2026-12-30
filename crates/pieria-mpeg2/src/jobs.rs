@@ -5,17 +5,26 @@
 //!
 //! A GPU's decoder is given more than the stream may hold: every picture covers each of its
 //! macroblock rows, and names a frame for each reference its coding type has. What the stream
-//! lacks is made up ([`crate::filler`]), as [`Decoder`] conceals it.
+//! lacks is made up ([`crate::filler`]), as [`Decoder`] conceals it. A reader made with
+//! [`Stream::checked`] also reads every slice through first ([`crate::through`]), and makes up what
+//! damage hides, so a driver gets no macroblock that can't be read.
 
 use pieria_core::{Error, Limits};
 
-use crate::bits::Bits;
 use crate::decoder::Decoder;
-use crate::filler::{self, Shows};
+use crate::filler::Shows;
+use crate::frame::Params;
 use crate::headers::{ChromaFormat, Coding, PictureType, Sequence, Structure};
 use crate::output::{Frame, Stats};
 use crate::picture::Pending;
-use crate::slice;
+use crate::through::alone;
+
+mod check;
+mod layout;
+
+#[doc(hidden)]
+pub use check::whole;
+use layout::{Layout, Read, read};
 
 /// The slots a stream's frames take: two reference frames, and the one being decoded.
 pub const SLOTS: u8 = 3;
@@ -45,7 +54,8 @@ pub struct Job {
     pub forward: Option<u8>,
     /// The slot of the later reference frame: in a B-picture always.
     pub backward: Option<u8>,
-    /// Its slices from the top left, together covering each macroblock row from its left edge.
+    /// Its slices from the top left, together covering each macroblock row from its left edge, and
+    /// from a reader made with [`Stream::checked`] each of the picture's macroblocks once.
     pub slices: Vec<Slice>,
     /// The slices' bytes, each after its start code.
     pub data: Vec<u8>,
@@ -94,6 +104,8 @@ pub(crate) struct Jobs {
     /// Whether the next picture is the first of a sequence of another size or format.
     starts: bool,
     shown: i32,
+    /// Whether slices are read through before they are handed on.
+    checked: bool,
 }
 
 impl Jobs {
@@ -135,6 +147,18 @@ impl Stream {
         Self(decoder)
     }
 
+    /// The same, for a decoder that must be given nothing damaged: each slice is read through as far
+    /// as its macroblocks follow H.262, and what it doesn't cover from there on is made up. That
+    /// takes the time to read every coefficient's code.
+    pub fn checked(limits: &Limits) -> Self {
+        let mut decoder = Decoder::new(*limits);
+        decoder.jobs = Some(Jobs {
+            checked: true,
+            ..Jobs::default()
+        });
+        Self(decoder)
+    }
+
     /// Takes the stream's next bytes. Fails where [`Decoder::push`] does, and on video in other
     /// than 4:2:0.
     pub fn push(&mut self, data: &[u8], steps: &mut Vec<Step>) -> Result<(), Error> {
@@ -157,7 +181,7 @@ impl Stream {
     }
 
     /// What the stream held so far, as [`Decoder::stats`] counts it, but for what only decoding
-    /// finds: of the damaged slices and concealed macroblocks, those made up here.
+    /// finds: of the damaged slices and concealed macroblocks, those made up here, whole or in part.
     pub fn stats(&self) -> Stats {
         self.0.stats()
     }
@@ -165,59 +189,6 @@ impl Stream {
     /// Tags the bytes that follow, as [`Decoder::set_tag`] does.
     pub fn set_tag(&mut self, tag: Option<u64>) {
         self.0.set_tag(tag);
-    }
-}
-
-/// The slices being laid out for a job.
-struct Layout<'a> {
-    kind: PictureType,
-    coding: &'a Coding,
-    shows: Shows,
-    /// Macroblocks in a row, and rows.
-    size: (usize, usize),
-    extended_rows: bool,
-    slices: Vec<Slice>,
-    data: Vec<u8>,
-    /// How many macroblocks were made up.
-    filled: u32,
-}
-
-impl Layout<'_> {
-    /// Adds a slice: its bytes after the start code, and what its header says.
-    fn add(&mut self, bytes: &[u8], mut slice: Slice) {
-        slice.offset = u32::try_from(self.data.len()).unwrap_or(u32::MAX);
-        slice.size = u32::try_from(bytes.len() + 4).unwrap_or(u32::MAX);
-        // Above 2800 lines the row's high bits are in the slice itself (6.3.16).
-        let row = if self.extended_rows {
-            slice.row % 128
-        } else {
-            slice.row
-        };
-        let code = u8::try_from(row + 1).unwrap_or(1);
-        self.data.extend_from_slice(&[0, 0, 1, code]);
-        self.data.extend_from_slice(bytes);
-        self.slices.push(slice);
-    }
-
-    /// Makes up the first `count` macroblocks of `row`.
-    fn fill(&mut self, row: usize, count: usize) {
-        if count == 0 {
-            return;
-        }
-        let picture = (self.kind, self.coding);
-        let (bytes, header_bits) =
-            filler::slice(picture, (row, count), self.shows, self.extended_rows);
-        let slice = Slice {
-            offset: 0,
-            size: 0,
-            header_bits,
-            row: u32::try_from(row).unwrap_or(0),
-            column: 0,
-            scale_code: 1,
-            intra: false,
-        };
-        self.add(&bytes, slice);
-        self.filled += u32::try_from(count).unwrap_or(u32::MAX);
     }
 }
 
@@ -257,24 +228,26 @@ impl Decoder {
             return 0;
         };
         self.stats.pictures += 1;
-        let extended_rows = s.height > 2800;
-        let mb_width = s.coded_width() as usize / 16;
+        let params = Params {
+            kind: pending.kind,
+            coding,
+            chroma: s.chroma,
+            matrices: self.matrices,
+            mb_width: s.coded_width() as usize / 16,
+            mb_rows: s.mb_rows(coding.structure),
+            second_field: second,
+            extended_rows: s.height > 2800,
+            mpeg1: None,
+        };
+        let checked = self.jobs.as_ref().is_some_and(|jobs| jobs.checked);
+        let alone = alone(pending.kind, second, self.frames.last.is_some());
         let read = slices.iter().filter_map(|r| {
-            let bytes = data.get(r.start..r.end)?;
-            let mut bits = Bits::new(bytes);
-            let header = slice::header(&mut bits, extended_rows).ok()?;
-            let header_bits = u32::try_from(bits.position()).ok()?;
-            let column = slice::address_increment(&mut bits, mb_width).ok()? - 1;
-            let slice = Slice {
-                offset: 0,
-                size: 0,
-                header_bits,
-                row: u32::try_from(r.row(data, extended_rows)).ok()?,
-                column: u32::try_from(column).ok()?,
-                scale_code: header.scale_code,
-                intra: header.intra,
-            };
-            (column < mb_width && !bits.overrun()).then_some((bytes, slice))
+            let read = read(&params, r, data)?;
+            if checked {
+                read.through(&params, alone)
+            } else {
+                Some(read)
+            }
         });
         let read: Vec<_> = read.collect();
         self.hand_on(
@@ -308,7 +281,7 @@ impl Decoder {
         (kind, coding): (PictureType, Coding),
         (second_field, slot): (bool, u8),
         s: &Sequence,
-        read: &[(&[u8], Slice)],
+        read: &[Read<'_>],
         count: usize,
     ) -> u32 {
         let last = self.frames.last.as_ref().map(|f| f.planes.slot);
@@ -339,8 +312,12 @@ impl Decoder {
         } = layout;
         self.stats.damaged_slices += count.saturating_sub(kept) as u64;
         self.stats.concealed += u64::from(filled);
-        let matrices = self.matrices.as_sent();
         if let Some(jobs) = &mut self.jobs {
+            let matrices = if jobs.checked {
+                self.matrices.without_zeros().as_sent()
+            } else {
+                self.matrices.as_sent()
+            };
             jobs.steps.push(Step::Decode(Box::new(Job {
                 sequence: *s,
                 starts: std::mem::take(&mut jobs.starts),
@@ -356,38 +333,6 @@ impl Decoder {
             })));
         }
         filled
-    }
-}
-
-impl Layout<'_> {
-    /// Lays `read` out in order, making up what comes before each row's first; gives how many
-    /// of them it kept: one not after the slice before it is damage (6.1.2).
-    fn lay_out(&mut self, read: &[(&[u8], Slice)]) -> usize {
-        let (width, rows) = self.size;
-        let mut kept = 0;
-        // The first row not begun, and the last slice's place.
-        let mut next = 0;
-        let mut before = None;
-        for (bytes, slice) in read {
-            let (row, place) = (slice.row as usize, Some((slice.row, slice.column)));
-            if row >= rows || place <= before {
-                continue;
-            }
-            if row >= next {
-                for r in next..row {
-                    self.fill(r, width);
-                }
-                self.fill(row, slice.column as usize);
-                next = row + 1;
-            }
-            before = place;
-            self.add(bytes, *slice);
-            kept += 1;
-        }
-        for r in next..rows {
-            self.fill(r, width);
-        }
-        kept
     }
 }
 

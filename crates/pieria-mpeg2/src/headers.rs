@@ -174,6 +174,11 @@ impl Matrices {
             .map(|m| SCAN[0].map(|place| m.get(usize::from(place)).copied().unwrap_or(0)))
     }
 
+    /// The same with 1 in place of a weight of 0, which H.262 doesn't allow (6.3.11).
+    pub(crate) fn without_zeros(&self) -> Self {
+        Self(self.0.map(|m| m.map(|weight| weight.max(1))))
+    }
+
     /// Reads a matrix sent in the default zigzag order (7.3.1) into the matrices `which`
     /// lists.
     fn load(&mut self, bits: &mut Bits<'_>, which: &[usize]) {

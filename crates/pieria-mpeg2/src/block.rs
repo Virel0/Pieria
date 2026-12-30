@@ -375,6 +375,65 @@ fn mpeg1_level(bits: &mut Window<'_>) -> i32 {
     }
 }
 
+/// Reads past an MPEG-2 block without keeping its coefficients, failing where [`intra`], for a block
+/// of luma or not where `dc` says, or [`non_intra`], where it's none, would.
+pub(crate) fn pass(
+    bits: &mut Bits<'_>,
+    t: &Tables,
+    table: &Coefs,
+    dc: Option<bool>,
+) -> Result<(), Corrupt> {
+    let mut n = 0;
+    if let Some(luma) = dc {
+        let sizes = if luma { &t.dc_size[0] } else { &t.dc_size[1] };
+        let size = sizes.read(bits).ok_or(Corrupt)?;
+        bits.skip(u32::from(size));
+        n = 1;
+    } else if bits.peek(1) == 1 {
+        // The short first code and its sign (7.2.2.2).
+        bits.skip(2);
+        n = 1;
+    }
+    let mut r = Window::new(bits);
+    let result = pass_coefficients(&mut r, table, n);
+    r.finish(bits);
+    result
+}
+
+/// [`read_coefficients`] for [`pass`].
+fn pass_coefficients(bits: &mut Window<'_>, table: &Coefs, mut n: usize) -> Result<(), Corrupt> {
+    loop {
+        let window = bits.peek();
+        let short = table.short(window);
+        let run = if short.len > 0 {
+            bits.skip(short.len);
+            short.run
+        } else {
+            let (code, len) = table.vlc.lookup(window).ok_or(Corrupt)?;
+            let sign = u32::from(code.run < Coef::END.run);
+            bits.skip(len + sign);
+            if code == Coef::ESCAPE {
+                let run = bits.read(6) as u8;
+                // A level of 0 or -2048 (Table B.16).
+                if bits.read(12) & 0x7FF == 0 {
+                    return Err(Corrupt);
+                }
+                run
+            } else {
+                code.run
+            }
+        };
+        if run == Coef::END.run {
+            return Ok(());
+        }
+        n += usize::from(run);
+        if n > 63 {
+            return Err(Corrupt);
+        }
+        n += 1;
+    }
+}
+
 /// Scales a coefficient at place `n` of the scan and puts it in the block (7.4.2.3, 7.4.3), by
 /// the block's [`Quant`]: `(2 * level + k) * W * quantiser_scale / 32`, saturated. MPEG-1's
 /// mismatch control first takes one off an even value's magnitude (D.9.1).

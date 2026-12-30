@@ -3,7 +3,10 @@
 //! with the rest (7.6.3.9), and a driver may leave there what its surface held before. They hold
 //! what [`crate::conceal`] puts there: the same place in a reference frame, or mid-grey.
 
+use std::ops::Range;
+
 use crate::headers::{Coding, PictureType, Structure};
+use crate::tables::{ADDRESS, MB_ESCAPE};
 
 /// What a made-up macroblock shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +29,7 @@ struct Writer {
 impl Writer {
     /// Writes a code as Annex B prints it.
     fn code(&mut self, code: &str) {
-        for bit in code.bytes() {
+        for bit in code.bytes().filter(|&b| b != b' ') {
             if self.free == 0 {
                 self.data.push(0);
                 self.free = 8;
@@ -37,14 +40,24 @@ impl Writer {
             }
         }
     }
+
+    /// Writes `macroblock_address_increment` and the escapes before it (Table B.1).
+    fn increment(&mut self, by: usize) {
+        let of = |value| ADDRESS.iter().find(|(_, v)| usize::from(*v) == value);
+        // An escape is 33, and an increment 1 to 33.
+        for _ in 0..by.saturating_sub(1) / 33 {
+            self.code(of(usize::from(MB_ESCAPE)).map_or("", |(code, _)| code));
+        }
+        self.code(of(by.saturating_sub(1) % 33 + 1).map_or("", |(code, _)| code));
+    }
 }
 
-/// The bytes after its start code of a slice of the first `count` macroblocks of row `row` in a
-/// 4:2:0 picture of `kind` and `coding`, each showing `shows` (in an I-picture only
-/// [`Shows::Grey`]), and how many bits its header takes; `extended_rows` as the picture's.
-pub(crate) fn slice(
+/// The bytes after its start code of a slice of the macroblocks of row `row` in `columns`, in a 4:2:0
+/// picture of `kind` and `coding`, each showing `shows` (in an I-picture only [`Shows::Grey`]), and how
+/// many bits its header takes; `extended_rows` as the picture's.
+pub(crate) fn slice_of(
     (kind, coding): (PictureType, &Coding),
-    (row, count): (usize, usize),
+    (row, columns): (usize, Range<usize>),
     shows: Shows,
     extended_rows: bool,
 ) -> (Vec<u8>, u32) {
@@ -59,14 +72,29 @@ pub(crate) fn slice(
     }
     w.code("00001"); // quantiser_scale_code
     w.code("0"); // extra_bit_slice
-    for _ in 0..count {
-        w.code("1"); // macroblock_address_increment
+    for column in columns.clone() {
+        w.increment(if column == columns.start {
+            column + 1
+        } else {
+            1
+        });
         match shows {
             Shows::Grey => grey(&mut w, kind, coding),
             Shows::Forward | Shows::Backward => still(&mut w, kind, coding, shows),
         }
     }
     (w.data, header)
+}
+
+/// [`slice_of`] a row's first `count` macroblocks.
+#[cfg(test)]
+fn slice(
+    picture: (PictureType, &Coding),
+    (row, count): (usize, usize),
+    shows: Shows,
+    extended_rows: bool,
+) -> (Vec<u8>, u32) {
+    slice_of(picture, (row, 0..count), shows, extended_rows)
 }
 
 /// An intra macroblock whose blocks have no coefficient but a DC equal to its predictor's reset

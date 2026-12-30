@@ -42,6 +42,7 @@ mod simd;
 mod slice;
 mod tables;
 mod threaded;
+mod through;
 #[doc(hidden)]
 pub mod twins;
 mod vlc;
