@@ -14,7 +14,7 @@ Pieria already has, with no codec of its own:
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
-  (AV1, VC-1 and VP9, and since 2026-12-28 H.264 and H.265), and `auto` takes VC-1's Advanced
+  (AV1, VC-1 and VP9, since 2026-12-28 H.264 and H.265, and since 2026-12-30 MPEG-2), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
   `--device` is given (under `auto` it numbers Vulkan's devices): Vulkan Video has no VC-1,
   no VA-API driver was seen to decode it exactly, and NVDEC decoded the Advanced profile
@@ -88,7 +88,7 @@ Pieria already has, with no codec of its own:
 - **Beside NVENC, `auto` has NVDEC decode first.** Decided 2026-12-28: with `--encoder nvenc`, no
   `--api` and no `--device`, AV1, H.264, H.265 and VP9 in 4:2:0 are decoded through NVDEC where their
   pictures can stay on the GPU as above. It takes less time than Vulkan Video decoding for NVENC does, and
-  half to two thirds of its memory. Where NVDEC refuses the stream or fails before anything is written,
+  half to two thirds of its memory. MPEG-2 joined them on 2026-12-30 (below). Where NVDEC refuses the stream or fails before anything is written,
   the run starts again as `auto` settles it otherwise, which cost 0.4 s where measured; after that a
   failure is the run's, as on every route.
   A single late segment takes longer than through Vulkan Video (0.65 s against 0.54 s measured), still
@@ -96,7 +96,7 @@ Pieria already has, with no codec of its own:
   with `--device`, which numbers Vulkan's devices under `auto`.
 - **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is
   decoded by `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
-  (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is
+  (Decided 2026-12-25, below), or NVDEC (Decided 2026-12-30, below); `--api vulkan` or `vaapi` with it is refused. The encoder is
   settled before decoding starts, as for the other codecs decoded on the processor. Each frame is
   encoded once, at its own time in the file: `repeat_first_field`, which `pieria decode` follows,
   adds none. A frame coded as two fields is one picture at its first field's time, whether the file
@@ -110,6 +110,15 @@ Pieria already has, with no codec of its own:
   processing for the size and depth wanted; the processor decodes wherever the answer is no. Another
   encoder takes its pictures from host memory, so the processor goes on decoding for it. `--api vaapi`
   stays refused: nothing needs to force it.
+- **MPEG-2 stays on NVENC's GPU** (Decided 2026-12-30). With `--encoder nvenc`, no `--api` and no
+  `--device`, NVDEC decodes the Main and Simple profiles in 4:2:0 where its pictures can stay on the GPU
+  as above, because decoding them on the processor and copying them to the GPU took more memory and
+  processor time than ffmpeg does. `--api nvdec` has it decode them for any encoder. MPEG-1 and every
+  other profile stay on the processor under `auto`, and are status 4 with `--api nvdec`. The profile is
+  read before decoding starts, so what decodes is settled by then; where NVDEC still refuses the stream
+  before anything is written, the processor decodes it from the start. A damaged stream finishes, as on
+  the processor: `nvdec.md` says how its pictures are mended first. Seek-bar previews, black-frame scans
+  and `gpu-decode` go on decoding MPEG-2 on the processor.
 - **Drivers MPEG-2 was tried on** (Decided 2026-12-25), as for VP9 (`gpu-vp9-decode.md`): Intel's iHD
   alone. A driver may round the inverse DCT differently from `pieria-mpeg2`, as H.262's Annex A allows
   (`docs/observations/vaapi-mpeg2.md`), so what another makes of a stream is known only once it was
