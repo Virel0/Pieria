@@ -14,7 +14,7 @@ pub enum Speed {
     #[default]
     Usual,
     /// Little enough for a slow processor to encode pictures as fast as they are played, for about
-    /// a tenth more bits at the same VMAF, and nearly twice that at 1920x1080. For [`Rate::Bits`] alone.
+    /// a tenth more bits at the same VMAF, and twice that at 1920x1080. For [`Rate::Bits`] alone.
     Live,
 }
 
