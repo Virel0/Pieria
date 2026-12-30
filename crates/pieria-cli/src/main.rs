@@ -50,10 +50,11 @@
 //! offers, at most 4, and MPEG-2 and MPEG-4 Part 2 decode on up to 8. H.264 and H.265 decoded on
 //! the processor take what ffmpeg's decoders take instead: one more than the processors offered,
 //! at most 16, and 1 on one processor, whatever else is running (`pieria_h264::default_threads`,
-//! `pieria_hevc::default_threads`), and AV1 the same but at most 12
-//! (`pieria_av1dec::default_threads`), and VP9 at most 8 (`pieria_vp9::default_threads`): H.264 in
+//! `pieria_hevc::default_threads`), and AV1 and VP9 the same but at most 12
+//! (`pieria_av1dec::default_threads`, `pieria_vp9::default_threads`): H.264 in
 //! `decode`, and all four in `gpu-decode`, `transcode`, `trickplay` and `black-frames` (H.264 at
-//! most 3 in `trickplay` and 11 in `black-frames`, as more hold memory for little time) wherever
+//! most 3 in `trickplay` and 11 in `black-frames`, and VP9 8 in both, as more hold memory for little
+//! time) wherever
 //! they decode it there, with `--api cpu` or with `auto` on a machine with no GPU interface
 //! or, for VP9, none that decodes it (`gpu-decode` and `transcode` take no `--threads`, so always). A host that runs them in the
 //! background should also start them at a low priority (`docs/decisions/threads.md`). `--threads N`

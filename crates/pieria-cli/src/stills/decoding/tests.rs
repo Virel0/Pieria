@@ -4,6 +4,7 @@ use crate::stills::reading::most_sub_layers;
 
 mod av1;
 mod hevc;
+mod threads;
 
 fn frame(pts: i64, keyframe: bool) -> Coded {
     Coded {

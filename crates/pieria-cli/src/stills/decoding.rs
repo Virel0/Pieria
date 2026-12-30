@@ -205,6 +205,22 @@ const fn most_h264(plan: Plan) -> usize {
     }
 }
 
+/// The most threads VP9 is decoded on for stills where the host gives no count: with more, the
+/// frames held take more memory than ffmpeg's search does
+/// (`docs/benchmarks/2026-12-29-vp9-cpu-threads.md`).
+const MOST_VP9: usize = 8;
+
+/// The threads to decode what `plan` picks on where the host gives no count, if fewer than the
+/// decoder's own default.
+fn fewer(codec: GpuCodec, plan: Plan) -> Option<Threads> {
+    let (threads, most) = match codec {
+        GpuCodec::H264 => (pieria_h264::default_threads(), most_h264(plan)),
+        GpuCodec::Vp9 => (pieria_vp9::default_threads(), MOST_VP9),
+        _ => return None,
+    };
+    Some(Threads::new(threads.get().min(most)))
+}
+
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
 /// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 and MPEG-4 Part 2 always, H.264,
 /// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]), and wherever
@@ -212,7 +228,8 @@ const fn most_h264(plan: Plan) -> usize {
 /// ([`crate::gpu_decode::vp9_choice::here`]). Without
 /// `threads`, MPEG-2 and MPEG-4 Part 2 take the processors free and the others what their decoders take by default
 /// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
-/// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`), H.264 at most [`most_h264`].
+/// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`), H.264 at most [`most_h264`]
+/// and VP9 [`MOST_VP9`].
 /// Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
 /// Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
@@ -235,10 +252,7 @@ pub(crate) fn decode(
         Codec::Vp9 => GpuCodec::Vp9,
         Codec::Mpeg4 => GpuCodec::Mpeg4,
     };
-    let threads = threads.or_else(|| {
-        let count = pieria_h264::default_threads().get().min(most_h264(plan));
-        (codec == GpuCodec::H264).then(|| Threads::new(count))
-    });
+    let threads = threads.or_else(|| fewer(codec, plan));
     let api = deep::settled(api, codec, None, opened.deep);
     let mut shown = 0;
     match gpu(
