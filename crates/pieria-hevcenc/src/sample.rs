@@ -26,6 +26,8 @@ pub(crate) trait Sample:
     /// [`crate::pixels::left_twin`]: what the mean of two predictions leaves, after a Hadamard
     /// transform.
     fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2];
+    /// The samples of the 8x8 `block` added up at 8 bits, of `depth` as they are, and their squares.
+    fn spread(at: Level, block: Lines<'_, Self>, depth: u32) -> [u32; 2];
     /// [`crate::pixels::squares_twin`]: the sum of squared differences of two blocks.
     fn squares(at: Level, from: Lines<'_, Self>, other: Lines<'_, u16>, n: usize) -> u64;
     /// [`sorted_twin`]: a line's samples in each category of the sample adaptive offset.
@@ -76,6 +78,11 @@ impl Sample for u8 {
     #[inline(always)]
     fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
         simd::left_bytes(at, source, means, n)
+    }
+
+    #[inline(always)]
+    fn spread(at: Level, block: Lines<'_, Self>, _depth: u32) -> [u32; 2] {
+        simd::spread8(at, block)
     }
 
     #[inline(always)]
@@ -145,6 +152,17 @@ impl Sample for u16 {
     #[inline(always)]
     fn left(at: Level, source: Lines<'_, Self>, means: [Lines<'_, u16>; 2], n: usize) -> [u32; 2] {
         simd::left_words(at, source, means, n)
+    }
+
+    #[inline(always)]
+    fn spread(at: Level, block: Lines<'_, Self>, depth: u32) -> [u32; 2] {
+        let mut eight = [[0; 8]; 8];
+        for (to, from) in eight.iter_mut().zip(block.iter()) {
+            for (to, &from) in to.iter_mut().zip(from) {
+                *to = (from >> (depth - 8)) as u8;
+            }
+        }
+        simd::spread8(at, Lines::from(eight.as_flattened(), 8, [0; 2]))
     }
 
     #[inline(always)]

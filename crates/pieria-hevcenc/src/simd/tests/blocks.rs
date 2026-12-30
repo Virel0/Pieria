@@ -249,3 +249,25 @@ fn blocks_of_ten_bits_are_interpolated_as_the_twins_do() {
         }
     }
 }
+
+#[test]
+fn what_the_look_ahead_asks_of_blocks_is_the_twins() {
+    let mut noise = Noise(43);
+    for _ in 0..rounds() {
+        let strides = [(); 2].map(|()| 10 + noise.next() as usize % 9);
+        let [a, b] = strides.map(|stride| {
+            let samples = samples(&mut noise, 9 * stride + 10, 8);
+            samples.iter().map(|&v| v as u8).collect::<Vec<u8>>()
+        });
+        let (a, b) = (
+            Lines::from(&a, strides[0], [0; 2]),
+            Lines::from(&b, strides[1], [0; 2]),
+        );
+        let all = sets().into_iter().map(|at| {
+            let sums = (sad8(at, a, b), squares8(at, a, b));
+            (sums, near8(at, a, b), spread8(at, a))
+        });
+        let all: Vec<_> = all.collect();
+        assert!(all.windows(2).all(|w| w[0] == w[1]), "{all:?}");
+    }
+}

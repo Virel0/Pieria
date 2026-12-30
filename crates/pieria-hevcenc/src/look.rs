@@ -17,6 +17,11 @@ use crate::sample::Sample;
 use crate::simd;
 use crate::tone::{Spread, faded, spread};
 
+mod blocks;
+
+use blocks::{PLACES, eight};
+pub(crate) use blocks::{near_twin, sad_twin, spread_twin, squares_twin};
+
 /// Blocks at half size are 8 samples across: 16 of the picture's.
 const BLOCK: usize = 8;
 
@@ -136,29 +141,6 @@ impl Half {
         }
         Some(Lines::from(&self.samples, self.wide, [x, y]))
     }
-
-    /// The lines of the block at (`x`, `y`), if it lies within the picture.
-    fn block(&self, x: isize, y: isize) -> Option<impl Iterator<Item = &[u8]>> {
-        self.place(x, y).map(lines)
-    }
-}
-
-/// The lines of a block.
-fn lines(block: Lines<'_, u8>) -> impl Iterator<Item = &[u8]> {
-    let lines = block.iter().take(BLOCK);
-    lines.map(|line| line.get(..BLOCK).unwrap_or_default())
-}
-
-/// The squares of the differences of two blocks.
-fn squares<'a>(a: impl Iterator<Item = &'a [u8]>, b: impl Iterator<Item = &'a [u8]>) -> u32 {
-    let mut sum = 0;
-    for (a, b) in a.zip(b) {
-        for (&a, &b) in a.iter().zip(b) {
-            let d = u32::from(a.abs_diff(b));
-            sum += d * d;
-        }
-    }
-    sum
 }
 
 /// What a picture costs to predict, as the rate control takes it.
@@ -345,19 +327,9 @@ fn detail<T: Sample>(source: &Source<T>, [x, y]: [usize; 2], depth: u32) -> i32 
     let Some(luma) = source.planes.first() else {
         return 0;
     };
-    let mut sums = [[0u32; 2]; 4];
-    for (i, line) in luma.lines_from(x, y).take(16).enumerate() {
-        for (j, eight) in line.as_chunks::<8>().0.iter().take(2).enumerate() {
-            let (mut sum, mut squares) = (0, 0);
-            for &v in eight {
-                let v = Into::<u32>::into(v) >> (depth - 8);
-                (sum, squares) = (sum + v, squares + v * v);
-            }
-            if let Some(both) = sums.get_mut(i / 8 * 2 + j) {
-                *both = [both[0] + sum, both[1] + squares];
-            }
-        }
-    }
+    let level = simd::level();
+    let sums = [[0, 0], [8, 0], [0, 8], [8, 8]]
+        .map(|[dx, dy]| T::spread(level, luma.block([x + dx, y + dy]), depth));
     let logs = sums.map(|[sum, squares]| rate(squares - sum * sum / 64, FLAT));
     (logs.iter().sum::<u64>() / 4) as i32
 }
@@ -366,29 +338,25 @@ impl Half {
     /// The squares that the block at (`x`, `y`) leaves predicted from itself: from its mean,
     /// or from the samples to its left or above it repeated, whichever leaves least.
     fn within(&self, x: isize, y: isize) -> u32 {
-        let Some(block) = self.block(x, y) else {
+        let Some(block) = self.place(x, y) else {
             return 0;
         };
-        let lines: Vec<&[u8]> = block.collect();
-        let sum: u32 = lines
-            .iter()
-            .flat_map(|l| l.iter())
-            .map(|&v| u32::from(v))
-            .sum();
-        let mean = [((sum + 32) >> 6) as u8; BLOCK];
-        let flat = squares(lines.iter().copied(), std::iter::repeat_n(&mean[..], BLOCK));
+        let level = simd::level();
+        let [sum, _] = simd::spread8(level, block);
+        let left = |lines: &[[u8; BLOCK]; BLOCK]| {
+            simd::squares8(
+                level,
+                block,
+                Lines::from(lines.as_flattened(), BLOCK, [0; 2]),
+            )
+        };
+        let flat = left(&[[((sum + 32) >> 6) as u8; BLOCK]; BLOCK]);
         // The line above and the column to the left, where there are any.
-        let above = self.block(x, y - 1).and_then(|mut b| b.next());
-        let down = above.map_or(u32::MAX, |above| {
-            squares(lines.iter().copied(), std::iter::repeat_n(above, BLOCK))
-        });
-        let across = self.block(x - 1, y).map_or(u32::MAX, |left| {
-            let mut sum = 0;
-            for (line, left) in lines.iter().zip(left) {
-                let from = [left.first().copied().unwrap_or(0); BLOCK];
-                sum += squares(std::iter::once(*line), std::iter::once(&from[..]));
-            }
-            sum
+        let above = self.place(x, y - 1).and_then(|b| b.data.first_chunk());
+        let down = above.map_or(u32::MAX, |above| left(&[*above; BLOCK]));
+        let beside = self.place(x - 1, y).map(eight);
+        let across = beside.map_or(u32::MAX, |beside| {
+            left(&beside.map(|line| [line[0]; BLOCK]))
         });
         flat.min(down).min(across)
     }
@@ -409,45 +377,8 @@ impl Half {
         };
         // The samples around the best place, and one more to each side.
         let around = Lines::from(&before.samples, before.wide, [left as usize, top as usize]);
-        let mut near = [[0u16; WIDE]; WIDE];
-        for (to, from) in near.iter_mut().flatten().zip(
-            around
-                .iter()
-                .take(WIDE)
-                .flat_map(|line| line.get(..WIDE).unwrap_or_default()),
-        ) {
-            *to = u16::from(*from);
-        }
-        for (dx, dy) in [
-            (0, -1),
-            (-1, 0),
-            (1, 0),
-            (0, 1),
-            (-1, -1),
-            (1, -1),
-            (-1, 1),
-            (1, 1),
-        ] {
-            let first = |d: i16| if d < 0 { 0 } else { 1 };
-            let (ax, bx) = (first(dx), first(dx) + usize::from(dx != 0));
-            let rows = near.iter().skip(first(dy));
-            let pairs = rows.clone().zip(rows.skip(usize::from(dy != 0)));
-            let mut sum = 0;
-            for (line, (a, b)) in lines(block).zip(pairs) {
-                let part = |row: &[u16; WIDE], x: usize| -> [u16; BLOCK] {
-                    let part = row.get(x..).and_then(|part| part.first_chunk());
-                    part.copied().unwrap_or_default()
-                };
-                let four = [part(a, ax), part(a, bx), part(b, ax), part(b, bx)];
-                for (n, &v) in line.iter().enumerate().take(BLOCK) {
-                    let mean: u16 = four
-                        .iter()
-                        .map(|part| part.get(n).copied().unwrap_or(0))
-                        .sum();
-                    let d = i32::from(v) - i32::from((mean + 2) >> 2);
-                    sum += (d * d) as u32;
-                }
-            }
+        let sums = simd::near8(simd::level(), block, around);
+        for (sum, [dx, dy]) in sums.into_iter().zip(PLACES) {
             if sum < least {
                 (least, moved) = (sum, [2 * mx + dx, 2 * my + dy]);
             }
@@ -469,7 +400,7 @@ impl Half {
                 return;
             }
             if let Some(other) = before.place(x + to[0], y + to[1]) {
-                let sum = simd::sad(level, block, other, [BLOCK; 2], u64::from(best.1));
+                let sum = simd::sad8(level, block, other);
                 if sum < best.1 {
                     *best = (to, sum, Some(other));
                 }
@@ -477,13 +408,21 @@ impl Half {
         };
         look([0; 2], &mut best);
         look(start.map(isize::from), &mut best);
+        // Where a step found nothing better, the same one again wouldn't either.
+        let mut settled = 0;
         for step in [2isize, 2, 2, 1, 1] {
+            if step == settled {
+                continue;
+            }
             let [cx, cy] = best.0;
             for [dx, dy] in [[step, 0], [-step, 0], [0, step], [0, -step]] {
                 look([cx + dx, cy + dy], &mut best);
             }
+            if best.0 == [cx, cy] {
+                settled = step;
+            }
         }
-        let left = best.2.map(|other| squares(lines(block), lines(other)));
+        let left = best.2.map(|other| simd::squares8(level, block, other));
         (left.unwrap_or(u32::MAX), best.0.map(|v| v as i16))
     }
 }

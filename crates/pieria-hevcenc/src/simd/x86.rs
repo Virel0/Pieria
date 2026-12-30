@@ -16,6 +16,7 @@ mod blocks;
 mod interp;
 mod inverse;
 mod levels;
+mod look;
 mod offsets;
 mod quantise;
 mod transform;
@@ -53,6 +54,30 @@ pub(super) fn apart(a: &[u8], b: &[u8]) -> u32 {
 #[inline(always)]
 pub(super) fn sad(a: Lines<'_, u8>, b: Lines<'_, u8>, size: [usize; 2], most: u64) -> u32 {
     checked!(blocks::sad(a, b, size, most))
+}
+
+/// [`crate::look::sad_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn sad8(a: Lines<'_, u8>, b: Lines<'_, u8>) -> u32 {
+    checked!(look::sad8(a, b))
+}
+
+/// [`crate::look::squares_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn squares8(a: Lines<'_, u8>, b: Lines<'_, u8>) -> u32 {
+    checked!(look::squares8(a, b))
+}
+
+/// [`crate::look::near_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn near8(block: Lines<'_, u8>, around: Lines<'_, u8>) -> [u32; 8] {
+    checked!(look::near8(block, around))
+}
+
+/// [`crate::look::spread_twin`] on x86-64.
+#[inline(always)]
+pub(super) fn spread8(block: Lines<'_, u8>) -> [u32; 2] {
+    checked!(look::spread8(block))
 }
 
 /// [`crate::pixels::left_twin`] on x86-64, for bytes.

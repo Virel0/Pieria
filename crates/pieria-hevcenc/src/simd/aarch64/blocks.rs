@@ -7,9 +7,9 @@ use std::arch::aarch64::{
     vreinterpretq_u32_s32, vrhaddq_u16, vsubq_u16,
 };
 
-use super::rows::Rows;
 use super::sum_of;
 use crate::pixels::Lines;
+use crate::simd::rows::Rows;
 
 /// Eight samples of two bytes.
 #[inline]

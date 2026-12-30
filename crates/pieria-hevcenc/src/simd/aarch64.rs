@@ -15,7 +15,6 @@ mod interp;
 mod inverse;
 mod levels;
 mod offsets;
-mod rows;
 mod transform;
 
 /// Calls a function compiled for NEON.
