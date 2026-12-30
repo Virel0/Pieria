@@ -458,7 +458,12 @@ fn annex_b(data: &[u8], lengths: Option<u8>) -> Cow<'_, [u8]> {
 }
 
 fn start_coded<'a>(units: impl Iterator<Item = &'a [u8]>) -> Vec<u8> {
-    units.flat_map(|u| [&[0, 0, 1], u].concat()).collect()
+    let mut out = Vec::new();
+    for unit in units {
+        out.extend_from_slice(&[0, 0, 1]);
+        out.extend_from_slice(unit);
+    }
+    out
 }
 
 #[cfg(test)]
