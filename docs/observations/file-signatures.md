@@ -28,6 +28,9 @@ by byte. No other detector's source or signature list was read.
 
 **From files written by the format's own tools**
 
+- MPEG-4 Part 2 video without a container starts with the start code of a sequence of objects
+  (`B0`), of a layer (`20` to `2F`), or of an object (up to `1F`) with a layer's right after it
+  (`docs/observations/mpeg4-part2.md`).
 - Apple disk images end with a 512-byte block that starts with `koly` (`hdiutil create`).
 - Installer packages and XAR archives start with `xar!` (`pkgbuild`, `xar -c`).
 - Universal programs start with `CA FE BA BE` and a count of a few processors where a class

@@ -54,6 +54,9 @@ afterwards. Threads are used in two ways:
   the frame before, where all it needs of that is its motion vectors; and another worker
   reconstructs and filters the frame, handing each row of superblocks on once it is final
   (`vp9-cpu-decoder.md`).
+  MPEG-4 Part 2's pictures decode as H.264's do, each whole on a worker, which first reads the
+  picture and then rebuilds its macroblock rows, handing each on; a B-picture is read once the
+  one after it has been, whose vectors it shares (`mpeg4-part2-decoder.md`).
 - **Frame-parallel encoding,** where a codec's frames are made from their own samples: the AC-3
   and E-AC-3 encoder gathers eight frames' samples for each thread, each worker makes an equal
   run of them, and the calling thread hands the frames out in order (`ac3-encoder.md`). FLAC's

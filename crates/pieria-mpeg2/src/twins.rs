@@ -4,6 +4,7 @@
 
 use crate::block::Block;
 use crate::predict::{Target, View};
+pub use crate::quarter::Quarter;
 use crate::reconstruct::{add, residual};
 use crate::simd::{self, Dest};
 
@@ -100,15 +101,40 @@ impl Prediction<'_> {
 /// The prediction `p` forms, by the code for wider instructions (where this processor has it;
 /// else its twin again) and by its twin: `out` after each.
 pub fn predict(p: &Prediction<'_>) -> (Vec<u8>, Vec<u8>) {
+    both_ways::<false>(p)
+}
+
+/// [`predict`] with the half-sample means rounded down, as MPEG-4 Part 2 asks of some pictures.
+pub fn predict_down(p: &Prediction<'_>) -> (Vec<u8>, Vec<u8>) {
+    both_ways::<true>(p)
+}
+
+fn both_ways<const DOWN: bool>(p: &Prediction<'_>) -> (Vec<u8>, Vec<u8>) {
     let src = p.view();
     let (mut wide, mut twin) = (p.out.clone(), p.out.clone());
     let (x, y, flags) = (p.x, p.y, p.flags);
     if p.size == 16 {
-        simd::lines::<16>(&src, x, y, flags, &mut p.target(&mut wide));
-        crate::predict::width::<16>(&src, x, y, flags, &mut p.target(&mut twin));
+        simd::lines::<16, DOWN>(&src, x, y, flags, &mut p.target(&mut wide));
+        crate::predict::width::<16, DOWN>(&src, x, y, flags, &mut p.target(&mut twin));
     } else {
-        simd::lines::<8>(&src, x, y, flags, &mut p.target(&mut wide));
-        crate::predict::width::<8>(&src, x, y, flags, &mut p.target(&mut twin));
+        simd::lines::<8, DOWN>(&src, x, y, flags, &mut p.target(&mut wide));
+        crate::predict::width::<8, DOWN>(&src, x, y, flags, &mut p.target(&mut twin));
+    }
+    (wide, twin)
+}
+
+/// The prediction of `p`'s block moved `by` quarters of a sample, its flags unused, by the code for
+/// wider instructions and by its twin.
+pub fn quarter(p: &Prediction<'_>, by: Quarter) -> (Vec<u8>, Vec<u8>) {
+    let src = p.view();
+    let (mut wide, mut twin) = (p.out.clone(), p.out.clone());
+    let at = (p.x, p.y);
+    if p.size == 16 {
+        simd::quarter::<16>(&src, at, by, &mut p.target(&mut wide));
+        crate::quarter::predict::<16>(&src, at, by, &mut p.target(&mut twin));
+    } else {
+        simd::quarter::<8>(&src, at, by, &mut p.target(&mut wide));
+        crate::quarter::predict::<8>(&src, at, by, &mut p.target(&mut twin));
     }
     (wide, twin)
 }
@@ -118,18 +144,27 @@ pub fn predict(p: &Prediction<'_>) -> (Vec<u8>, Vec<u8>) {
 /// twin: their `out` after each, Cb's then Cr's. They are taken together only where they
 /// have the same place and shape, as the decoder takes them; else each on its own.
 pub fn predict_pair(cb: &Prediction<'_>, cr: &Prediction<'_>) -> [Vec<u8>; 4] {
+    pair_both_ways::<false>(cb, cr)
+}
+
+/// [`predict_pair`] with the half-sample means rounded down.
+pub fn predict_pair_down(cb: &Prediction<'_>, cr: &Prediction<'_>) -> [Vec<u8>; 4] {
+    pair_both_ways::<true>(cb, cr)
+}
+
+fn pair_both_ways<const DOWN: bool>(cb: &Prediction<'_>, cr: &Prediction<'_>) -> [Vec<u8>; 4] {
     let (cb_src, cr_src) = (cb.view(), cr.view());
     let (mut wide_cb, mut wide_cr) = (cb.out.clone(), cr.out.clone());
     let (mut twin_cb, mut twin_cr) = (cb.out.clone(), cr.out.clone());
     let (x, y, flags) = (cb.x, cb.y, cb.flags);
-    simd::lines_pair(
+    simd::lines_pair::<DOWN>(
         [&cb_src, &cr_src],
         x,
         y,
         flags,
         [&mut cb.target(&mut wide_cb), &mut cr.target(&mut wide_cr)],
     );
-    crate::predict::width::<8>(&cb_src, x, y, flags, &mut cb.target(&mut twin_cb));
-    crate::predict::width::<8>(&cr_src, x, y, flags, &mut cr.target(&mut twin_cr));
+    crate::predict::width::<8, DOWN>(&cb_src, x, y, flags, &mut cb.target(&mut twin_cb));
+    crate::predict::width::<8, DOWN>(&cr_src, x, y, flags, &mut cr.target(&mut twin_cr));
     [wide_cb, wide_cr, twin_cb, twin_cr]
 }

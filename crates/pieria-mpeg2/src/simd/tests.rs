@@ -1,4 +1,4 @@
-use crate::twins::{self, Prediction};
+use crate::twins::{self, Prediction, Quarter};
 
 /// A small linear congruential generator, so the tests need no crate.
 struct Lcg(u64);
@@ -152,5 +152,82 @@ fn paired_predictions_match_their_twin() {
         };
         let [wide_cb, wide_cr, twin_cb, twin_cr] = twins::predict_pair(&cb, &cr);
         assert_eq!((wide_cb, wide_cr), (twin_cb, twin_cr), "{i}");
+    }
+}
+
+#[test]
+fn predictions_rounded_down_match_their_twin() {
+    let mut rng = Lcg(5);
+    let plane = rng.bytes(40 * 40);
+    let mut differ = 0;
+    for i in 0..40_000 {
+        let size = if i % 2 == 0 { 16 } else { 8 };
+        let p = random_prediction(&mut rng, &plane, size);
+        let (wide, twin) = twins::predict_down(&p);
+        assert_eq!(wide, twin, "{i}");
+        differ += usize::from(twin != twins::predict(&p).1);
+        if size == 8 {
+            let other = Prediction {
+                out: rng.bytes(p.out.len()),
+                ..p.clone()
+            };
+            let [wide_cb, wide_cr, twin_cb, twin_cr] = twins::predict_pair_down(&p, &other);
+            assert_eq!((wide_cb, wide_cr), (twin_cb, twin_cr), "{i}");
+        }
+    }
+    assert!(differ > 10_000, "{differ}");
+}
+
+/// Both means of a line of ones and twos, and their lines below, by hand.
+#[test]
+fn means_round_up_or_down() {
+    let plane: Vec<u8> = [1, 2].repeat(8 * 9 + 8);
+    let p = |flags| Prediction {
+        plane: &plane,
+        width: 17,
+        height: 9,
+        field: None,
+        x: 0,
+        y: 0,
+        size: 8,
+        lines: 8,
+        flags,
+        out: vec![0; 64],
+        offset: 0,
+        stride: 8,
+    };
+    // Lines of 17 alternate: across and down, a 1 and a 2; on the diagonal, two of each.
+    for flags in [(true, false, false), (false, true, false)] {
+        assert_eq!(twins::predict(&p(flags)).0, [2; 64]);
+        assert_eq!(twins::predict_down(&p(flags)).0, [1; 64]);
+    }
+    let both = (true, true, false);
+    assert_eq!(twins::predict(&p(both)).0, [2; 64]);
+    assert_eq!(twins::predict_down(&p(both)).0, [1; 64]);
+}
+
+#[test]
+fn quarter_sample_predictions_match_their_twin() {
+    let mut rng = Lcg(6);
+    let mut plane = rng.bytes(40 * 40);
+    // Runs of black and white take the filter past both ends of a sample's range.
+    for run in plane.chunks_mut(5).step_by(3) {
+        run.fill(if run.len() > 2 && run[0] > 127 {
+            255
+        } else {
+            0
+        });
+    }
+    for i in 0..40_000_u32 {
+        let size = if i % 2 == 0 { 16 } else { 8 };
+        let p = random_prediction(&mut rng, &plane, size);
+        let by = Quarter {
+            right: (i >> 1 & 3) as u8,
+            down: (i >> 3 & 3) as u8,
+            floor: i >> 5 & 1 == 1,
+            average: i >> 6 & 1 == 1,
+        };
+        let (wide, twin) = twins::quarter(&p, by);
+        assert_eq!(wide, twin, "{i} {by:?} {} lines", p.lines);
     }
 }

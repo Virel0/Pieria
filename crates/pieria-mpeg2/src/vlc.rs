@@ -8,7 +8,7 @@
 use crate::bits::Bits;
 
 /// The longest code any table holds, in bits.
-pub(crate) const MAX_LEN: u32 = 16;
+pub const MAX_LEN: u32 = 16;
 
 /// How many leading bits the table of short codes is indexed by.
 const SHORT: u32 = 10;
@@ -31,7 +31,7 @@ struct Entry<T> {
 
 /// A code table: the values of a set of prefix-free codes of at most [`MAX_LEN`] bits.
 #[derive(Debug, Clone)]
-pub(crate) struct Vlc<T> {
+pub struct Vlc<T> {
     groups: [Group; MAX_LEN as usize],
     entries: Vec<Entry<T>>,
     /// The code of zeros alone, if the table has one.
@@ -52,7 +52,7 @@ impl<T: Copy + Default> Vlc<T> {
     /// A table of `codes`, each written as the specification prints it (`"0000 0101 01"`).
     /// The codes must be prefix-free and at most [`MAX_LEN`] bits long; the tables' tests check
     /// every table built from Annex B decodes each of its codes back.
-    pub(crate) fn new(codes: &[(&str, T)]) -> Self {
+    pub fn new(codes: &[(&str, T)]) -> Self {
         let mut groups = [Group::default(); MAX_LEN as usize];
         let mut zeros = None;
         let parsed: Vec<(u32, u32, T)> = codes
@@ -125,13 +125,13 @@ impl<T: Copy + Default> Vlc<T> {
     /// The value of the code at `bits`'s position and its length, without moving past it;
     /// `None` if no code of the table starts there.
     #[inline]
-    pub(crate) fn peek(&self, bits: &Bits<'_>) -> Option<(T, u32)> {
+    pub fn peek(&self, bits: &Bits<'_>) -> Option<(T, u32)> {
         self.lookup(bits.peek(32))
     }
 
     /// The value and length of the code at the top of `window`, the next 32 bits.
     #[inline]
-    pub(crate) fn lookup(&self, window: u32) -> Option<(T, u32)> {
+    pub fn lookup(&self, window: u32) -> Option<(T, u32)> {
         if let Some(e) = self.short.get((window >> (32 - SHORT)) as usize)
             && e.len > 0
         {
@@ -159,7 +159,7 @@ impl<T: Copy + Default> Vlc<T> {
 
     /// Reads a code and gives its value, or `None` if no code of the table starts here.
     #[inline]
-    pub(crate) fn read(&self, bits: &mut Bits<'_>) -> Option<T> {
+    pub fn read(&self, bits: &mut Bits<'_>) -> Option<T> {
         let (value, len) = self.peek(bits)?;
         bits.skip(len);
         Some(value)

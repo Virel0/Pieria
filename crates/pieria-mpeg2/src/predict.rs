@@ -5,12 +5,17 @@
 /// A plane of a reference frame, or one of its fields: its samples, where its first line
 /// starts, the distance between its lines, and its size.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct View<'a> {
-    pub(crate) data: &'a [u8],
-    pub(crate) start: usize,
-    pub(crate) stride: usize,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
+pub struct View<'a> {
+    /// The samples.
+    pub data: &'a [u8],
+    /// Where the first line starts.
+    pub start: usize,
+    /// From one line's start to the next's.
+    pub stride: usize,
+    /// Samples in a line.
+    pub width: usize,
+    /// How many lines.
+    pub height: usize,
 }
 
 impl<'a> View<'a> {
@@ -50,12 +55,17 @@ impl<'a> View<'a> {
 /// Where a prediction goes: a `width` by `height` block of `data` starting at `offset`, lines
 /// `stride` apart.
 #[derive(Debug)]
-pub(crate) struct Target<'a> {
-    pub(crate) data: &'a mut [u8],
-    pub(crate) offset: usize,
-    pub(crate) stride: usize,
-    pub(crate) width: usize,
-    pub(crate) height: usize,
+pub struct Target<'a> {
+    /// The samples it is in.
+    pub data: &'a mut [u8],
+    /// Where its first line starts.
+    pub offset: usize,
+    /// From one line's start to the next's.
+    pub stride: usize,
+    /// Samples in a line.
+    pub width: usize,
+    /// How many lines.
+    pub height: usize,
 }
 
 /// Predicts `target` from `src` at (x, y) moved by `vector` in half samples, putting the
@@ -81,8 +91,8 @@ pub(crate) fn predict(
     }
     let (x, y) = (x as usize, y as usize);
     match t.width {
-        16 => crate::simd::lines::<16>(src, x, y, (hx, hy, average), t),
-        8 => crate::simd::lines::<8>(src, x, y, (hx, hy, average), t),
+        16 => crate::simd::lines::<16, false>(src, x, y, (hx, hy, average), t),
+        8 => crate::simd::lines::<8, false>(src, x, y, (hx, hy, average), t),
         _ => edges(src, x as isize, y as isize, (hx, hy), t, average),
     }
 }
@@ -112,13 +122,14 @@ pub(crate) fn predict_pair(
         return;
     }
     let (vx, vy) = (vx as usize, vy as usize);
-    crate::simd::lines_pair(src, vx, vy, (hx, hy, average), [cb, cr]);
+    crate::simd::lines_pair::<false>(src, vx, vy, (hx, hy, average), [cb, cr]);
 }
 
 /// The prediction of a block `W` samples wide where every sample it reads is inside the plane,
-/// by [`lines`] for the half-sample flags and averaging: the twin of `crate::simd::lines`.
+/// by [`lines`] for the half-sample flags and averaging, its half-sample means rounded up or, with
+/// `DOWN`, down as only MPEG-4 Part 2 has them: the twin of `crate::simd::lines`.
 #[inline]
-pub(crate) fn width<const W: usize>(
+pub(crate) fn width<const W: usize, const DOWN: bool>(
     src: &View<'_>,
     x: usize,
     y: usize,
@@ -126,20 +137,20 @@ pub(crate) fn width<const W: usize>(
     t: &mut Target<'_>,
 ) {
     match flags {
-        (false, false, false) => lines::<W, false, false, false>(src, x, y, t),
-        (true, false, false) => lines::<W, true, false, false>(src, x, y, t),
-        (false, true, false) => lines::<W, false, true, false>(src, x, y, t),
-        (true, true, false) => lines::<W, true, true, false>(src, x, y, t),
-        (false, false, true) => lines::<W, false, false, true>(src, x, y, t),
-        (true, false, true) => lines::<W, true, false, true>(src, x, y, t),
-        (false, true, true) => lines::<W, false, true, true>(src, x, y, t),
-        (true, true, true) => lines::<W, true, true, true>(src, x, y, t),
+        (false, false, false) => lines::<W, DOWN, false, false, false>(src, x, y, t),
+        (true, false, false) => lines::<W, DOWN, true, false, false>(src, x, y, t),
+        (false, true, false) => lines::<W, DOWN, false, true, false>(src, x, y, t),
+        (true, true, false) => lines::<W, DOWN, true, true, false>(src, x, y, t),
+        (false, false, true) => lines::<W, DOWN, false, false, true>(src, x, y, t),
+        (true, false, true) => lines::<W, DOWN, true, false, true>(src, x, y, t),
+        (false, true, true) => lines::<W, DOWN, false, true, true>(src, x, y, t),
+        (true, true, true) => lines::<W, DOWN, true, true, true>(src, x, y, t),
     }
 }
 
 /// The prediction where every sample it reads is inside the plane, a line at a time.
 #[inline]
-fn lines<const W: usize, const HX: bool, const HY: bool, const AVG: bool>(
+fn lines<const W: usize, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
     src: &View<'_>,
     x: usize,
     y: usize,
@@ -147,6 +158,7 @@ fn lines<const W: usize, const HX: bool, const HY: bool, const AVG: bool>(
 ) {
     // Each line reads W samples, and the one after them for a half-sample position across.
     let next = usize::from(HX);
+    let up = u16::from(!DOWN);
     let below = if HY { src.stride } else { 0 };
     for j in 0..t.height {
         let a = src.start + (y + j) * src.stride + x;
@@ -168,9 +180,9 @@ fn lines<const W: usize, const HX: bool, const HY: bool, const AVG: bool>(
             let (a, b, c, d) = (u16::from(a), u16::from(b), u16::from(c), u16::from(d));
             *l = match (HX, HY) {
                 (false, false) => a as u8,
-                (true, false) => ((a + b + 1) >> 1) as u8,
-                (false, true) => ((a + c + 1) >> 1) as u8,
-                (true, true) => ((a + b + c + d + 2) >> 2) as u8,
+                (true, false) => ((a + b + up) >> 1) as u8,
+                (false, true) => ((a + c + up) >> 1) as u8,
+                (true, true) => ((a + b + c + d + 1 + up) >> 2) as u8,
             };
         }
         let d = t.offset + j * t.stride;

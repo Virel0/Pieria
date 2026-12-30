@@ -4,58 +4,39 @@
 
 use std::arch::aarch64::{
     uint8x16_t, uint16x8_t, vaddl_high_u8, vaddl_u8, vaddq_u16, vcombine_u8, vdup_n_u8, vdupq_n_u8,
-    vget_low_u8, vgetq_lane_u64, vld1_u8, vld1q_u8, vreinterpretq_u64_u8, vrhaddq_u8, vrshrn_n_u16,
+    vdupq_n_u16, vget_high_u8, vget_lane_u64, vget_low_u8, vhaddq_u8, vld1_u8, vld1q_u8,
+    vreinterpret_u64_u8, vreinterpretq_p128_u8, vrhaddq_u8, vrshrn_n_u16, vshrn_n_u16,
 };
 
 use crate::predict::{Target, View};
+use crate::simd::rows::Rows;
 
-/// `W` samples (8 or 16) from `data` at `at`, in the low lanes, or zeros if `data` doesn't
-/// hold them.
+/// The samples of `line`, 8 or 16, in the low lanes.
 #[inline]
 #[target_feature(enable = "neon")]
-fn load<const W: usize>(data: &[u8], at: usize) -> uint8x16_t {
-    match data.get(at..at + W) {
-        // SAFETY: reads 16 bytes from a slice just found to hold them.
-        Some(v) if W == 16 => unsafe { vld1q_u8(v.as_ptr()) },
-        // SAFETY: reads 8 bytes from a slice just found to hold them.
-        Some(v) => unsafe { vcombine_u8(vld1_u8(v.as_ptr()), vdup_n_u8(0)) },
-        None => vdupq_n_u8(0),
+pub(super) fn load<const W: usize>(line: [u8; W]) -> uint8x16_t {
+    if let Some(v) = line.first_chunk::<16>() {
+        // SAFETY: `v` holds the 16 samples this reads.
+        unsafe { vld1q_u8(v.as_ptr()) }
+    } else if let Some(v) = line.first_chunk::<8>() {
+        // SAFETY: `v` holds the 8 samples this reads.
+        unsafe { vcombine_u8(vld1_u8(v.as_ptr()), vdup_n_u8(0)) }
+    } else {
+        vdupq_n_u8(0)
     }
 }
 
-/// The low `W` lanes of `v` into `out`, which holds `W` samples.
+/// The low `W` lanes of `v`, 8 or 16.
 #[inline]
 #[target_feature(enable = "neon")]
-fn store<const W: usize>(v: uint8x16_t, out: &mut [u8]) {
-    let v = vreinterpretq_u64_u8(v);
-    let (low, high) = out.split_at_mut(8.min(out.len()));
-    if let Some(low) = low.first_chunk_mut::<8>() {
-        *low = vgetq_lane_u64::<0>(v).to_le_bytes();
+pub(super) fn low<const W: usize>(v: uint8x16_t) -> [u8; W] {
+    let mut out = [0; W];
+    if let Some(out) = out.first_chunk_mut::<16>() {
+        *out = vreinterpretq_p128_u8(v).to_le_bytes();
+    } else if let Some(out) = out.first_chunk_mut::<8>() {
+        *out = vget_lane_u64::<0>(vreinterpret_u64_u8(vget_low_u8(v))).to_le_bytes();
     }
-    if W == 16
-        && let Some(high) = high.first_chunk_mut::<8>()
-    {
-        *high = vgetq_lane_u64::<1>(v).to_le_bytes();
-    }
-}
-
-/// `W` samples (8 or 16) from `read` at `at`, in the low lanes.
-///
-/// # Safety
-///
-/// `read` must hold `at + W` samples.
-#[inline]
-#[target_feature(enable = "neon")]
-unsafe fn load_at<const W: usize>(read: &[u8], at: usize) -> uint8x16_t {
-    // SAFETY: the caller made sure `read` holds `at + W` samples, all this reads.
-    unsafe {
-        let p = read.as_ptr().add(at);
-        if W == 16 {
-            vld1q_u8(p)
-        } else {
-            vcombine_u8(vld1_u8(p), vdup_n_u8(0))
-        }
-    }
+    out
 }
 
 /// The sums of `a`'s and `b`'s samples in 16 bits: lanes 0 to 7, then 8 to 15.
@@ -68,61 +49,89 @@ fn pair(a: uint8x16_t, b: uint8x16_t) -> [uint16x8_t; 2] {
     ]
 }
 
-/// `(a + b + c + d + 2) >> 2` in each lane, from the sums [`pair`] gives of `a` and `b`, and of
+/// `(a + b + c + d + 2) >> 2` in each lane, or with `DOWN` a 1 for the 2, from the sums [`pair`] gives of `a` and `b`, and of
 /// `c` and `d`.
 #[inline]
 #[target_feature(enable = "neon")]
-fn mean_pairs([a, b]: [uint16x8_t; 2], [c, d]: [uint16x8_t; 2]) -> uint8x16_t {
-    vcombine_u8(
-        vrshrn_n_u16::<2>(vaddq_u16(a, c)),
-        vrshrn_n_u16::<2>(vaddq_u16(b, d)),
-    )
+fn mean_pairs<const DOWN: bool>([a, b]: [uint16x8_t; 2], [c, d]: [uint16x8_t; 2]) -> uint8x16_t {
+    let (low, high) = (vaddq_u16(a, c), vaddq_u16(b, d));
+    if DOWN {
+        let one = vdupq_n_u16(1);
+        let quarter = |s| vshrn_n_u16::<2>(vaddq_u16(s, one));
+        vcombine_u8(quarter(low), quarter(high))
+    } else {
+        vcombine_u8(vrshrn_n_u16::<2>(low), vrshrn_n_u16::<2>(high))
+    }
+}
+
+/// `(a + b + 1) >> 1` in each lane, or with `DOWN` `(a + b) >> 1`.
+#[inline]
+#[target_feature(enable = "neon")]
+fn mean<const DOWN: bool>(a: uint8x16_t, b: uint8x16_t) -> uint8x16_t {
+    if DOWN {
+        vhaddq_u8(a, b)
+    } else {
+        vrhaddq_u8(a, b)
+    }
 }
 
 /// The lines of a prediction, `height` of them, each made by `put` from the samples `load`
-/// gives at an offset from the first line's: with a half-sample position down, each line's
-/// samples, or their sums across, serve as the next line's top.
+/// gives of a line, those a sample to the right where it is told so: with a half-sample position
+/// down, each line's samples, or their sums across, serve as the next line's top.
 #[inline]
 #[target_feature(enable = "neon")]
-fn each<const HX: bool, const HY: bool>(
+fn each<const DOWN: bool, const HX: bool, const HY: bool>(
     height: usize,
-    stride: usize,
-    load: impl Fn(usize) -> uint8x16_t,
+    load: impl Fn(usize, bool) -> uint8x16_t,
     mut put: impl FnMut(usize, uint8x16_t),
 ) {
-    let below = if HY { stride } else { 0 };
     match (HX, HY) {
         (false, true) => {
-            let mut top = load(0);
+            let mut top = load(0, false);
             for j in 0..height {
-                let bottom = load(j * stride + below);
-                put(j, vrhaddq_u8(top, bottom));
+                let bottom = load(j + 1, false);
+                put(j, mean::<DOWN>(top, bottom));
                 top = bottom;
             }
         }
         (true, true) => {
-            let mut top = pair(load(0), load(1));
+            let mut top = pair(load(0, false), load(0, true));
             for j in 0..height {
-                let a = j * stride + below;
-                let bottom = pair(load(a), load(a + 1));
-                put(j, mean_pairs(top, bottom));
+                let bottom = pair(load(j + 1, false), load(j + 1, true));
+                put(j, mean_pairs::<DOWN>(top, bottom));
                 top = bottom;
             }
         }
         _ => {
             for j in 0..height {
-                let a = j * stride;
-                let p = load(a);
-                put(j, if HX { vrhaddq_u8(p, load(a + 1)) } else { p });
+                let p = load(j, false);
+                put(
+                    j,
+                    if HX {
+                        mean::<DOWN>(p, load(j, true))
+                    } else {
+                        p
+                    },
+                );
             }
         }
     }
 }
 
-/// How many samples a prediction `height` lines of `W` reads from its first: `height - 1`
-/// lines of `stride`, and one more line and sample for half-sample positions.
-fn span<const W: usize>(height: usize, stride: usize, (hx, hy): (bool, bool)) -> usize {
-    height.saturating_sub(1) * stride + if hy { stride } else { 0 } + usize::from(hx) + W
+/// The lines a prediction `height` lines high reads from (x, y) of `src`, one more for a half-sample
+/// position down (`hy`), and the same a sample to the right for one across (`hx`), if they are
+/// all in the plane.
+#[inline(always)]
+fn read<'a, const W: usize>(
+    src: &View<'a>,
+    (x, y): (usize, usize),
+    height: usize,
+    (hx, hy): (bool, bool),
+) -> Option<[Rows<'a, W>; 2]> {
+    let first = src.start + y * src.stride + x;
+    let count = height + usize::from(hy);
+    let from = |first| Rows::over(src.data, first, src.stride, count);
+    Some([from(first)?, from(first + usize::from(hx))?])
 }
 
 /// `crate::predict::width` for blocks `W` samples wide, the flags fixed. Every sample read is
@@ -130,34 +139,29 @@ fn span<const W: usize>(height: usize, stride: usize, (hx, hy): (bool, bool)) ->
 /// aren't, the twin does the work, stopping where it stops.
 #[inline]
 #[target_feature(enable = "neon")]
-fn lines<const W: usize, const HX: bool, const HY: bool, const AVG: bool>(
+fn lines<const W: usize, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
     src: &View<'_>,
     x: usize,
     y: usize,
     t: &mut Target<'_>,
 ) {
-    let first = src.start + y * src.stride + x;
-    let span = span::<W>(t.height, src.stride, (HX, HY));
-    let ends = t.offset + t.height.saturating_sub(1) * t.stride + W;
-    let (Some(read), true) = (src.data.get(first..first + span), ends <= t.data.len()) else {
-        crate::predict::width::<W>(src, x, y, (HX, HY, AVG), t);
+    let (Some([near, next]), Some(mut out)) = (
+        read::<W>(src, (x, y), t.height, (HX, HY)),
+        Rows::<W, &mut [u8]>::new(t.data, t.offset, t.stride, t.height),
+    ) else {
+        crate::predict::width::<W, DOWN>(src, x, y, (HX, HY, AVG), t);
         return;
     };
-    // SAFETY: line j < height reads from `j * src.stride` to at most
-    // `j * src.stride + below + next + W`, at most `span`, `read`'s length.
-    let from = |a: usize| unsafe { load_at::<W>(read, a) };
+    let from = |j: usize, right: bool| load(if right { next.row(j) } else { near.row(j) });
     let put = |j: usize, line: uint8x16_t| {
-        let d = t.offset + j * t.stride;
-        if let Some(out) = t.data.get_mut(d..d + W) {
-            let line = if AVG {
-                vrhaddq_u8(load::<W>(out, 0), line)
-            } else {
-                line
-            };
-            store::<W>(line, out);
-        }
+        let line = if AVG {
+            vrhaddq_u8(load(out.row(j)), line)
+        } else {
+            line
+        };
+        out.put(j, low(line));
     };
-    each::<HX, HY>(t.height, src.stride, from, put);
+    each::<DOWN, HX, HY>(t.height, from, put);
 }
 
 /// `crate::predict::width` for two blocks 8 samples wide at the same place in two planes of
@@ -165,62 +169,55 @@ fn lines<const W: usize, const HX: bool, const HY: bool, const AVG: bool>(
 /// a read or a line's place isn't in its plane, the twin does the work for each plane.
 #[inline]
 #[target_feature(enable = "neon")]
-fn lines_pair<const HX: bool, const HY: bool, const AVG: bool>(
+fn lines_pair<const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
     [cb_src, cr_src]: [&View<'_>; 2],
     x: usize,
     y: usize,
     [cb_t, cr_t]: [&mut Target<'_>; 2],
 ) {
-    let first = cb_src.start + y * cb_src.stride + x;
-    let span = span::<8>(cb_t.height, cb_src.stride, (HX, HY));
-    let ends = cb_t.offset + cb_t.height.saturating_sub(1) * cb_t.stride + 8;
     let same = cb_src.start == cr_src.start
         && cb_src.stride == cr_src.stride
         && (cb_t.offset, cb_t.stride, cb_t.height) == (cr_t.offset, cr_t.stride, cr_t.height);
-    let reads = (
-        cb_src.data.get(first..first + span),
-        cr_src.data.get(first..first + span),
+    let height = cb_t.height;
+    let reads = [cb_src, cr_src].map(|src| read::<8>(src, (x, y), height, (HX, HY)));
+    let writes = (
+        Rows::<8, &mut [u8]>::new(cb_t.data, cb_t.offset, cb_t.stride, height),
+        Rows::<8, &mut [u8]>::new(cr_t.data, cr_t.offset, cr_t.stride, height),
     );
-    let fits = ends <= cb_t.data.len() && ends <= cr_t.data.len();
-    let ((Some(cb), Some(cr)), true) = (reads, same && fits) else {
-        crate::predict::width::<8>(cb_src, x, y, (HX, HY, AVG), cb_t);
-        crate::predict::width::<8>(cr_src, x, y, (HX, HY, AVG), cr_t);
+    let ([Some(cb), Some(cr)], (Some(mut to_cb), Some(mut to_cr)), true) = (reads, writes, same)
+    else {
+        crate::predict::width::<8, DOWN>(cb_src, x, y, (HX, HY, AVG), cb_t);
+        crate::predict::width::<8, DOWN>(cr_src, x, y, (HX, HY, AVG), cr_t);
         return;
     };
-    // SAFETY: line j < height reads from `j * stride` to at most
-    // `j * stride + below + next + 8` of each plane, at most `span`, each read's length.
-    let from = |a: usize| unsafe {
-        vcombine_u8(
-            vget_low_u8(load_at::<8>(cb, a)),
-            vget_low_u8(load_at::<8>(cr, a)),
-        )
+    let ([cb, cb_next], [cr, cr_next]) = (cb, cr);
+    let from = |j: usize, right: bool| {
+        let (cb, cr) = if right {
+            (cb_next.row(j), cr_next.row(j))
+        } else {
+            (cb.row(j), cr.row(j))
+        };
+        vcombine_u8(vget_low_u8(load(cb)), vget_low_u8(load(cr)))
     };
     let put = |j: usize, line: uint8x16_t| {
-        let d = cb_t.offset + j * cb_t.stride;
-        if let (Some(b), Some(r)) = (cb_t.data.get_mut(d..d + 8), cr_t.data.get_mut(d..d + 8)) {
-            let v = if AVG {
-                vrhaddq_u8(
-                    vcombine_u8(vget_low_u8(load::<8>(b, 0)), vget_low_u8(load::<8>(r, 0))),
-                    line,
-                )
-            } else {
-                line
-            };
-            let (low, high) = (
-                vgetq_lane_u64::<0>(vreinterpretq_u64_u8(v)),
-                vgetq_lane_u64::<1>(vreinterpretq_u64_u8(v)),
+        let line = if AVG {
+            let held = vcombine_u8(
+                vget_low_u8(load(to_cb.row(j))),
+                vget_low_u8(load(to_cr.row(j))),
             );
-            if let (Some(b), Some(r)) = (b.first_chunk_mut::<8>(), r.first_chunk_mut::<8>()) {
-                (*b, *r) = (low.to_le_bytes(), high.to_le_bytes());
-            }
-        }
+            vrhaddq_u8(held, line)
+        } else {
+            line
+        };
+        to_cb.put(j, low(line));
+        to_cr.put(j, low(vcombine_u8(vget_high_u8(line), vget_low_u8(line))));
     };
-    each::<HX, HY>(cb_t.height, cb_src.stride, from, put);
+    each::<DOWN, HX, HY>(height, from, put);
 }
 
 /// [`lines_pair`] for the flags.
 #[target_feature(enable = "neon")]
-pub(super) fn width_pair(
+pub(super) fn width_pair<const DOWN: bool>(
     src: [&View<'_>; 2],
     x: usize,
     y: usize,
@@ -228,20 +225,20 @@ pub(super) fn width_pair(
     t: [&mut Target<'_>; 2],
 ) {
     match flags {
-        (false, false, false) => lines_pair::<false, false, false>(src, x, y, t),
-        (true, false, false) => lines_pair::<true, false, false>(src, x, y, t),
-        (false, true, false) => lines_pair::<false, true, false>(src, x, y, t),
-        (true, true, false) => lines_pair::<true, true, false>(src, x, y, t),
-        (false, false, true) => lines_pair::<false, false, true>(src, x, y, t),
-        (true, false, true) => lines_pair::<true, false, true>(src, x, y, t),
-        (false, true, true) => lines_pair::<false, true, true>(src, x, y, t),
-        (true, true, true) => lines_pair::<true, true, true>(src, x, y, t),
+        (false, false, false) => lines_pair::<DOWN, false, false, false>(src, x, y, t),
+        (true, false, false) => lines_pair::<DOWN, true, false, false>(src, x, y, t),
+        (false, true, false) => lines_pair::<DOWN, false, true, false>(src, x, y, t),
+        (true, true, false) => lines_pair::<DOWN, true, true, false>(src, x, y, t),
+        (false, false, true) => lines_pair::<DOWN, false, false, true>(src, x, y, t),
+        (true, false, true) => lines_pair::<DOWN, true, false, true>(src, x, y, t),
+        (false, true, true) => lines_pair::<DOWN, false, true, true>(src, x, y, t),
+        (true, true, true) => lines_pair::<DOWN, true, true, true>(src, x, y, t),
     }
 }
 
 /// `crate::predict::width` with NEON.
 #[target_feature(enable = "neon")]
-pub(super) fn width<const W: usize>(
+pub(super) fn width<const W: usize, const DOWN: bool>(
     src: &View<'_>,
     x: usize,
     y: usize,
@@ -249,13 +246,13 @@ pub(super) fn width<const W: usize>(
     t: &mut Target<'_>,
 ) {
     match flags {
-        (false, false, false) => lines::<W, false, false, false>(src, x, y, t),
-        (true, false, false) => lines::<W, true, false, false>(src, x, y, t),
-        (false, true, false) => lines::<W, false, true, false>(src, x, y, t),
-        (true, true, false) => lines::<W, true, true, false>(src, x, y, t),
-        (false, false, true) => lines::<W, false, false, true>(src, x, y, t),
-        (true, false, true) => lines::<W, true, false, true>(src, x, y, t),
-        (false, true, true) => lines::<W, false, true, true>(src, x, y, t),
-        (true, true, true) => lines::<W, true, true, true>(src, x, y, t),
+        (false, false, false) => lines::<W, DOWN, false, false, false>(src, x, y, t),
+        (true, false, false) => lines::<W, DOWN, true, false, false>(src, x, y, t),
+        (false, true, false) => lines::<W, DOWN, false, true, false>(src, x, y, t),
+        (true, true, false) => lines::<W, DOWN, true, true, false>(src, x, y, t),
+        (false, false, true) => lines::<W, DOWN, false, false, true>(src, x, y, t),
+        (true, false, true) => lines::<W, DOWN, true, false, true>(src, x, y, t),
+        (false, true, true) => lines::<W, DOWN, false, true, true>(src, x, y, t),
+        (true, true, true) => lines::<W, DOWN, true, true, true>(src, x, y, t),
     }
 }

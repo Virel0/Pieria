@@ -266,7 +266,7 @@ const KINDS: &[(Kind, Group, &[&str])] = &[
     (Kind::Asf, Group::Media, &["wmv", "wma", "asf"]),
     (Kind::Flv, Group::Media, &["flv", "f4v"]),
     (Kind::Ivf, Group::Media, &["ivf"]),
-    (Kind::VideoStream, Group::Media, &["h264", "264", "avc", "h265", "265", "hevc", "m1v", "m2v", "mpv", "mpg", "mpeg", "vc1", "obu", "av1"]),
+    (Kind::VideoStream, Group::Media, &["h264", "264", "avc", "h265", "265", "hevc", "m1v", "m2v", "m4v", "mpv", "mpg", "mpeg", "vc1", "obu", "av1"]),
     (Kind::Flac, Group::Media, &["flac"]),
     (Kind::Wave, Group::Media, &["wav", "wave", "w64", "bw64", "rf64"]),
     (Kind::Aiff, Group::Media, &["aiff", "aif", "aifc"]),

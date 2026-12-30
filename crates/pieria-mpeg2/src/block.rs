@@ -79,6 +79,50 @@ impl Block {
         }
     }
 
+    /// Puts each value of `coefficients` at its place, 0 to 63, which holds nothing yet, and notes what
+    /// [`Block::note`] would, a zero's row and column too.
+    #[inline(always)]
+    pub(crate) fn fill(&mut self, coefficients: impl Iterator<Item = (u8, i32)>) {
+        let (mut rows, mut cols, mut sum) = (u32::from(self.rows), u32::from(self.cols), self.sum);
+        let list = self.list.get_mut(self.count..).unwrap_or_default();
+        let mut count = 0;
+        for (l, (at, value)) in list.iter_mut().zip(coefficients) {
+            let at = at % 64;
+            *l = at;
+            if let Some(f) = self.f.get_mut(usize::from(at)) {
+                *f = value;
+            }
+            rows |= 1 << (at / 8);
+            cols |= 1 << (at % 8);
+            sum += value.abs();
+            count += 1;
+        }
+        self.count += count;
+        (self.rows, self.cols, self.sum) = (rows as u8, cols as u8, sum);
+    }
+
+    /// Flips the lowest bit of the coefficient at (7, 7).
+    pub(crate) fn flip_last(&mut self) {
+        if let Some(f) = self.f.last_mut() {
+            let listed = *f != 0;
+            *f ^= 1;
+            if !listed {
+                self.list(63);
+            }
+        }
+    }
+
+    /// The same where [`Block::fill`] may have listed a zero there.
+    pub(crate) fn flip_last_filled(&mut self) {
+        let listed = self.list.get(..self.count).unwrap_or_default();
+        if !listed.contains(&63) {
+            self.list(63);
+        }
+        if let Some(f) = self.f.last_mut() {
+            *f ^= 1;
+        }
+    }
+
     /// A block of `coefficients`, each a place and a value, listed in the order given as reading
     /// them would: values saturated to [-2048, 2047], a place's second value passed over, and
     /// zeros not listed but at (7, 7), where mismatch control can leave one.
@@ -104,7 +148,7 @@ impl Block {
 
     /// Notes the rows and columns that hold a coefficient and their magnitudes' sum, from the
     /// list.
-    fn note(&mut self) {
+    pub(crate) fn note(&mut self) {
         let (mut rows, mut cols, mut sum) = (0u8, 0u8, 0);
         for &at in self.list.get(..self.count).unwrap_or_default() {
             let f = self.f.get(usize::from(at)).copied().unwrap_or(0);
@@ -357,14 +401,8 @@ fn put<const MPEG1: bool>(n: usize, level: i32, intra: bool, notes: &mut Notes, 
 /// Mismatch control (7.4.4): if the coefficients sum to an even number, the lowest bit of
 /// `F[7][7]` is toggled. Only the sum's lowest bit matters, which `parity` holds.
 fn mismatch(parity: i32, out: &mut Block) {
-    if parity & 1 == 0
-        && let Some(last) = out.f.last_mut()
-    {
-        let was = *last;
-        *last ^= 1;
-        if was == 0 {
-            out.list(63);
-        }
+    if parity & 1 == 0 {
+        out.flip_last();
     }
 }
 

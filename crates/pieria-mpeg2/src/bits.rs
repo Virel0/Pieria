@@ -18,7 +18,7 @@ fn load(data: &[u8], at: usize) -> u64 {
 
 /// Reads data most significant bit first.
 #[derive(Debug, Clone)]
-pub(crate) struct Bits<'a> {
+pub struct Bits<'a> {
     data: &'a [u8],
     /// Bits read so far.
     pos: usize,
@@ -28,7 +28,7 @@ pub(crate) struct Bits<'a> {
 
 impl<'a> Bits<'a> {
     /// A reader at the first bit of `data`.
-    pub(crate) fn new(data: &'a [u8]) -> Self {
+    pub fn new(data: &'a [u8]) -> Self {
         Self {
             data,
             pos: 0,
@@ -37,18 +37,18 @@ impl<'a> Bits<'a> {
     }
 
     /// How many bits have been read.
-    pub(crate) fn position(&self) -> usize {
+    pub fn position(&self) -> usize {
         self.pos
     }
 
     /// Whether reads went past the data's end.
-    pub(crate) fn overrun(&self) -> bool {
+    pub fn overrun(&self) -> bool {
         self.pos > self.len
     }
 
     /// The next `n` bits, 0 to 32, without moving past them; zeros past the end.
     #[inline]
-    pub(crate) fn peek(&self, n: u32) -> u32 {
+    pub fn peek(&self, n: u32) -> u32 {
         let aligned = load(self.data, self.pos / 8) << (self.pos % 8);
         // Two shifts, so that n = 0 needs no shift by 64.
         ((aligned >> 1) >> (63 - (n.min(32) & 63))) as u32
@@ -56,13 +56,13 @@ impl<'a> Bits<'a> {
 
     /// Moves past `n` bits, even past the end (see [`Bits::overrun`]).
     #[inline]
-    pub(crate) fn skip(&mut self, n: u32) {
+    pub fn skip(&mut self, n: u32) {
         self.pos = self.pos.saturating_add(n as usize);
     }
 
     /// Reads `n` bits, 0 to 32.
     #[inline]
-    pub(crate) fn read(&mut self, n: u32) -> u32 {
+    pub fn read(&mut self, n: u32) -> u32 {
         let v = self.peek(n);
         self.skip(n);
         v
@@ -70,7 +70,7 @@ impl<'a> Bits<'a> {
 
     /// Reads one bit.
     #[inline]
-    pub(crate) fn bit(&mut self) -> bool {
+    pub fn bit(&mut self) -> bool {
         self.read(1) == 1
     }
 }
@@ -80,7 +80,7 @@ impl<'a> Bits<'a> {
 /// takes a shift to see and a shift to move past. It reads exactly what [`Bits`] would, zeros
 /// past the end included, and hands its position back with [`Window::finish`].
 #[derive(Debug)]
-pub(crate) struct Window<'a> {
+pub struct Window<'a> {
     data: &'a [u8],
     pos: usize,
     /// The bits from `pos` on, most significant first.
@@ -92,7 +92,7 @@ pub(crate) struct Window<'a> {
 impl<'a> Window<'a> {
     /// A window at `bits`'s position.
     #[inline]
-    pub(crate) fn new(bits: &Bits<'a>) -> Self {
+    pub fn new(bits: &Bits<'a>) -> Self {
         Self {
             data: bits.data,
             pos: bits.pos,
@@ -103,7 +103,7 @@ impl<'a> Window<'a> {
 
     /// The next 32 bits, zeros past the end.
     #[inline(always)]
-    pub(crate) fn peek(&mut self) -> u32 {
+    pub fn peek(&mut self) -> u32 {
         if self.have < 32 {
             let shift = (self.pos % 8) as u32;
             self.word = load(self.data, self.pos / 8) << shift;
@@ -114,7 +114,7 @@ impl<'a> Window<'a> {
 
     /// Moves past `n` bits, at most what the last [`Window::peek`] showed.
     #[inline(always)]
-    pub(crate) fn skip(&mut self, n: u32) {
+    pub fn skip(&mut self, n: u32) {
         let n = n.min(32);
         self.word <<= n;
         self.have -= n.min(self.have);
@@ -123,7 +123,7 @@ impl<'a> Window<'a> {
 
     /// Reads `n` bits, 0 to 32.
     #[inline(always)]
-    pub(crate) fn read(&mut self, n: u32) -> u32 {
+    pub fn read(&mut self, n: u32) -> u32 {
         let v = ((u64::from(self.peek()) << 32) >> 1 >> (63 - (n.min(32) & 63))) as u32;
         self.skip(n);
         v
@@ -131,7 +131,7 @@ impl<'a> Window<'a> {
 
     /// Puts the position reached back into `bits`.
     #[inline]
-    pub(crate) fn finish(self, bits: &mut Bits<'a>) {
+    pub fn finish(self, bits: &mut Bits<'a>) {
         bits.pos = self.pos;
     }
 }
