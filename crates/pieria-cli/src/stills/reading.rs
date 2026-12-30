@@ -36,6 +36,7 @@ pub(crate) enum Codec {
     Vp9,
     Mpeg2,
     Mpeg4,
+    Vc1,
 }
 
 /// One coded frame, as the container stores it.
@@ -116,10 +117,11 @@ fn codec(named: &pieria_probe::Codec) -> Result<Codec, Failure> {
         // One decoder takes both.
         pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
         pieria_probe::Codec::Mpeg4Part2 => Codec::Mpeg4,
+        pieria_probe::Codec::Vc1 => Codec::Vc1,
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from H.264, H.265, AV1, VP8, VP9, MPEG-1, MPEG-2 and MPEG-4 Part 2 video",
+                "stills come from H.264, H.265, AV1, VP8, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2 and VC-1 video",
             ));
         }
     })
@@ -170,7 +172,7 @@ pub(crate) fn open_video(
         }
         Container::MpegTs => {
             let ts = pieria_ts::read(&file, limits).map_err(failure)?;
-            let (pid, first) = ts_video(&ts, stream.id)?;
+            let (pid, first) = ts_video(&ts, codec, stream.id)?;
             (Kind::Ts(Box::new(ts), pid, first), ticks_ns(first))
         }
         Container::MpegPs => {
@@ -429,6 +431,7 @@ impl Opened {
                 Codec::H264 => pieria_headers::h264::starts_keyframe(&p.data),
                 Codec::H265 => pieria_headers::hevc::starts_keyframe(&p.data),
                 Codec::Mpeg2 => pieria_headers::mpeg2::starts_keyframe(&p.data),
+                Codec::Vc1 => pieria_headers::vc1::starts_keyframe(&p.data),
                 Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::Mpeg4 => false,
             };
             each(Coded {

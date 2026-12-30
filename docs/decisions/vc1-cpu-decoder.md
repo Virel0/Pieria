@@ -38,20 +38,23 @@ interlaced field pictures, and pictures coded at a smaller size (`RESPIC` other 
 - **Threads** (`threads.md`): anchors decode on the calling thread, B pictures on up to two
   workers by default; every thread count gives the same pictures.
 - **Commands:** `gpu-decode --api cpu` and `--api auto` decode VC-1 on the processor from an
-  elementary stream (`*.vc1`, or one that starts with a sequence header) and from Matroska,
-  MP4 and ASF; `transcode`'s `auto` sends the Simple and Main profiles there, and the Advanced
-  profile wherever NVDEC isn't used (`transcode.md`).
+  elementary stream (`*.vc1`, or one that starts with a sequence header), Matroska and ASF;
+  `trickplay` and `black-frames` from Matroska, ASF and transport streams; `transcode`'s
+  `auto` sends the Simple and Main profiles there, and the Advanced profile wherever NVDEC
+  isn't used (`transcode.md`), from Matroska, ASF and transport streams. A transport stream's
+  VC-1 is its units after their start codes, sequence and entry-point headers among them.
 
 Why: without a GPU nothing in Pieria decoded VC-1, the codec of many Blu-ray discs and of
 WMV 9 files, so a host kept ffmpeg for it; and the GPUs' decoders aren't all exact
-(`gpu-vc1-decode.md`). The two Simple and Main profile streams, the interlaced Advanced
-profile stream at hand (1080 lines, 725 frames) and 80 frames of another decode bit for bit as
-ffmpeg decodes them, as do 39 of 46 streams the tests write, which cover what those don't:
-the Advanced profile's progressive pictures, B pictures in every profile, overlap smoothing,
-slices and each `DQUANT` profile. On the seven others ffmpeg departs from the standard's text.
-Field pictures wait for a later change: the two samples hold six such frames between them.
-On three threads the interlaced stream decodes in 0.8 of ffmpeg's wall time and 0.6 of its
-memory; on one thread it takes 1.9 times ffmpeg's time, so the speed half of
-`speed-and-memory.md` isn't met there yet (`docs/benchmarks/2026-12-30-vc1-cpu.md`).
+(`gpu-vc1-decode.md`). The two Simple and Main profile streams at hand (595 pictures each),
+the interlaced Advanced profile stream (1080 lines, 725 frames) and the 30 frames before
+another's first field pictures decode bit for bit as ffmpeg decodes them, as do 39 of 46
+streams the tests write, which cover what those don't: the Advanced profile's progressive
+pictures, B pictures in every profile, overlap smoothing, slices and each `DQUANT` profile. On
+the seven others ffmpeg departs from the standard's text. Field pictures wait for a later
+change: the streams at hand hold six such frames between them, and the tests' writer none.
+With its default three threads the decoder takes 0.73 to 0.86 of ffmpeg's wall time and a third
+to four fifths of its memory; on one thread it takes about twice ffmpeg's time, so the speed
+half of `speed-and-memory.md` isn't met there yet (`docs/benchmarks/2026-12-30-vc1-cpu.md`).
 
 Date: 2026-12-30

@@ -3,7 +3,9 @@
 - VC-1 is decoded on the processor (`pieria-vc1`, written from SMPTE ST 421:2013): the Simple,
   Main and Advanced profiles' progressive pictures and the Advanced profile's interlaced frame
   pictures, with B pictures decoded on worker threads. `pieria gpu-decode --api cpu` takes it
-  from an elementary stream, Matroska, MP4 and ASF.
+  from an elementary stream, Matroska and ASF; `pieria trickplay` and `black-frames` from
+  Matroska, ASF and transport streams.
+- `pieria transcode` reads VC-1 from a transport stream.
 
 ### Changed
 
