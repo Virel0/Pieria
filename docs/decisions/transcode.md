@@ -274,9 +274,9 @@ Pieria already has, with no codec of its own:
   times are written as seconds in 64-bit floats, exact only below that.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
-  (8 and 10-bit). A GPU encodes AV1 only when `--encoder vulkan` names it, until it has been
-  proven in use (`vulkan-av1-encode.md`); `cpu` and `auto` encode it on the processor (below), and
-  `vaapi` and `nvenc` refuse it (status 2). A call of Vulkan's AV1 encoder takes at most
+  (8 and 10-bit). AV1 is encoded only when `--encoder` names Vulkan Video's encoder, until it
+  has been proven in use (`vulkan-av1-encode.md`), or the processor's (`cpu`, below); `auto`, `vaapi`
+  and `nvenc` refuse it (status 2). A call of Vulkan's AV1 encoder takes at most
   128 pictures, so a longer segment gets another key frame part way, and without `--qp` or
   `--bitrate` it's VBR at a quarter of the bitrate its picture's level allows, which claims that
   level and keeps to it (`vulkan-av1-encode.md`). With `--encoder auto`, Vulkan
@@ -303,10 +303,10 @@ Pieria already has, with no codec of its own:
     picture. Pictures of 500,000 samples or more are split into two columns and two rows of tiles, by their
     size alone, so that a run's bytes are the same on any number of threads. It
     codes a picture as it comes, predicted from the one before, so none is held back or reordered,
-    and it takes odd sizes. `auto` passes over Vulkan Video's AV1 encoder, which has to be named, and
-    so takes the processor's on every machine unless `--device` names a GPU. At equal bytes it is slower than
-    ffmpeg's SVT-AV1 at preset 10 on a fast processor, and its pictures score lower
-    (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`): a host that has SVT-AV1 may prefer it.
+    and it takes odd sizes. It has to be named: `auto` refuses AV1, as at equal bytes
+    this encoder is slower than ffmpeg's SVT-AV1 at preset 10 on a fast processor, and its pictures
+    score lower (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`). A host that has SVT-AV1 keeps it
+    until the speed rule is met.
     `--bitrate` is held on average, with `cbr` as with `vbr`: the encoder has no cap, and the rate
     counts only for the level claimed. `--qp` is the quantizer index, 1 to 255: 0 would be
     coding without loss, which it doesn't do.

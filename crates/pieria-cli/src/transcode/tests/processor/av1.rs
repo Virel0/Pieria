@@ -232,25 +232,3 @@ fn what_the_av1_encoder_doesnt_take_is_refused_before_anything_is_written() {
         assert!(!out.exists(), "{extra}");
     }
 }
-
-#[test]
-fn auto_takes_the_processor_for_av1_whatever_gpu_there_is() {
-    // No GPU's AV1 encoder is taken unasked, so this holds on every machine.
-    for (input, extra, depth) in [(PYRAMID, "", 8), (TEN, "", 10), (TEN, "--device 0", 0)] {
-        let out = std::env::temp_dir().join(format!("pieria-auto-av1-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out);
-        let flags = format!("--video 0 --starts 0 --codec av1 --height 72 {extra}");
-        let mut args = vec![file(input), out.clone().into_os_string()];
-        args.extend(flags.split_whitespace().map(OsString::from));
-        let done = transcode(&options::options(&args).unwrap());
-        let _ = std::fs::remove_dir_all(out);
-        // A GPU named isn't stood in for.
-        if depth == 0 {
-            assert_eq!(done.unwrap_err().code, 4);
-            continue;
-        }
-        let summary = done.unwrap();
-        let by = (summary.encode_api, summary.codec, summary.bit_depth);
-        assert_eq!(by, ("cpu", "av1", depth));
-    }
-}

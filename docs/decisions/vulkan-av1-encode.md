@@ -73,8 +73,7 @@ quantizer index, CBR, VBR) and checks as its H.264 and H.265. The extension's st
 
 - **Not chosen by `auto`:** `gpu-encode` encodes AV1 only through Vulkan Video, which is its
   default interface; `transcode` and any other job choosing an encoder takes this one only when
-  asked by name, until it has been proven in use. Since 2026-12-30 `transcode`'s `auto` encodes AV1
-  on the processor instead (`transcode.md`).
+  asked by name, until it has been proven in use.
 
 Why: Melete asks for AV1 where a client plays it, and NVIDIA's driver offers AV1 encoding through
 Vulkan by default; ash's registry predates the extension, so its structures are declared here, as

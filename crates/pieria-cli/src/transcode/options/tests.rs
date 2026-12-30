@@ -62,13 +62,13 @@ fn takes_av1_in_fmp4_mp4_and_matroska_but_not_mpeg_ts() {
 }
 
 #[test]
-fn takes_av1_on_the_processor_named_or_by_auto() {
-    for (flags, choice) in [("--api cpu --encoder cpu", Choice::Cpu), ("", Choice::Auto)] {
+fn takes_av1_on_the_processor_named() {
+    for flags in ["--api cpu --encoder cpu", "--encoder cpu"] {
         for to in ["--bitrate 2M", "--qp 120", "--format fmp4"] {
             let o = options(&args(&format!("{BASE} --codec av1 {flags} {to}"))).unwrap();
             assert_eq!(
                 (o.encoder.codec, o.encoder.choice),
-                (VideoCodec::Av1, choice)
+                (VideoCodec::Av1, Choice::Cpu)
             );
             assert_eq!(o.format(), Format::Fmp4);
         }

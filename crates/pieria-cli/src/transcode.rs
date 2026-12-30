@@ -80,7 +80,7 @@
 //! processor for it is scaled, changed from 10 bits to 8, given another matrix and burned into there
 //! too, and tone-mapped there where no Vulkan GPU is. `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
 //! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) goes to the
-//! processor, or through Vulkan Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp`
+//! processor with `--encoder cpu` or through Vulkan Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp`
 //! the quantizer index (from 1 on the processor);
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
 //! and rate allows (3 Mbit/s at 1080p30, level 4.0).
