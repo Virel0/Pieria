@@ -47,10 +47,15 @@ and gives the pictures put out.
   frame only pushes out the one inferred before it, so the buffer ends the same and a gap costs
   at most 65 frames' work however long it is.
 - **A stream may start at a picture that isn't IDR,** as broadcasts start at recovery points:
-  its first picture infers no gap.
+  its first picture infers no gap. Until the next IDR picture or operation 5, it may still name
+  the pictures before its start: operations 1 and 2 unmarking one do nothing, and a list
+  modification naming one puts "no reference picture" in its place. Refusing them dropped the
+  picture, and then every later one that named the dropped one: a seek into an open GOP with a
+  B-pyramid lost a B picture in four up to the next keyframe, where ffmpeg shows them all.
 - **Errors:** a call that fails leaves the buffer as it was; a picture whose end fails is
   dropped, neither stored nor output. Refused: memory management operations naming pictures
-  that aren't stored as they say, or long-term indices past the most allowed; more reference
+  that aren't stored as they say (but for those before a stream's start, above), or long-term
+  indices past the most allowed; more reference
   frames than `max_num_ref_frames`; a sliding window, or a gap, with only long-term references
   to push out; a picture begun before the last ended.
 - Nothing the buffer holds grows with the stream, so it takes no `Limits`: 17 frame stores,

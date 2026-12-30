@@ -88,6 +88,12 @@ ffprobe flags as a key frame, set in every other.
 Samples follow one another in the file from the run's data offset, each where the last ended,
 and their decode times add up from the `tfdt`.
 
+## Edit lists
+
+Written with `delay_moov`, ffmpeg's movie atom has one edit per track lasting 0, starting at the
+codec's delay. ffprobe lists every packet of such a file and shows them from that start, so in a
+fragmented movie an edit of length 0 has no end.
+
 ## What ffprobe reports differently
 
 - **The last AC-3 frame's duration:** the run gives 1408 ticks; ffprobe reports 1536, an AC-3

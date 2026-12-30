@@ -70,8 +70,9 @@ interlacing come from its sequence header, as observed (`docs/observations/mpeg2
 MPEG-1
 video's come from the same header, which has no extension after it (`docs/observations/mpeg1.md`). Video's reorder count, the frames its decoder holds back, comes
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
-and from MPEG-2's low delay flag as observed; H.264 without the restriction leaves it unknown,
-where ffprobe gives a count ffmpeg works out by decoding.
+and from MPEG-2's low delay flag as observed. H.264 without the restriction has none where the
+profile is all-intra (E.2.1) or the order count follows decoding (type 2, 8.2.1.3); else it's
+unknown, where ffprobe gives a count ffmpeg works out by decoding.
 A video stream's parameter sets are in the stream only where its configuration record holds
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the
@@ -89,7 +90,8 @@ level is never reported: ffmpeg writes one that leaves the frame rate out, and f
 Video's frame rate is the commonest gap between its first packets' presentation times, one
 frame each; for interlaced video that's the frame rate, which ffprobe reports as
 `avg_frame_rate` and sometimes doubles in `r_frame_rate`. A file lasts from its earliest
-presentation time to where its last video packet ends; that was within 20 ms of ffprobe's in 26
+presentation time to where its last video packet ends, or in a transport stream its last sound
+where that ends later (`docs/observations/ts-durations.md`); that was within 20 ms of ffprobe's in 26
 of 27 files checked, and 42 ms in one whose only stream, AV1, isn't named. Without video, it
 ends where ffprobe ends it (`docs/observations/ts-durations.md`): each audio stream's last PES
 packet's time plus one frame for AAC (in ADTS and LATM), AC-3 and MPEG audio, plus the packet

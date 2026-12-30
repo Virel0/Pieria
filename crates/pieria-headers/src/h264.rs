@@ -65,7 +65,9 @@ pub struct H264Sps {
     /// is only a clock for variable-rate pictures.
     pub fixed_frame_rate: bool,
     /// How many frames may come before another in decoding but after it in output: the VUI's
-    /// `max_num_reorder_frames`, if its bitstream restriction gives it.
+    /// `max_num_reorder_frames`, if its bitstream restriction gives it. Without one it's 0 where
+    /// the rest of the set says so: in an all-intra profile (E.2.1), and where pictures are
+    /// output in decoding order (`pic_order_cnt_type` 2, 8.2.1.3).
     pub max_num_reorder_frames: Option<u32>,
 }
 
@@ -73,6 +75,8 @@ pub struct H264Sps {
 /// information.
 const IDR: u8 = 5;
 const SEI: u8 = 6;
+/// `constraint_set3_flag` among [`H264Sps::constraint_flags`].
+const CONSTRAINT_SET3: u8 = 0x10;
 /// The SEI payload type of a recovery point (annex D.1.8).
 const RECOVERY_POINT: u64 = 6;
 
@@ -130,6 +134,9 @@ fn has_recovery_point(payload: &[u8]) -> bool {
 pub fn parse_sps(nal: &[u8]) -> Result<H264Sps, Error> {
     let s = sps::read(nal, &Limits::default(), sps::Ranges::Unchecked)?;
     let (width, height) = s.cropped_size();
+    let all_intra = matches!(s.profile_idc, 44 | 86 | 100 | 110 | 122 | 244)
+        && s.constraint_flags & CONSTRAINT_SET3 != 0;
+    let in_order = all_intra || s.pic_order_cnt == sps::PicOrderCntType::FrameNum;
     let vui = s.vui.unwrap_or_default();
     Ok(H264Sps {
         profile_idc: s.profile_idc,
@@ -146,7 +153,10 @@ pub fn parse_sps(nal: &[u8]) -> Result<H264Sps, Error> {
         colour: vui.colour,
         timing: vui.timing.map(|t| (t.num_units_in_tick, t.time_scale)),
         fixed_frame_rate: vui.timing.is_some_and(|t| t.fixed_frame_rate),
-        max_num_reorder_frames: vui.restriction.map(|r| r.max_num_reorder_frames),
+        max_num_reorder_frames: vui
+            .restriction
+            .map(|r| r.max_num_reorder_frames)
+            .or(in_order.then_some(0)),
     })
 }
 

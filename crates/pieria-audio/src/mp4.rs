@@ -50,7 +50,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     let samples = |ticks: u64| in_samples(ticks, rate, track.timescale);
     let skip = match opus_pre_skip(track, codec)? {
         // Opus's pre-skip counts only where no edit says where the audio starts.
-        Some(pre_skip) if edit.end.is_none() => pre_skip,
+        Some(pre_skip) if track.edits.iter().all(|e| e.media_time.is_none()) => pre_skip,
         _ => samples(edit.start),
     };
     let source = Buffered::new(source);
@@ -345,9 +345,12 @@ impl Edit {
         };
         let start = edit.media_time.unwrap_or(0);
         let ticks = in_samples(edit.duration, track.timescale, movie.timescale);
+        // A fragmented movie's edit is written before its length is known: 0 is all there is
+        // (`docs/observations/mp4-fragments.md`).
+        let known = !(movie.fragmented && edit.duration == 0);
         Self {
             start,
-            end: Some(start.saturating_add(ticks)),
+            end: known.then_some(start.saturating_add(ticks)),
         }
     }
 }

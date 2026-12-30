@@ -40,6 +40,19 @@ fn an_edit_of_media_starts_and_ends_the_track() {
 }
 
 #[test]
+fn a_fragmented_movies_edit_of_length_0_has_no_end() {
+    let mut m = movie();
+    m.tracks[0].edits = vec![edit(0, Some(1024), NORMAL_RATE)];
+    let ends = |m: &Movie| {
+        let t = timing(m, &m.tracks[0], &Codec::Aac, &times(m)).unwrap();
+        (t.shift, t.start, t.end, t.edited)
+    };
+    assert_eq!(ends(&m), (-1024, 1024, Some(1024), true));
+    m.fragmented = true;
+    assert_eq!(ends(&m), (-1024, 1024, None, false));
+}
+
+#[test]
 fn edit_lists_that_cut_or_stretch_are_refused() {
     let mut m = movie();
     for edits in [

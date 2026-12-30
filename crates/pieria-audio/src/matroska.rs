@@ -38,10 +38,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
             what: "a track the file doesn't have",
         })?;
     let (mut frames, rate) = frames(track, codec, limits)?;
-    let mut skip = samples_in(track.codec_delay_ns, rate);
-    if skip == 0 && *codec == Codec::Opus {
-        skip = u64::from(parse_opus_head(&track.codec_private)?.pre_skip);
-    }
+    let (skip, unheard) = delays(source, &mkv, track, (codec, rate), limits)?;
     let scale = mkv.info.timestamp_scale;
     let from = match seek.read_from_ns() {
         Some(ns) => cluster_before(source, &mkv, number, ns / scale.max(1), limits)?,
@@ -49,7 +46,7 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     };
     frames.seek_dts(from.is_some());
     // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.
-    let trim = Trim::from_start(skip, from.is_none());
+    let trim = Trim::from_start(skip.saturating_sub(unheard), from.is_none());
     // Even where HE-AAC decodes at twice the rate the track gives, ffmpeg drops the codec delay
     // as samples at the track's rate (`docs/observations/m4a-gapless.md`).
     let mut sink = Sink::new(each, trim);
@@ -109,7 +106,9 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
         // From the start, counting is exact and the first block's time says where the stream
         // starts; after a seek, every block's time narrows down where they sit.
         if frame.lace.index == 0 && (from.is_some() || first) {
-            sink.place(placed(frame.timestamp));
+            let mut place = placed(frame.timestamp);
+            place.at += from.map_or(unheard as f64, |_| 0.0);
+            sink.place(place);
             first = false;
         }
         sink.time(
@@ -273,6 +272,34 @@ fn block_time<S: Source + ?Sized>(
         })
     })?;
     Ok(time)
+}
+
+/// The codec's delay in samples, and how many of them never come out of the decoder: a Vorbis
+/// stream's first packet decodes to nothing but takes its time, so the sound starts that much
+/// later, and a codec delay counts it.
+fn delays<S: Source + ?Sized>(
+    source: &S,
+    mkv: &pieria_mkv::Matroska,
+    track: &Track,
+    (codec, rate): (&Codec, u32),
+    limits: &Limits,
+) -> Result<(u64, u64), Error> {
+    let delay = samples_in(track.codec_delay_ns, rate);
+    if delay == 0 && *codec == Codec::Opus {
+        let head = parse_opus_head(&track.codec_private)?;
+        return Ok((u64::from(head.pre_skip), 0));
+    }
+    if *codec != Codec::Vorbis {
+        return Ok((delay, 0));
+    }
+    let [identification, _, setup] = pieria_vorbis::split_xiph(&track.codec_private)?;
+    let mut lengths = pieria_vorbis::PacketLengths::new(identification, setup, limits)?;
+    let mut samples = None;
+    pieria_mkv::each_frame(source, mkv, &[track.number], None, limits, |frame| {
+        samples = lengths.count(&frame.data);
+        Ok(ControlFlow::Break(()))
+    })?;
+    Ok((delay, samples.map_or(0, u64::from)))
 }
 
 /// A Cluster element's ID (Matroska, RFC 9559).

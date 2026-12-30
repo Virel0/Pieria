@@ -66,6 +66,11 @@ Matroska: 0.33 ms in 22 of the 36 test files with video, all of them `pieria rem
 12 or 24 fps; the other 14 match. Matching would mean copying how ffmpeg estimates from many
 frames, so Pieria keeps its count.
 
+Sound that ends after the video counts too, at its last packet's time plus what the table above
+adds: ffprobe gives 1.109333 s for 0.4 s of video beside 1.2 s of AAC, the sound's own duration.
+Pieria's equals it for the codecs in the table; it leaves out subtitles and codecs it doesn't
+know a frame's length of, whose packets' spacing would be a guess.
+
 The latest time is the latest shown, not the last stored: B-frames stored after a frame are
 shown before it. In a short segment (`copy-ac3.1.ts`), the frames shown before the first
 packet's time had been taken for the latest, read from the end, and the duration came out 0.5 s

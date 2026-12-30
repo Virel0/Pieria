@@ -1078,3 +1078,9 @@ for kind in avi mkv mov mp4 ts; do
     -frames:v 4 -c:v mpeg1video -bf 2 -aspect 16:11 -q:v 12 -fflags +bitexact \
     -flags:v +bitexact "mpeg1.$kind"
 done
+
+# A transport stream whose sound ends 0.8 s after its video.
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i testsrc2=size=64x48:rate=25:duration=0.4 \
+  -f lavfi -i sine=f=440:d=1.2:r=48000 -c:v libx264 -preset ultrafast -crf 40 -c:a aac -b:a 32k \
+  -bitexact sound-past-video.ts

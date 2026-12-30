@@ -52,11 +52,14 @@ pub(super) fn timing(
         (Some(edit), None) if edit.rate == NORMAL_RATE => {
             let start = edit.media_time.unwrap_or(0);
             let shown = ticks(edit.duration, track.timescale, movie.timescale);
+            // A fragmented movie's edit is written before its length is known: 0 is all there is
+            // (`docs/observations/mp4-fragments.md`).
+            let known = !(movie.fragmented && edit.duration == 0);
             Ok(Timing {
                 shift: edit_shift(movie, track)?,
                 start,
-                end: Some(start.saturating_add(shown)),
-                edited: true,
+                end: known.then_some(start.saturating_add(shown)),
+                edited: known,
             })
         }
         (None, _) if track.edits.is_empty() => {

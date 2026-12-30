@@ -1,0 +1,121 @@
+# What Pieria makes of many kinds of files, against ffmpeg, 2026-12-29
+
+`bench/compare.py` asks how fast; this comparison asks only whether the answers are the same, on
+many small files that differ in the ways files in real libraries do. It found six mistakes, now
+fixed. The differences that stand are below: those explained, and those open.
+
+| Files | Variants | Compared | Same | As documented | Not handled | Open |
+|---|---|---|---|---|---|---|
+| Video | 156 | 1,574 | 1,325 | 95 | 117 | 37 |
+| Sound | 90 | 876 | 557 | 227 | 82 | 10 |
+| Subtitles, tags and tracks | 25 | 280 | 219 | 41 | 12 | 8 |
+| Cuts of a film | 24 | 252 | 179 | 49 | 9 | 15 |
+| Together | 295 | 2,982 | 2,280 | 412 | 220 | 70 |
+
+"As documented" are differences a decision or observation in `docs/`, or this page, explains; the
+tables the script writes name which. "Not handled" is status 4, on which a host runs ffmpeg.
+
+## Method
+
+    python3 bench/correctness.py --pieria target/release/pieria --out DIR --workers 12 [--film CLIPS]
+
+- **The files** are written by ffmpeg 9.0.2 from its synthetic sources, 2 to 4 seconds each, as
+  `bench/correctness_files.py` lists them. `--film` adds 4-second cuts of `bench/compare_files.py`'s
+  clips of Sintel, a freely licensed film. Damaged files have six places of 24 random bytes in
+  their second half, always the same ones.
+- **The jobs:** the probe's fields and keyframes against ffprobe's; copies into HLS (MPEG-TS and
+  fMP4) and Matroska packet by packet, their bytes, times and durations; decoded pictures and sound
+  against ffmpeg's; conversions of sound; transcodes on the processor to H.264 in HLS and H.265 in
+  one MP4 file (picture count, times, SSIM, size, colour tags, where the sound starts and ends);
+  subtitles as text and pictures; fonts; and copies, transcodes and sound from a point midway.
+- **ffmpeg is told to be exact** where its default is an approximation: its floating-point IDCT for
+  MPEG-1 and 2, libopus for Opus, and an encoder time base of 1/90000 s, as in one of a frame's
+  length it rounds the pictures' times.
+- **A run** takes 126 seconds on 16 arm64 cores with 12 at work, 46 seconds for the longest of its
+  four groups; `--group`, `--only` and `--job` run a part.
+
+## Fixed
+
+- Vorbis with a codec delay in Matroska or WebM lost its first 1,024 samples.
+- A fragmented MP4 whose edit list was written before its length was known had no sound.
+- H.264 read from the middle of an open GOP lost pictures up to the next keyframe: a B picture in
+  four with a B-pyramid.
+- A damaged AAC or MPEG audio frame within the last 64 KB of a raw file ended the file there.
+- All-intra H.264 in Matroska couldn't be copied.
+- A transport stream's length left out sound that went on after the video.
+
+## Open
+
+By how much a viewer would notice:
+
+1. **Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
+   transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
+   Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
+2. **What an edit list cuts from an MP4's start is shown again** when the file is transcoded into
+   one MP4 file: 98 pictures became 186 for a clip cut without encoding, the first 3.6 seconds
+   without sound. HLS segments that start at 0 are right. Variants `film-h264.mp4`,
+   `film-hevc.mp4`, `h264-edit-cut.mp4`, `h264-negative.mp4`. In copies, Pieria places the pictures
+   by the edit's exact time and keeps the sound before it; ffmpeg starts at the nearest picture,
+   33 ms apart in the test file, and drops that sound.
+3. **H.264 from the processor's encoder doesn't say what its colours are**, as `transcode.md` says,
+   and a transport stream has nowhere else to say it. HDR kept as HDR, full-range video and BT.709
+   at small sizes are then shown with wrong colours or levels. MP4 has them in its `colr` box, but
+   not full range alone. Variants `h264-full-range.mkv` (SSIM 0.948 against 0.991), `h264-bt709.mkv`.
+4. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
+   in the last reference picture, which shows where things move. 47 of 96 pictures differ, at a PSNR
+   of 25 dB. Variant `h264-damaged.mkv`; H.264 and MPEG-2 in the other damaged files differ less.
+5. **Sound copied from a point after a gap in a Matroska file** is 4 packets short and up to 1.09 s
+   off the copy from the start, as its times are counted on across the gap. Variant `h264-gap.mkv`,
+   job `copy after a seek`.
+6. **HE-AACv2 is mono after a seek** until the next parametric stereo header, up to about a second in
+   the test file. Variant `heaacv2.m4a`, job `sound from 1.7 s`.
+7. **Interlacing is told from the sequence header alone:** progressive film in H.264 coded as
+   interlaced is reported interlaced, and may be deinterlaced for nothing. ffprobe looks at the
+   pictures. Variant `h264-fake-interlaced.mkv`.
+8. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
+   decodes in part: 26 to 40 ms. A cut fragmented MP4 is reported as long as what it holds, 2.7 s,
+   where ffprobe gives the length its header states, 4.1 s.
+9. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
+   AVI file's title; sound from a program stream cut midway starts one AC-3 frame earlier; damaged MP3
+   decodes the same, but its loud errors are clipped otherwise by the encoders.
+
+## Explained here
+
+ffmpeg is the odd one in these:
+
+- **B-frames in AVI**, which stores no times: ffmpeg's transcodes show the first picture one or two
+  frames late against the sound. Pieria counts pictures from the stream's start.
+- **DVD's LPCM:** ffmpeg times the packets to the 90 kHz tick and the sound ends up 80 samples off.
+- **Matroska with times before 0:** ffmpeg's own copy into MPEG-TS and Matroska fails, and it drops
+  the sound before 0. Pieria keeps both, at the file's times.
+- **MP4 that starts with an empty edit of 10 s** lasts 14 s, as the movie header says (QuickTime File
+  Format, "Movie header atom": the longest track with its edits); ffprobe gives the 4 s after it.
+- **WebVTT with braces:** ffmpeg passes cues through ASS, whose escapes end up in the text (`{}top`
+  becomes `\{{}}top`). WebVTT gives braces no meaning.
+- **HEVC coded as fields** is progressive to ffprobe's stream line, though it marks all 100 of the
+  frames interlaced.
+- **4:0:0 H.264** is reported as 4:2:0, since that's what ffmpeg decodes it to.
+- **TrueHD in a transport stream** gets a second, empty AC-3 stream from ffprobe.
+- **An M4A file with chapters** can't be copied whole into Matroska by ffmpeg, which stops at the
+  chapters' text track.
+
+Neither is wrong in these:
+
+- **HE-AAC after a seek** matches to 35 dB: where its noise sequence is depends on the frame decoding
+  started at.
+- **MP3 cut from the middle of a stream:** its first two or three frames need bits from frames that
+  are gone, and the two decoders make something else of them; after those they agree.
+- **LAME turns everything down** to 0.95, by 0.45 dB; Pieria's MP3 encoder doesn't.
+- **Times that Matroska rounded to milliseconds:** ffmpeg and Pieria round them back within 8 samples,
+  or a third of a millisecond, of each other. A pixel shape within a pixel of square is square to
+  Pieria.
+- **Names:** Pieria gives a codec it doesn't know by its code (`WMV2`, `0x0161`, `A_MLP`), and names
+  chapter tracks `mov_text`. The level of a stream whose size changes is its first part's.
+- **FLAC cut from the middle of a stream** starts at 0; ffprobe starts it at its first frame's number.
+
+## Not covered
+
+GPU decoding and encoding, burnt-in subtitles, tone mapping, Dolby Vision, VC-1 (no free encoder
+makes a test file), Atmos and DTS-HD (ffmpeg writes neither), MPEG-4 Part 2 decoded on its own (only
+its transcodes are compared, by SSIM), playback in players, and files over 4 seconds, so drift over
+a film's length wouldn't show.
