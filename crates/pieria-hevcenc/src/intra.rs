@@ -224,23 +224,11 @@ impl Edge {
                 }
             }
         }
-        // Line `a` of the modes that go down; the others' columns, turned into lines after.
-        for (a, line) in out.chunks_exact_mut(n).take(n).enumerate() {
-            let along = (a as i32 + 1) * angle;
-            let part = (along & 31) as u16;
-            let first = (33 + (along >> 5)) as usize;
-            let near = reference.get(first..).unwrap_or_default();
-            if part == 0 {
-                for (v, &near) in line.iter_mut().zip(near) {
-                    *v = near;
-                }
-                continue;
-            }
-            // Within 16 bits, for samples of up to 11.
-            let next = near.get(1..).unwrap_or_default();
-            for ((v, &near), &next) in line.iter_mut().zip(near).zip(next) {
-                *v = ((32 - part) * near + part * next + 16) >> 5;
-            }
+        match n {
+            4 => along_lines::<4>(&reference, angle, out),
+            8 => along_lines::<8>(&reference, angle, out),
+            16 => along_lines::<16>(&reference, angle, out),
+            _ => along_lines::<32>(&reference, angle, out),
         }
         if !down {
             simd::turn(simd::level(), n, out);
@@ -288,6 +276,29 @@ pub(crate) fn likely(left: u8, above: u8) -> [u8; 3] {
         [PLANAR, DC, VERTICAL]
     } else {
         [left, 2 + (left + 29) % 32, 2 + (left - 1) % 32]
+    }
+}
+
+/// The block `N` across that the modes that go down by `angle` make of `reference`, whose first
+/// sample is the 33rd; the other modes' columns, turned into lines after.
+#[inline]
+fn along_lines<const N: usize>(reference: &[u16], angle: i32, out: &mut [u16]) {
+    for (a, line) in out.as_chunks_mut::<N>().0.iter_mut().take(N).enumerate() {
+        let along = (a as i32 + 1) * angle;
+        let part = (along & 31) as u16;
+        let first = (33 + (along >> 5)) as usize;
+        let from = |first: usize| reference.get(first..).and_then(<[u16]>::first_chunk::<N>);
+        let Some(near) = from(first) else {
+            return;
+        };
+        if part == 0 {
+            *line = *near;
+        } else if let Some(next) = from(first + 1) {
+            // Within 16 bits, for samples of up to 11.
+            for ((v, &near), &next) in line.iter_mut().zip(near).zip(next) {
+                *v = ((32 - part) * near + part * next + 16) >> 5;
+            }
+        }
     }
 }
 

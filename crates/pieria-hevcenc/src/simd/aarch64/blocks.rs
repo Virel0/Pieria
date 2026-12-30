@@ -2,7 +2,7 @@
 
 use std::arch::aarch64::{
     uint16x8_t, uint32x4_t, vabal_u8, vabaq_u16, vabdq_u8, vaddlvq_u32, vaddq_s32, vaddq_u32,
-    vaddvq_u32, vdupq_n_s32, vdupq_n_u16, vget_low_s16, vld1_u8, vld1q_u8, vld1q_u16,
+    vaddvq_u32, vdupq_n_s16, vdupq_n_s32, vdupq_n_u16, vget_low_s16, vld1_u8, vld1q_u8, vld1q_u16,
     vmlal_high_s16, vmlal_s16, vmovl_u8, vpadalq_u8, vpaddlq_u16, vreinterpretq_s16_u16,
     vreinterpretq_u32_s32, vrhaddq_u16, vsubq_u16,
 };
@@ -31,6 +31,23 @@ pub(super) fn bytes(from: &[u8; 8]) -> uint16x8_t {
 #[target_feature(enable = "neon")]
 pub(super) fn left<S: Copy>(
     source: Lines<'_, S>,
+    means: [Lines<'_, u16>; 2],
+    n: usize,
+    sample: impl Fn(&[S; 8]) -> uint16x8_t,
+) -> [u32; 2] {
+    match n {
+        16 => left_by::<S, 16>(source, means, n, sample),
+        32 => left_by::<S, 32>(source, means, n, sample),
+        64 => left_by::<S, 64>(source, means, n, sample),
+        _ => left_by::<S, 8>(source, means, n, sample),
+    }
+}
+
+/// The same by bands of eight rows of `W` samples.
+#[inline]
+#[target_feature(enable = "neon")]
+fn left_by<S: Copy, const W: usize>(
+    source: Lines<'_, S>,
     [a, b]: [Lines<'_, u16>; 2],
     n: usize,
     sample: impl Fn(&[S; 8]) -> uint16x8_t,
@@ -38,27 +55,36 @@ pub(super) fn left<S: Copy>(
     let one = a.same(b);
     let (mut sum, mut most) = (0, 0);
     for y in (0..n).step_by(8) {
-        for x in (0..n).step_by(8) {
+        for x in (0..n).step_by(W) {
             let rows = (
-                Rows::<_, 8, 8>::of(source, [x, y]),
-                Rows::<_, 8, 8>::of(a, [x, y]),
+                Rows::<_, W, 8>::of(source, [x, y]),
+                Rows::<_, W, 8>::of(a, [x, y]),
+                Rows::<_, W, 8>::of(b, [x, y]),
             );
-            let (Some(source), Some(a)) = rows else {
+            let (Some(source), Some(a), Some(b)) = rows else {
                 continue;
             };
-            let less = |k, mean| vreinterpretq_s16_u16(vsubq_u16(sample(source.row(k)), mean));
-            let part = if one {
-                sum_of(std::array::from_fn(|k| less(k, words(a.row(k)))))
-            } else {
-                let Some(b) = Rows::<_, 8, 8>::of(b, [x, y]) else {
-                    continue;
+            for x in 0..W / 8 {
+                let less = |k, mean| {
+                    let source = source.row(k).as_chunks().0.get(x);
+                    source.map_or(vdupq_n_s16(0), |source| {
+                        vreinterpretq_s16_u16(vsubq_u16(sample(source), mean))
+                    })
                 };
-                sum_of(std::array::from_fn(|k| {
-                    less(k, vrhaddq_u16(words(a.row(k)), words(b.row(k))))
-                }))
-            };
-            sum += part;
-            most = most.max(part);
+                let mean = |rows: &Rows<'_, u16, W, 8>, k| {
+                    let mean = rows.row(k).as_chunks().0.get(x);
+                    mean.map_or(vdupq_n_u16(0), |mean| words(mean))
+                };
+                let part = if one {
+                    sum_of(std::array::from_fn(|k| less(k, mean(&a, k))))
+                } else {
+                    sum_of(std::array::from_fn(|k| {
+                        less(k, vrhaddq_u16(mean(&a, k), mean(&b, k)))
+                    }))
+                };
+                sum += part;
+                most = most.max(part);
+            }
         }
     }
     [sum, most]
