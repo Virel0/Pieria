@@ -97,9 +97,9 @@ def on_the_processor():
 def on_a_gpu():
     """Both sides on the same GPU: VA-API, or an NVIDIA card with a media server's
     CUDA filters against Vulkan Video (NVDEC for VC-1) and NVENC."""
-    # Frames the chip can't decode come from the processor and are handed to it.
-    vaapi = ["-init_hw_device", "vaapi=va:NODE", "-filter_hw_device", "va", "-hwaccel", "vaapi",
-             "-hwaccel_device", "va", "-hwaccel_output_format", "vaapi"]
+    chip = ["-init_hw_device", "vaapi=va:NODE", "-filter_hw_device", "va"]
+    vaapi = [*chip, "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format",
+             "vaapi"]
     cuda = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
     sources = (("H.264", "h264.mkv"), ("H.265", "hevc.mkv"), ("10-bit H.265", "hevc-10.mkv"),
                ("AV1", "av1.mkv"), ("MPEG-2", "mpeg2.ts"), ("VP9", "vp9.webm"))
@@ -123,7 +123,7 @@ def on_a_gpu():
                        ours(file, rate, our.pop("api", api), encoder, codec=codec, **our),
                        theirs(file, rate, ["-c:v", f"{made}_{end}", *steered, "-profile:v", profile,
                                            *(["-tag:v", "hvc1"] if codec == "h265" else [])],
-                              before=before, fmp4=codec == "h265", **their),
+                              before=their.pop("before", before), fmp4=codec == "h265", **their),
                        check.encoded(scored=scored), segments="whole" not in our,
                        match_bits=True, uses_gpu=True, **options)
 
@@ -132,7 +132,9 @@ def on_a_gpu():
             named = card == "nvidia" or name.endswith(("H.264", "H.265"))
             yield job(f"{name} to 720 lines", file, HD,
                       {"height": 720, **({} if named else {"api": "auto"})},
-                      {"filters": scaled("w=-2:h=720:")})
+                      # The low-power GPU here has no AV1 decoder: the processor hands it frames.
+                      {"filters": scaled("w=-2:h=720:"),
+                       **({"before": chip} if (card, name) == ("vaapi", "AV1") else {})})
         yield job("H.264 at its own size", "h264.mkv", FULL, {},
                   {"filters": scaled() if card == "vaapi" else []})
         yield job("10-bit H.265 to H.265, own size", "hevc-10.mkv", FULL,
