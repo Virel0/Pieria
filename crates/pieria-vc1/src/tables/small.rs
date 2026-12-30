@@ -233,3 +233,23 @@ pub(crate) fn subblkpat() -> [Vlc; 3] {
         table(&SUBBLKPAT_LOW, 1),
     ]
 }
+
+/// The codeword of row `row` of the `TTMB` table of `rate`, as bits, for writing test streams.
+#[cfg(test)]
+pub(crate) fn ttmb_code(rate: usize, row: usize) -> &'static str {
+    [TTMB_HIGH, TTMB_MEDIUM, TTMB_LOW][rate][row]
+}
+
+/// The codeword of the `TTBLK` table of `rate` whose meaning is row `row` of [`TTMB_ROWS`].
+#[cfg(test)]
+pub(crate) fn ttblk_code(rate: usize, row: usize) -> &'static str {
+    let table = [TTBLK_HIGH, TTBLK_MEDIUM, TTBLK_LOW][rate];
+    table.iter().find(|c| c.1 == row).unwrap().0
+}
+
+/// The codeword of pattern `pattern` (1 to 15) in the `SUBBLKPAT` table of `rate`.
+#[cfg(test)]
+pub(crate) fn subblkpat_code(rate: usize, pattern: usize) -> &'static str {
+    let table = [SUBBLKPAT_HIGH, SUBBLKPAT_MEDIUM, SUBBLKPAT_LOW][rate];
+    table.iter().find(|c| c.1 == pattern).unwrap().0
+}

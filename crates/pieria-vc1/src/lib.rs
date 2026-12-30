@@ -38,3 +38,8 @@ pub use decoder::{Decoder, Sink};
 pub use output::{Picture, Stats, Stream};
 pub use pieria_headers::vc1::{FrameCoding, PictureType, Profile};
 pub use threaded::{decode_threaded, default_threads};
+
+#[cfg(test)]
+mod synth;
+#[cfg(test)]
+mod tests;

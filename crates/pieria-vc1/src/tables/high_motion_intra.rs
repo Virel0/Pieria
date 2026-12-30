@@ -3,7 +3,7 @@
 //! Written by `extract.py` from SMPTE ST 421:2013's tables; not edited by hand.
 
 /// `ACCOEF` codewords by index, the escape last (table 177).
-pub(crate) const CODES: [u16; 186] = [
+pub(crate) const CODES: [u32; 186] = [
     1, 5, 13, 18, 14, 21, 19, 63, 75, 287, 184, 995, 370, 589, 986, 733, 8021, 1465, 16046, 0, 16,
     8, 32, 41, 500, 563, 480, 298, 989, 1290, 7977, 2626, 4722, 5943, 3, 17, 196, 75, 180, 2004,
     837, 727, 1983, 2360, 3003, 2398, 19, 120, 105, 562, 1121, 1004, 1312, 7978, 15952, 15953,

@@ -65,17 +65,21 @@ impl Rows {
         (samples, width)
     }
 
-    /// Keeps intra block `blk` of macroblock `mbx` of the current row.
+    /// Keeps intra block `blk` of macroblock `mbx` of the current row. A luma block of a
+    /// macroblock whose blocks hold alternate lines (`field`) is kept on those lines, so that
+    /// the row is laid out as the frame is.
     #[inline]
-    pub(crate) fn store(&mut self, mbx: usize, blk: usize, block: &Block) {
+    pub(crate) fn store(&mut self, mbx: usize, blk: usize, block: &Block, field: bool) {
         let plane = blk.saturating_sub(3);
-        let (x, y) = match blk {
-            0..=3 => (mbx * 16 + (blk & 1) * 8, (blk >> 1) * 8),
-            _ => (mbx * 8, 0),
+        let (x, y, step) = match blk {
+            0..=3 if field => (mbx * 16 + (blk & 1) * 8, blk >> 1, 2),
+            0..=3 => (mbx * 16 + (blk & 1) * 8, (blk >> 1) * 8, 1),
+            _ => (mbx * 8, 0, 1),
         };
         let (samples, width) = self.row(plane, true);
         for (j, line) in block.as_chunks::<8>().0.iter().enumerate() {
-            if let Some(out) = samples.get_mut((y + j) * width + x..(y + j) * width + x + 8) {
+            let start = (y + j * step) * width + x;
+            if let Some(out) = samples.get_mut(start..start + 8) {
                 out.copy_from_slice(line);
             }
         }

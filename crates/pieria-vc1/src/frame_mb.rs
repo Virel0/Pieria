@@ -68,7 +68,7 @@ impl Pic<'_> {
     /// Writes intra block `blk`, or keeps it for overlap smoothing.
     fn place_frame_intra(&mut self, at: (usize, usize), blk: usize, field_tx: bool, block: &Block) {
         if self.overlap {
-            self.rows.store(at.0, blk, block);
+            self.rows.store(at.0, blk, block, field_tx);
         } else {
             let (plane, start, pitch) = self.frame_block_place(at, blk, field_tx);
             let (data, _) = self.cur.plane_mut(plane);

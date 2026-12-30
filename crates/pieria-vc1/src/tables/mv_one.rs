@@ -3,7 +3,7 @@
 //! Written by `extract.py` from SMPTE ST 421:2013's tables; not edited by hand.
 
 /// One-reference interlace motion vector table 0 (table 140): the codewords by symbol.
-pub(crate) const MV_ONE_REF0_CODES: [u16; 72] = [
+pub(crate) const MV_ONE_REF0_CODES: [u32; 72] = [
     5, 12, 30, 18, 12, 52, 117, 112, 0, 8, 27, 8, 29, 124, 214, 478, 431, 5, 27, 38, 30, 18, 118,
     77, 502, 500, 57, 127, 39, 106, 113, 53, 113, 104, 476, 39, 115, 255, 232, 233, 126, 505, 501,
     509, 62, 458, 1017, 76, 105, 506, 479, 503, 112, 477, 3661, 1831, 914, 456, 459, 1016, 430,
@@ -48,7 +48,7 @@ pub(crate) const MV_ONE_REF2_LENS: [u8; 72] = [
 ];
 
 /// One-reference interlace motion vector table 3 (table 143): the codewords by symbol.
-pub(crate) const MV_ONE_REF3_CODES: [u16; 72] = [
+pub(crate) const MV_ONE_REF3_CODES: [u32; 72] = [
     13, 1, 4, 0, 23, 5, 127, 77, 3, 17, 62, 59, 23, 103, 74, 195, 242, 10, 44, 50, 61, 21, 40, 147,
     204, 150, 3, 117, 32, 45, 33, 41, 144, 464, 507, 28, 76, 96, 9, 8, 45, 159, 506, 317, 49, 252,
     88, 146, 240, 241, 205, 389, 357, 78, 145, 233, 388, 465, 486, 151, 487, 179, 316, 5710, 5711,

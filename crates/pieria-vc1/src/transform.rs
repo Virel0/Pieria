@@ -130,12 +130,12 @@ mod tests {
     fn reference(block: &Block, x: usize, y: usize, w: usize, h: usize) -> Block {
         let t = |n: usize, k: usize, j: usize| if n == 8 { T8[k][j] } else { T4[k][j] };
         let mut e = [[0i32; 8]; 8];
-        for i in 0..h {
-            for j in 0..w {
+        for (i, row) in e.iter_mut().enumerate().take(h) {
+            for (j, v) in row.iter_mut().enumerate().take(w) {
                 let sum: i32 = (0..w)
                     .map(|k| i32::from(block[(y + i) * 8 + x + k]) * t(w, k, j))
                     .sum();
-                e[i][j] = (sum + 4) >> 3;
+                *v = (sum + 4) >> 3;
             }
         }
         let mut out = *block;

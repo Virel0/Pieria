@@ -91,7 +91,7 @@ def fmt(name, ty, vals, doc):
 
 def codes_out(name, n, doc, first=0):
     c, l = code_table(n, first)
-    ty = "u32" if max(c) > 65535 else "u16"
+    ty = "u32"
     return fmt(name + "_CODES", ty, c, doc + f" (table {n}): the codewords by symbol.") + fmt(
         name + "_LENS", "u8", l, f"Table {n}'s codeword lengths."
     )
@@ -134,7 +134,7 @@ for nm, n in SETS:
     not_last = sorted(rows(n + 1, 3))
     last = sorted(rows(n + 2, 3))
     assert [r[0] for r in not_last + last] == list(range(len(c) - 1)), (n, len(c))
-    t = fmt("CODES", "u32" if max(c) > 65535 else "u16", c, f"`ACCOEF` codewords by index, the escape last (table {n}).")
+    t = fmt("CODES", "u32", c, f"`ACCOEF` codewords by index, the escape last (table {n}).")
     t += fmt("LENS", "u8", l, "Their lengths.")
     t += fmt("RUNS", "u8", [r[1] for r in not_last + last], f"Each index's run (tables {n + 1} and {n + 2}).")
     t += fmt("LEVELS", "u8", [r[2] for r in not_last + last], "Each index's level.")
@@ -175,7 +175,7 @@ for k in range(4):
     r = [x for x in rows(120 + k, 4)]
     assert [(x[0], x[1]) for x in r] == [(0, 0), (0, 1), (1, 0), (1, 1)]
     check_prefix(120 + k, [(x[2], x[3]) for x in r])
-    t += fmt(f"TWO_MV_BP{k}_CODES", "u16", [x[2] for x in r], f"2-MV block pattern table {k} (table {120 + k}), by top × 2 + bottom.")
+    t += fmt(f"TWO_MV_BP{k}_CODES", "u32", [x[2] for x in r], f"2-MV block pattern table {k} (table {120 + k}), by top × 2 + bottom.")
     t += fmt(f"TWO_MV_BP{k}_LENS", "u8", [x[3] for x in r], "Its lengths.")
 
 def frame_modes(n, count):
@@ -191,11 +191,11 @@ def frame_modes(n, count):
 
 for k in range(4):
     g = frame_modes(160 + k, 15)
-    t += fmt(f"FRAME_MODE_FOUR{k}_CODES", "u16", [x[0] for x in g], f"Interlaced frame 4-MV macroblock mode table {k} (table {160 + k}), in the rows' order.")
+    t += fmt(f"FRAME_MODE_FOUR{k}_CODES", "u32", [x[0] for x in g], f"Interlaced frame 4-MV macroblock mode table {k} (table {160 + k}), in the rows' order.")
     t += fmt(f"FRAME_MODE_FOUR{k}_LENS", "u8", [x[1] for x in g], "Its lengths.")
 for k in range(4):
     g = frame_modes(164 + k, 9)
-    t += fmt(f"FRAME_MODE{k}_CODES", "u16", [x[0] for x in g], f"Interlaced frame non-4-MV macroblock mode table {k} (table {164 + k}), in the rows' order.")
+    t += fmt(f"FRAME_MODE{k}_CODES", "u32", [x[0] for x in g], f"Interlaced frame non-4-MV macroblock mode table {k} (table {164 + k}), in the rows' order.")
     t += fmt(f"FRAME_MODE{k}_LENS", "u8", [x[1] for x in g], "Its lengths.")
 write("modes.rs", "The macroblock mode and motion vector block pattern code tables (clauses 11.1 and 11.4).", t)
 

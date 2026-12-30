@@ -38,6 +38,9 @@ pub(crate) struct CodingSet {
     pub(crate) delta_level: [&'static [u8]; 2],
     /// The delta run by level, likewise.
     pub(crate) delta_run: [&'static [u8]; 2],
+    /// Each index's codeword and its length, for writing test streams.
+    #[cfg(test)]
+    pub(crate) raw: Vec<(u32, u8)>,
 }
 
 macro_rules! coding_set {
@@ -50,6 +53,8 @@ macro_rules! coding_set {
             escape: $m::RUNS.len() as u32,
             delta_level: [&$m::DELTA_LEVEL, &$m::DELTA_LEVEL_LAST],
             delta_run: [&$m::DELTA_RUN, &$m::DELTA_RUN_LAST],
+            #[cfg(test)]
+            raw: $m::CODES.into_iter().zip($m::LENS).collect(),
         }
     };
 }

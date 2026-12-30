@@ -48,7 +48,7 @@ impl Pic<'_> {
         bias: i16,
     ) {
         if self.overlap {
-            self.rows.store(mbx, blk, block);
+            self.rows.store(mbx, blk, block, false);
         } else {
             let (plane, start, pitch) = self.block_place(mbx, mby, blk);
             let (data, _) = self.cur.plane_mut(plane);

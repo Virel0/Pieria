@@ -3,7 +3,7 @@
 //! Written by `extract.py` from SMPTE ST 421:2013's tables; not edited by hand.
 
 /// I picture `CBPCY` (table 168): the codewords by symbol.
-pub(crate) const CBPCY_I_CODES: [u16; 64] = [
+pub(crate) const CBPCY_I_CODES: [u32; 64] = [
     1, 23, 9, 5, 6, 71, 32, 16, 2, 124, 58, 29, 2, 236, 119, 0, 3, 183, 44, 19, 1, 360, 70, 63, 30,
     1810, 181, 66, 34, 453, 286, 135, 6, 3, 30, 28, 18, 904, 68, 112, 31, 574, 57, 142, 1, 454,
     182, 69, 20, 575, 125, 24, 7, 455, 134, 25, 21, 475, 2, 70, 13, 1811, 474, 361,
@@ -17,7 +17,7 @@ pub(crate) const CBPCY_I_LENS: [u8; 64] = [
 ];
 
 /// P and B picture `CBPCY` table 0 (table 169): the codewords by symbol.
-pub(crate) const CBPCY_P0_CODES: [u16; 64] = [
+pub(crate) const CBPCY_P0_CODES: [u32; 64] = [
     0, 6, 15, 13, 13, 11, 3, 13, 5, 8, 49, 10, 12, 114, 102, 119, 1, 54, 96, 8, 10, 111, 5, 15, 12,
     10, 2, 12, 13, 115, 53, 63, 1, 7, 1, 7, 14, 12, 4, 14, 1, 9, 97, 11, 7, 58, 52, 62, 4, 103, 1,
     9, 11, 56, 101, 118, 4, 110, 100, 30, 2, 5, 4, 3,
@@ -31,7 +31,7 @@ pub(crate) const CBPCY_P0_LENS: [u8; 64] = [
 ];
 
 /// P and B picture `CBPCY` table 1 (table 170): the codewords by symbol.
-pub(crate) const CBPCY_P1_CODES: [u16; 64] = [
+pub(crate) const CBPCY_P1_CODES: [u32; 64] = [
     0, 9, 1, 18, 5, 14, 237, 26, 3, 121, 3, 22, 13, 16, 6, 30, 2, 10, 1, 20, 12, 241, 5, 28, 16,
     12, 3, 24, 28, 124, 239, 247, 1, 240, 1, 19, 18, 15, 4, 27, 1, 122, 2, 23, 1, 17, 7, 31, 1, 11,
     2, 21, 19, 246, 238, 29, 17, 13, 236, 25, 58, 63, 8, 125,
@@ -45,7 +45,7 @@ pub(crate) const CBPCY_P1_LENS: [u8; 64] = [
 ];
 
 /// P and B picture `CBPCY` table 2 (table 171): the codewords by symbol.
-pub(crate) const CBPCY_P2_CODES: [u16; 64] = [
+pub(crate) const CBPCY_P2_CODES: [u32; 64] = [
     0, 201, 25, 231, 5, 221, 1, 3, 2, 414, 2, 241, 16, 225, 195, 492, 2, 412, 1, 240, 7, 224, 98,
     245, 1, 220, 96, 5, 9, 230, 101, 247, 1, 102, 1, 415, 24, 3, 2, 244, 3, 54, 3, 484, 17, 114,
     200, 493, 3, 413, 1, 4, 13, 113, 99, 485, 4, 111, 194, 243, 5, 29, 26, 31,
@@ -59,7 +59,7 @@ pub(crate) const CBPCY_P2_LENS: [u8; 64] = [
 ];
 
 /// P and B picture `CBPCY` table 3 (table 172): the codewords by symbol.
-pub(crate) const CBPCY_P3_CODES: [u16; 64] = [
+pub(crate) const CBPCY_P3_CODES: [u32; 64] = [
     0, 28, 12, 44, 3, 36, 20, 52, 2, 32, 16, 48, 8, 40, 24, 28, 1, 30, 14, 46, 6, 38, 22, 54, 3,
     34, 18, 50, 10, 42, 26, 30, 1, 29, 13, 45, 5, 37, 21, 53, 2, 33, 17, 49, 9, 41, 25, 29, 1, 31,
     15, 47, 7, 39, 23, 55, 4, 35, 19, 51, 11, 43, 27, 31,
@@ -72,7 +72,7 @@ pub(crate) const CBPCY_P3_LENS: [u8; 64] = [
 ];
 
 /// Interlaced `CBPCY` table 0, patterns 1 to 63 (table 124): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE0_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE0_CODES: [u32; 63] = [
     12058, 12059, 6028, 144, 680, 681, 3015, 145, 682, 683, 1504, 74, 150, 151, 189, 146, 684, 685,
     1505, 152, 306, 307, 377, 308, 618, 619, 764, 78, 64, 65, 43, 147, 686, 687, 1506, 310, 622,
     623, 765, 158, 318, 319, 383, 80, 66, 67, 44, 81, 164, 165, 190, 83, 68, 69, 45, 84, 70, 71,
@@ -87,7 +87,7 @@ pub(crate) const CBPCY_INTERLACE0_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 1, patterns 1 to 63 (table 125): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE1_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE1_CODES: [u32; 63] = [
     65, 66, 256, 67, 136, 137, 257, 69, 140, 141, 258, 16, 34, 35, 36, 71, 16, 17, 259, 37, 88, 89,
     90, 91, 90, 91, 92, 12, 48, 49, 25, 9, 20, 21, 44, 92, 93, 94, 95, 38, 93, 94, 95, 13, 52, 53,
     27, 20, 39, 42, 43, 14, 56, 57, 29, 15, 60, 61, 31, 5, 9, 0, 3,
@@ -100,7 +100,7 @@ pub(crate) const CBPCY_INTERLACE1_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 2, patterns 1 to 63 (table 126): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE2_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE2_CODES: [u32; 63] = [
     50, 51, 26, 38, 228, 229, 486, 39, 230, 231, 487, 14, 99, 108, 119, 40, 232, 233, 488, 123,
     218, 219, 236, 245, 440, 441, 474, 33, 75, 84, 43, 41, 234, 235, 489, 74, 442, 443, 475, 32,
     222, 223, 242, 34, 85, 88, 45, 15, 112, 113, 120, 35, 89, 92, 47, 36, 93, 98, 48, 2, 31, 6, 0,
@@ -113,7 +113,7 @@ pub(crate) const CBPCY_INTERLACE2_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 3, patterns 1 to 63 (table 127): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE3_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE3_CODES: [u32; 63] = [
     40, 41, 157, 0, 490, 491, 492, 1, 493, 494, 495, 5, 240, 241, 59, 2, 496, 497, 498, 63, 348,
     349, 153, 16, 976, 977, 304, 15, 158, 159, 251, 3, 499, 500, 501, 17, 978, 979, 305, 9, 350,
     351, 156, 16, 168, 169, 56, 6, 242, 243, 77, 17, 170, 171, 57, 18, 172, 173, 58, 6, 22, 23, 14,
@@ -127,7 +127,7 @@ pub(crate) const CBPCY_INTERLACE3_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 4, patterns 1 to 63 (table 128): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE4_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE4_CODES: [u32; 63] = [
     60, 61, 31, 10, 97, 98, 2, 11, 99, 100, 3, 7, 3, 4, 11, 12, 101, 102, 4, 18, 10, 11, 20, 27,
     24, 25, 52, 44, 103, 104, 53, 13, 105, 108, 5, 96, 26, 27, 53, 19, 14, 15, 21, 45, 109, 110,
     56, 8, 8, 9, 12, 46, 111, 114, 58, 47, 115, 0, 59, 7, 20, 21, 4,
@@ -140,7 +140,7 @@ pub(crate) const CBPCY_INTERLACE4_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 5, patterns 1 to 63 (table 129): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE5_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE5_CODES: [u32; 63] = [
     56, 57, 157, 10, 145, 146, 147, 11, 148, 149, 150, 3, 238, 239, 54, 12, 151, 152, 153, 8, 484,
     485, 106, 24, 972, 973, 214, 14, 158, 159, 245, 13, 154, 155, 156, 25, 974, 975, 215, 9, 488,
     489, 144, 15, 232, 233, 246, 5, 240, 241, 55, 16, 234, 235, 247, 17, 236, 237, 52, 0, 62, 63,
@@ -155,7 +155,7 @@ pub(crate) const CBPCY_INTERLACE5_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 6, patterns 1 to 63 (table 130): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE6_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE6_CODES: [u32; 63] = [
     60, 61, 463, 0, 191, 224, 508, 1, 225, 226, 509, 9, 497, 498, 499, 2, 227, 228, 510, 17, 1006,
     1007, 1008, 33, 2018, 2019, 2020, 24, 1015, 1022, 1023, 3, 229, 230, 128, 46, 2021, 2022, 2023,
     22, 1012, 1013, 1014, 25, 258, 259, 260, 10, 500, 501, 502, 26, 261, 262, 263, 27, 376, 377,
@@ -170,7 +170,7 @@ pub(crate) const CBPCY_INTERLACE6_LENS: [u8; 63] = [
 ];
 
 /// Interlaced `CBPCY` table 7, patterns 1 to 63 (table 131): the codewords by symbol.
-pub(crate) const CBPCY_INTERLACE7_CODES: [u16; 63] = [
+pub(crate) const CBPCY_INTERLACE7_CODES: [u32; 63] = [
     3, 4, 438, 4, 46, 47, 14, 5, 48, 49, 15, 3, 10, 11, 20, 6, 50, 51, 16, 5, 48, 49, 50, 9, 102,
     103, 104, 29, 439, 440, 441, 7, 52, 53, 17, 22, 105, 106, 107, 10, 54, 55, 216, 30, 442, 443,
     444, 4, 21, 22, 23, 31, 445, 446, 447, 0, 16, 17, 18, 28, 217, 218, 19,

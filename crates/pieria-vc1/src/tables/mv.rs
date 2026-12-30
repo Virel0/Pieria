@@ -3,7 +3,7 @@
 //! Written by `extract.py` from SMPTE ST 421:2013's tables; not edited by hand.
 
 /// Progressive motion vector differential table 0 (table 246): the codewords by symbol.
-pub(crate) const MV_DIFF0_CODES: [u16; 73] = [
+pub(crate) const MV_DIFF0_CODES: [u32; 73] = [
     0, 2, 3, 8, 576, 3, 2, 6, 5, 577, 578, 7, 8, 9, 40, 19, 37, 82, 21, 22, 23, 579, 580, 166, 96,
     167, 49, 194, 195, 581, 582, 583, 292, 293, 294, 13, 2, 7, 24, 50, 102, 295, 13, 7, 8, 18, 50,
     103, 38, 20, 21, 22, 39, 204, 103, 23, 24, 25, 104, 410, 105, 106, 107, 108, 109, 220, 411,
@@ -18,7 +18,7 @@ pub(crate) const MV_DIFF0_LENS: [u8; 73] = [
 ];
 
 /// Progressive motion vector differential table 1 (table 247): the codewords by symbol.
-pub(crate) const MV_DIFF1_CODES: [u16; 73] = [
+pub(crate) const MV_DIFF1_CODES: [u32; 73] = [
     0, 4, 5, 3, 4, 3, 4, 5, 20, 6, 21, 44, 45, 46, 3008, 95, 112, 113, 57, 3009, 3010, 116, 117,
     3011, 118, 3012, 3013, 3014, 3015, 3016, 3017, 3018, 3019, 3020, 3021, 3022, 1, 4, 15, 160,
     161, 41, 6, 11, 42, 162, 43, 119, 56, 57, 58, 163, 236, 237, 3023, 119, 120, 242, 122, 486,
@@ -33,7 +33,7 @@ pub(crate) const MV_DIFF1_LENS: [u8; 73] = [
 ];
 
 /// Progressive motion vector differential table 2 (table 248): the codewords by symbol.
-pub(crate) const MV_DIFF2_CODES: [u16; 73] = [
+pub(crate) const MV_DIFF2_CODES: [u32; 73] = [
     0, 512, 513, 514, 515, 2, 3, 258, 259, 260, 261, 262, 263, 264, 265, 266, 267, 268, 269, 270,
     271, 272, 273, 274, 275, 276, 277, 278, 279, 280, 281, 282, 283, 284, 285, 286, 1, 5, 287, 288,
     289, 290, 6, 7, 291, 292, 293, 294, 295, 296, 297, 298, 299, 300, 301, 302, 303, 304, 305, 306,
@@ -48,7 +48,7 @@ pub(crate) const MV_DIFF2_LENS: [u8; 73] = [
 ];
 
 /// Progressive motion vector differential table 3 (table 249): the codewords by symbol.
-pub(crate) const MV_DIFF3_CODES: [u16; 73] = [
+pub(crate) const MV_DIFF3_CODES: [u32; 73] = [
     0, 1, 1, 2, 3, 4, 1, 5, 4, 3, 5, 8, 6, 9, 10, 11, 12, 7, 104, 14, 105, 4, 10, 15, 11, 6, 14, 8,
     106, 107, 108, 15, 109, 9, 55, 10, 1, 2, 1, 2, 3, 12, 6, 2, 6, 7, 28, 7, 15, 8, 5, 18, 29, 152,
     77, 24, 25, 26, 39, 108, 13, 109, 55, 56, 57, 116, 11, 153, 234, 235, 118, 119, 15,
