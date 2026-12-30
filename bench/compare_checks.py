@@ -11,6 +11,8 @@ import re
 import subprocess
 
 NAMES = {"mpeg4part2": "mpeg4", "pcm": "pcm_s16le"}
+# Codecs Pieria has no decoder for are named by the tag in the file.
+TAGS = {"WMV2": "wmv2", "0x0161": "wmav2"}
 
 
 def probe(tools, file, ours, theirs):
@@ -22,7 +24,9 @@ def probe(tools, file, ours, theirs):
     # A transport or program stream's order differs between readers; each kind keeps its own.
     for one, two in zip(sorted(mine["streams"], key=lambda s: s["details"]["kind"]),
                         sorted(streams, key=lambda s: s["codec_type"])):
-        facts, codec = one["details"], NAMES.get(str(one["codec"]), one["codec"])
+        facts, codec = one["details"], one["codec"]
+        codec = TAGS.get(codec["other"], codec) if isinstance(codec, dict) else (
+            NAMES.get(codec, codec))
         if codec != two["codec_name"]:
             wrong.append(f"codec {codec}, ffprobe {two['codec_name']}")
         for name, their in (("width", "width"), ("height", "height"), ("channels", "channels"),

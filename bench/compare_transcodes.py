@@ -96,7 +96,7 @@ def on_the_processor():
 
 def on_a_gpu():
     """Both sides on the same GPU: VA-API, or an NVIDIA card with a media server's
-    CUDA filters against Vulkan Video (NVDEC for VC-1) and NVENC."""
+    CUDA filters against NVDEC and NVENC, which is what Pieria picks by itself there."""
     chip = ["-init_hw_device", "vaapi=va:NODE", "-filter_hw_device", "va"]
     vaapi = [*chip, "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format",
              "vaapi"]
@@ -104,7 +104,7 @@ def on_a_gpu():
     sources = (("H.264", "h264.mkv"), ("H.265", "hevc.mkv"), ("10-bit H.265", "hevc-10.mkv"),
                ("AV1", "av1.mkv"), ("MPEG-2", "mpeg2.ts"), ("VP9", "vp9.webm"))
     for card in ("vaapi", "nvidia"):
-        api, encoder = ("vaapi", "vaapi") if card == "vaapi" else ("vulkan", "nvenc")
+        api, encoder = ("vaapi", "vaapi") if card == "vaapi" else ("nvdec", "nvenc")
         before = vaapi if card == "vaapi" else cuda
         end = "vaapi" if card == "vaapi" else "nvenc"
         steered = (["-rc_mode", "VBR", "-g", "600"] if card == "vaapi" else

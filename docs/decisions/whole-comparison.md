@@ -22,8 +22,9 @@ through both, on files `bench/compare_files.py` makes from one freely licensed f
   processor time.
 - **What Pieria doesn't handle** stays in the table as "not handled", so it can't be forgotten.
 - GPU rows compare the ways a host would use the same card: VA-API on both sides, or NVENC on both
-  with Vulkan Video decoding for Pieria and CUDA for ffmpeg. The script runs a command of the user's after
-  every GPU run and stops if it fails, to look for driver faults before going on.
+  with NVDEC decoding, which Pieria picks by itself beside NVENC since 2026-12-30 (Vulkan Video before
+  that), and CUDA for ffmpeg. The script runs a command of the user's after every GPU run and stops if
+  it fails, to look for driver faults before going on.
 
 Left out: hosts' image jobs (cropping artwork, picking colours), which Pieria doesn't do; VC-1,
 as no free encoder makes a test file; and Dolby Vision, whose files aren't free.
