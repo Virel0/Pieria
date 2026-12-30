@@ -58,14 +58,19 @@ impl<'a> View<'a> {
     fn copy(&self, (x, y): (i32, i32), (w, h): (usize, usize)) -> [u8; COPY * COPY] {
         let mut copy = [0; COPY * COPY];
         let last = self.width.saturating_sub(1) as i32;
+        let across: [usize; COPY] = std::array::from_fn(|i| (x + i as i32).clamp(0, last) as usize);
+        let inside = usize::try_from(x).ok().filter(|x| x + COPY <= self.width);
         for (line, j) in copy.as_chunks_mut::<COPY>().0.iter_mut().take(h).zip(0..) {
             let line_of_frame = (y + j) * self.step + self.first;
             let y = line_of_frame.clamp(0, self.height as i32 * self.step - 1) as usize;
             let from = y * (self.stride / self.step.max(1) as usize);
             let src = self.data.get(from..from + self.width).unwrap_or_default();
-            for (o, i) in line.iter_mut().take(w).zip(0..) {
-                let sample = src.get((x + i).clamp(0, last) as usize);
-                *o = sample.copied().unwrap_or(128);
+            if let Some(whole) = inside.and_then(|x| src.get(x..)?.first_chunk()) {
+                *line = *whole;
+                continue;
+            }
+            for (o, &x) in line.iter_mut().zip(&across).take(w) {
+                *o = src.get(x).copied().unwrap_or(128);
             }
         }
         copy

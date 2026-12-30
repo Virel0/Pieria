@@ -152,9 +152,13 @@ impl Row<'_> {
             Mode::Field => fields(fine, planes, place, (vectors, bottom), style, out),
             Mode::Four => four(fine, planes, place, vectors, style, out),
             _ => {
-                let [v, ..] = vectors;
-                if fine || !halves_inside(planes, place, *v, style, out) {
-                    whole(fine, planes, place, *v, style, out);
+                let [vector, ..] = vectors;
+                let v = vector.map(i32::from);
+                // In quarters, one that moves luma by whole samples is one in halves too.
+                let in_halves = !fine || (v[0] | v[1]) & 3 == 0;
+                let v = v.map(|v| if fine { v >> 1 } else { v });
+                if !(in_halves && halves_inside(planes, place, v, style, out)) {
+                    whole(fine, planes, place, *vector, style, out);
                 }
             }
         }
@@ -257,11 +261,10 @@ fn chroma_of_four(sum: i32) -> i32 {
 fn halves_inside(
     [luma, cb, cr]: &[View<'_>; 3],
     (x, y, to): (i32, i32, usize),
-    vector: Vector,
+    vector: [i32; 2],
     style: Style,
     out: &mut Out<'_>,
 ) -> bool {
-    let vector = vector.map(i32::from);
     let at = |(x, y): (i32, i32), [vx, vy]: [i32; 2], view: &View<'_>, size: usize| {
         let x = usize::try_from(x + (vx >> 1)).ok()?;
         let y = usize::try_from(y + (vy >> 1)).ok()?;
