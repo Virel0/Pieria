@@ -15,6 +15,7 @@ mod chroma;
 mod deblock;
 mod idct8;
 mod mc;
+mod means;
 mod rows;
 mod weighted;
 
@@ -24,9 +25,9 @@ pub(super) use chroma::{chroma_pair, chroma_put};
 pub(super) use deblock::{chroma_edge, luma_edge};
 pub(super) use idct8::idct8_add;
 pub(super) use mc::{
-    average, chroma_bilinear, luma_centre, luma_horizontal, luma_put, luma_quarter, luma_vertical,
-    mean_word,
+    chroma_bilinear, luma_centre, luma_horizontal, luma_put, luma_quarter, luma_vertical,
 };
+pub(super) use means::{average, mean_word};
 pub(super) use weighted::put_mixed;
 
 /// Whether the processor has SSE2.

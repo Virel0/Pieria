@@ -84,18 +84,23 @@ pub(crate) fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
         u64::from_le_bytes(bytes)
     };
     let (x, z) = (word(a), word(b));
-    #[cfg(target_arch = "x86_64")]
-    let means = super::x86::mean_word(x, z);
-    #[cfg(not(target_arch = "x86_64"))]
-    let means = mean_word_twin(x, z);
-    for (o, m) in out.iter_mut().zip(means.to_le_bytes()) {
+    for (o, m) in out.iter_mut().zip(mean_word(x, z).to_le_bytes()) {
         *o = m;
     }
     out
 }
 
-/// The means of the eight bytes of `x` and of `z`, each rounded up, in plain Rust.
-#[cfg(any(test, not(target_arch = "x86_64")))]
+/// The means of the eight bytes of `x` and of `z`, each rounded up.
+#[inline(always)]
+fn mean_word(x: u64, z: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse2() {
+        return super::x86::mean_word(x, z);
+    }
+    mean_word_twin(x, z)
+}
+
+/// [`mean_word`] in plain Rust: its twin.
 #[inline(always)]
 pub(super) fn mean_word_twin(x: u64, z: u64) -> u64 {
     (x | z) - (((x ^ z) >> 1) & 0x7F7F_7F7F_7F7F_7F7F)

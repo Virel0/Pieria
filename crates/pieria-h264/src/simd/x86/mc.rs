@@ -3,12 +3,12 @@
 //! `_mm_maddubs_epi16` multiplies each pair by its two taps and adds; the rest with SSE2.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_avg_epu8, _mm_cvtsi64_si128, _mm_cvtsi128_si32,
-    _mm_cvtsi128_si64, _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_mullo_epi16,
-    _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32,
-    _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_srai_epi32,
-    _mm_srli_epi16, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8,
-    _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi64,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_avg_epu8, _mm_cvtsi128_si32, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_mullo_epi16, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16,
+    _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi64,
 };
 
 use super::deblock::{bytes, reg};
@@ -22,7 +22,7 @@ const ALONE: u8 = 0;
 const BEFORE: u8 = 1;
 /// The second of them.
 const AFTER: u8 = 2;
-/// The sample of another prediction, a [`Half`].
+/// The sample of another prediction at its place, made before it.
 const OVER: u8 = 3;
 
 /// Where a block's samples go: a plane, or a prediction's own array, the first sample's place
@@ -157,34 +157,6 @@ fn filtered<const W: usize, const H: usize, const N: usize>(
             }
         }
     }
-}
-
-/// [`crate::simd::average`] on x86-64.
-pub(in crate::simd) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
-    // SAFETY: the kernel needs SSE2, which `has_sse2` said the processor has before the caller
-    // came here.
-    unsafe {
-        match wh.0 {
-            16 => average_sse2::<16>(out, other, wh.1),
-            8 => average_sse2::<8>(out, other, wh.1),
-            _ => average_sse2::<4>(out, other, wh.1),
-        }
-    }
-}
-
-/// The means of the eight bytes of `x` and of `z`, each rounded up.
-#[inline(always)]
-pub(in crate::simd) fn mean_word(x: u64, z: u64) -> u64 {
-    // SAFETY: `mean_word_sse2` needs SSE2, which every x86-64 processor has.
-    unsafe { mean_word_sse2(x, z) }
-}
-
-/// [`mean_word`] with SSE2.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn mean_word_sse2(x: u64, z: u64) -> u64 {
-    let [x, z] = [x, z].map(|v| _mm_cvtsi64_si128(v as i64));
-    _mm_cvtsi128_si64(_mm_avg_epu8(x, z)) as u64
 }
 
 /// [`crate::simd::chroma_bilinear`] on x86-64.
@@ -448,22 +420,6 @@ fn centre<const W: usize, const H: usize, const N: usize>(
             l
         };
         lay(to, i, _mm_packus_epi16(l, hi));
-    }
-}
-
-/// [`average`] with SSE2: rounding means of bytes.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn average_sse2<const W: usize>(out: &mut [u8; 256], other: &[u8; 256], h: usize) {
-    for (o, p) in out
-        .as_chunks_mut::<16>()
-        .0
-        .iter_mut()
-        .zip(other.as_chunks::<16>().0)
-        .take(h)
-    {
-        let v = _mm_avg_epu8(load16(o), load16(p));
-        store::<W>(o, v);
     }
 }
 
