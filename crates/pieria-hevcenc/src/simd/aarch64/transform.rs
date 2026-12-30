@@ -44,7 +44,7 @@ const TOGETHER: usize = 3;
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn load(from: &[i16; 8]) -> int16x8_t {
+pub(super) fn load(from: &[i16; 8]) -> int16x8_t {
     // SAFETY: the array holds the 8 numbers read.
     unsafe { vld1q_s16(from.as_ptr()) }
 }
@@ -58,19 +58,19 @@ fn load_four(from: &[i16; 4]) -> int16x4_t {
 
 #[inline]
 #[target_feature(enable = "neon")]
-fn store(v: int16x8_t, to: &mut [i16; 8]) {
+pub(super) fn store(v: int16x8_t, to: &mut [i16; 8]) {
     // SAFETY: the array takes the 8 numbers written.
     unsafe { vst1q_s16(to.as_mut_ptr(), v) };
 }
 
 /// Sums of 32 bits for eight columns.
-type Wide = [int32x4_t; 2];
+pub(super) type Wide = [int32x4_t; 2];
 
-/// Two registers of sums rounded by as many bits as `down` is below zero, into one, within 16
-/// bits.
+/// Two registers of sums rounded by as many bits as `down` is below zero, or shifted up by as many
+/// as it is above, into one, within 16 bits.
 #[inline]
 #[target_feature(enable = "neon")]
-fn rounded([low, high]: Wide, down: int32x4_t) -> int16x8_t {
+pub(super) fn rounded([low, high]: Wide, down: int32x4_t) -> int16x8_t {
     vqmovn_high_s32(vqmovn_s32(vrshlq_s32(low, down)), vrshlq_s32(high, down))
 }
 

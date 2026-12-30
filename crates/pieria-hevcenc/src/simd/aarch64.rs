@@ -9,8 +9,9 @@ use std::arch::aarch64::{
 };
 
 use crate::pixels::Lines;
-use crate::transform::Step;
+use crate::transform::{Scale, Step};
 
+mod inverse;
 mod levels;
 mod offsets;
 mod transform;
@@ -66,6 +67,23 @@ pub(super) fn forward(
         16 => neon!(transform::forward::<16>(depth, step, block, scratch)),
         _ => neon!(transform::forward::<32>(depth, step, block, scratch)),
     }
+}
+
+/// [`crate::transform::inverse_twin`] on aarch64.
+#[inline(always)]
+pub(super) fn inverse(n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
+    match (n, block.first_chunk_mut()) {
+        (4, Some(block)) => neon!(inverse::inverse_4(depth, block)),
+        (8, _) => neon!(inverse::inverse::<8>(depth, block, scratch)),
+        (16, _) => neon!(inverse::inverse::<16>(depth, block, scratch)),
+        _ => neon!(inverse::inverse::<32>(depth, block, scratch)),
+    }
+}
+
+/// [`crate::transform::Scale::twin`] on aarch64, for whole eights.
+#[inline(always)]
+pub(super) fn scale(scale: &Scale, block: &mut [i16]) {
+    neon!(inverse::scale(scale, block));
 }
 
 /// [`crate::sao::sorted_twin`] on aarch64, for bytes.

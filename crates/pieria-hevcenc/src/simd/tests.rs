@@ -271,3 +271,43 @@ fn the_way_back_is_the_twins() {
         assert!(all.windows(2).all(|w| w[0] == w[1]), "{n}: {by:?}");
     }
 }
+
+#[test]
+fn the_way_back_from_the_largest_numbers_is_the_twins() {
+    let mut noise = Noise(31);
+    let same = |n: usize, block: &[i16], what: &str| {
+        for depth in [8, 10] {
+            let mut wanted = block.to_vec();
+            transform::inverse_twin(n, depth, &mut wanted, &mut vec![0; n * n]);
+            for at in sets() {
+                // What an earlier block left in the scratch space doesn't count.
+                let (mut back, mut scratch) = (block.to_vec(), vec![77; n * n]);
+                inverse(at, n, depth, &mut back, &mut scratch);
+                assert!(back == wanted, "{n} at {depth} bits from {what}, by {at:?}");
+            }
+        }
+    };
+    for n in [4, 8, 16, 32] {
+        // The signs that make the sums of one place as large as they come, both ways.
+        for place in (0..n).step_by(if cfg!(miri) { n } else { 1 }) {
+            let sign = |k: usize| transform::WIDE[k * 32 / n][place] < 0;
+            for turned in [false, true] {
+                let block: Vec<i16> = (0..n * n)
+                    .map(|i| sign(i % n) ^ sign(i / n) ^ turned)
+                    .map(|less| if less { i16::MIN } else { i16::MAX })
+                    .collect();
+                same(n, &block, &format!("signs of {place}"));
+            }
+        }
+        // Every count of lines and of columns that hold something.
+        for corner in (0..=n * n).step_by(if cfg!(miri) { n * n / 2 + 1 } else { 1 }) {
+            let (wide, high) = (corner % n + 1, (corner / n + 1).min(n));
+            let block: Vec<i16> = (0..n * n)
+                .map(|i| (noise.next() as i16, i % n < wide && i / n < high))
+                .map(|(v, inside)| if inside { v } else { 0 })
+                .collect();
+            same(n, &block, &format!("{wide}x{high}"));
+        }
+        same(n, &vec![0; n * n], "nothing");
+    }
+}

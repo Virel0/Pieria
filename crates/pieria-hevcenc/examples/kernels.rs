@@ -163,7 +163,7 @@ fn levels() -> io::Result<()> {
             for at in kernels::sets() {
                 time(&format!("inverse {n} of {corner} {at:?}"), || {
                     block.copy_from_slice(&coefficients);
-                    kernels::inverse_at(at, (n, 8), black_box(&mut block), &mut scratch);
+                    kernels::inverse_at(at, black_box((n, 8)), black_box(&mut block), &mut scratch);
                 })?;
             }
         }
@@ -171,7 +171,7 @@ fn levels() -> io::Result<()> {
         for at in kernels::sets() {
             time(&format!("scale {n} {at:?}"), || {
                 block.fill(1);
-                kernels::scale(at, (64, 0, 4), black_box(&mut block));
+                kernels::scale(at, black_box((64, 0, 4)), black_box(&mut block));
             })?;
         }
     }
