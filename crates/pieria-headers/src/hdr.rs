@@ -193,6 +193,40 @@ pub fn av1_light(obu_type: u8, payload: &[u8]) -> HdrLight {
     light
 }
 
+/// The metadata OBUs that say `light` in AV1 (5.8.3 and 5.8.4), each with its header and size, as
+/// they go between a key frame's sequence header and its frame: what [`av1_light`] reads back, to
+/// the nearest step of AV1's units. The primaries are red, green and blue, as AV1 has them. A
+/// luminance past AV1's 32 bits is its greatest.
+pub fn av1_light_obus(light: &HdrLight) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut add = |kind: u64, fields: &[u8]| {
+        // obu_has_size_field; metadata_type, the fields and trailing_bits( ), under 128 bytes.
+        out.extend([OBU_METADATA << 3 | 0b10, fields.len() as u8 + 2, kind as u8]);
+        out.extend_from_slice(fields);
+        out.push(0x80);
+    };
+    if let Some(m) = light.mastering {
+        let steps = |v: u16| {
+            let fixed = (u32::from(v) * 65_536 + 25_000) / 50_000;
+            u16::try_from(fixed).unwrap_or(u16::MAX).to_be_bytes()
+        };
+        let light = |v: u64, unit: u64| {
+            let fixed = (v.saturating_mul(unit).saturating_add(5_000)) / 10_000;
+            u32::try_from(fixed).unwrap_or(u32::MAX).to_be_bytes()
+        };
+        let places = m.primaries.into_iter().chain([m.white]).flatten();
+        let mut fields: Vec<u8> = places.flat_map(steps).collect();
+        fields.extend(light(m.max_luminance, 256));
+        fields.extend(light(m.min_luminance, 16_384));
+        add(HDR_MDCV, &fields);
+    }
+    if let Some(c) = light.content {
+        let fields = [c.max_cll, c.max_fall].map(u16::to_be_bytes);
+        add(HDR_CLL, fields.as_flattened());
+    }
+    out
+}
+
 /// The HDR light an atom of an MP4 sample description gives, if `kind` is one that does: `mdcv`
 /// and `clli` hold what H.265's SEI messages do; `SmDm` and `CoLL`, after a version of 0 and
 /// flags, the same with the mastering display in AV1's order and units. One too short for its
@@ -212,3 +246,5 @@ pub fn mp4_light(kind: [u8; 4], data: &[u8]) -> HdrLight {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod written;
