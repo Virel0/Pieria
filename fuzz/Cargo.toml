@@ -799,6 +799,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mpeg2_decode"
+path = "fuzz_targets/mpeg2_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "mpeg2_twins"
 path = "fuzz_targets/mpeg2_twins.rs"
 test = false
