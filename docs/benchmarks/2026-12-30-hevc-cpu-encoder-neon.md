@@ -163,7 +163,8 @@ encoder before and after it:
 | Counting a context at a time | -4 % | -3 % |
 | Small loops: intra angles, and rows checked once for a band | -5 % | -4 % |
 
-Counting is plain Rust, so x86-64 has it too; it hasn't been timed there.
+Counting is plain Rust, so x86-64 has it too, where it makes no difference: 30 seconds of 1920x818 to
+3 Mbit/s take 52.9 s on a low-power processor with four cores, from 52.8 (medians of three).
 
 ### Where the time goes after step 2
 
