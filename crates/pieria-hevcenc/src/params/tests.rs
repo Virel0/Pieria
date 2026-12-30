@@ -188,3 +188,23 @@ fn a_p_pictures_header_has_a_table_of_weights_where_the_stream_has_them() {
     let table = ["00111", "1", "11", &one, &chroma, &chroma].concat();
     assert!(fade.starts_with(&of(&table)), "{fade}");
 }
+
+#[test]
+fn a_live_stream_is_in_more_haste_the_larger_it_is_and_the_more_bits_it_has() {
+    let haste = |size, rate, target| {
+        let mut shape = Shape::new(size, 8, rate, 3, &Limits::default()).unwrap();
+        let bits = Rate::Bits {
+            target,
+            most: target,
+            buffer: target,
+        };
+        shape.live(true, bits);
+        assert!(shape.live);
+        shape.haste
+    };
+    let film = [24, 1];
+    let of = [2_000_000, 4_000_000, 6_100_000, 1 << 40].map(|b| haste([1920, 1080], film, b));
+    assert_eq!(of, [0, 7, 16, 16]);
+    assert_eq!(haste([1280, 720], film, 4_000_000), 0);
+    assert_eq!(haste([1920, 1080], [60, 1], 1), 16);
+}

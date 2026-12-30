@@ -8,6 +8,7 @@ use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
 
 use crate::described::Described;
+pub(crate) use quantisers::HASTE;
 pub(crate) use weights::Weights;
 
 /// The smallest coding block's size, which the coded picture's sides are multiples of.
@@ -69,6 +70,11 @@ pub(crate) struct Shape {
     /// Whether the time is taken for what gains less for it, as at a constant quality: more merge
     /// candidates, a vector for each unit of 8 and quarters tried more often.
     pub(crate) thorough: bool,
+    /// Whether the stream is made as fast as it is played ([`crate::Speed::Live`]): `careful`, but
+    /// only the best way to predict a block is coded in full.
+    pub(crate) live: bool,
+    /// How much more a live stream leaves untried for its size and rate, 0 to [`HASTE`].
+    pub(crate) haste: u64,
     /// Whether the rate held to has so many bits a sample that they take most of the time there is.
     pub(crate) dense: bool,
     /// The finest quantiser of a block, with [`Shape::offset`].
@@ -159,15 +165,12 @@ impl Shape {
             deltas: false,
             careful: false,
             thorough: false,
+            live: false,
+            haste: 0,
             dense: false,
             finest: 6 * (depth - 8),
             level,
         })
-    }
-
-    /// The binary logarithm of the size of the blocks that have a quantiser each.
-    pub(crate) fn group_log2(&self) -> u32 {
-        if self.deltas { 4 } else { self.ctu_log2 }
     }
 
     /// Raises the level to one whose decoders take in `most` bits a second and hold `buffer` bits,
@@ -397,7 +400,13 @@ pub(crate) struct Header {
 impl Header {
     /// The NAL unit of the picture's one slice, whose rows of coding tree blocks are `rows`,
     /// each a substream of its own (7.3.8.1), as the byte stream format has it.
+    #[cfg(test)]
     pub(crate) fn slice(&self, rows: &[Vec<u8>], out: &mut Vec<u8>) {
+        self.slice_with(rows, self.offset(), out);
+    }
+
+    /// The same of a picture with sample adaptive offsets or without.
+    pub(crate) fn slice_with(&self, rows: &[Vec<u8>], offsets: bool, out: &mut Vec<u8>) {
         let mut data = Vec::new();
         let mut sizes = Vec::new();
         for row in rows {
@@ -423,8 +432,8 @@ impl Header {
             w.flag(true);
         }
         // Of luma and of chroma.
-        w.flag(self.offset());
-        w.flag(self.offset());
+        w.flag(offsets);
+        w.flag(offsets);
         if self.kind != Kind::I {
             w.flag(false);
             if self.kind == Kind::B {

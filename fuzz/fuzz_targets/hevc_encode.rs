@@ -1,5 +1,5 @@
 //! Encodes any bytes as a few small pictures with `pieria-hevcenc`, at a size, bit depth,
-//! quantiser, quality or bit rate, frame rate and count of B pictures the first bytes choose, with key
+//! quantiser, quality or bit rate, speed, frame rate and count of B pictures the first bytes choose, with key
 //! pictures where they say, and decodes the stream with Pieria's own decoder: nothing panics, the decoder finds
 //! nothing wrong, its frames are the encoder's reconstruction, pictures asked for as key ones
 //! are, and coding the frames again on 2 to 5 threads, given with Cb and Cr in planes, gives the
@@ -16,7 +16,7 @@ use pieria_headers::hevc::parse_sequence;
 use pieria_headers::nal::annex_b;
 use pieria_hevc::Decoder;
 use pieria_hevcenc::{
-    Cap, Chroma, Coded, Described, Encoder, Frame, Mastering, Rate, Settings, encode,
+    Cap, Chroma, Coded, Described, Encoder, Frame, Mastering, Rate, Settings, Speed, encode,
 };
 
 /// What a stream says, from `bytes`: some of it nothing H.265 can say.
@@ -76,9 +76,9 @@ fn push_planes(
 }
 
 /// Every frame of `raw` coded on `threads` threads, key where `keys` has a bit, by an encoder told
-/// `described`, given in planes where there is more than one thread.
+/// `described` and `speed`, given in planes where there is more than one thread.
 fn encoded(
-    (settings, described): (Settings, Described),
+    (settings, speed, described): (Settings, Speed, Described),
     threads: usize,
     keys: u8,
     raw: &[Vec<u8>],
@@ -88,6 +88,7 @@ fn encoded(
     let mut coded = Vec::new();
     encode(settings, Threads::new(threads), &Limits::default(), |e| {
         e.describe(described)?;
+        e.set_speed(speed)?;
         for (n, frame) in raw.iter().enumerate() {
             let (y, uv) = frame.split_at(luma);
             let key = keys >> (n % 8) & 1 == 1;
@@ -131,6 +132,11 @@ fuzz_target!(|data: &[u8]| {
             }
         }
     };
+    // A bit rate with bit 6 of `step` is a live stream's.
+    let speed = match rate {
+        Rate::Bits { .. } if step & 0x40 != 0 => Speed::Live,
+        _ => Speed::Usual,
+    };
     let settings = Settings {
         width: 16 + 2 * u32::from(a % 60),
         height: 16 + 2 * u32::from(b % 60),
@@ -171,10 +177,10 @@ fuzz_target!(|data: &[u8]| {
     let raw: Vec<Vec<u8>> = if ten { frames.iter().map(wide).collect() } else { frames };
     // What can't be said is refused, and then the stream says nothing.
     let mut said = described(bytes);
-    if encoded((settings, said), 1, keys, &[]).is_err() {
+    if encoded((settings, speed, said), 1, keys, &[]).is_err() {
         said = Described::default();
     }
-    let coded = encoded((settings, said), 1, keys, &raw).unwrap();
+    let coded = encoded((settings, speed, said), 1, keys, &raw).unwrap();
     assert!(coded.iter().filter(|c| c.key).all(|c| says(c, &said)));
     assert_eq!(coded.len(), raw.len());
     let asked = |n: u64| n == 0 || keys >> (n % 8) & 1 == 1;
@@ -182,7 +188,7 @@ fuzz_target!(|data: &[u8]| {
     let held = !matches!(rate, Rate::Quantiser(_));
     assert!(coded.iter().all(|c| c.key == asked(c.number) || (c.key && held)));
     let threads = 2 + usize::from(form >> 2 & 3);
-    assert!(encoded((settings, said), threads, keys, &raw).unwrap() == coded);
+    assert!(encoded((settings, speed, said), threads, keys, &raw).unwrap() == coded);
 
     let mut decoder = Decoder::new(&Limits::default());
     let mut shown: Vec<&Coded> = coded.iter().collect();

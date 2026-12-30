@@ -19,6 +19,7 @@ use crate::sample::Sample;
 use crate::tables::MAX_QP;
 
 mod plan;
+pub(crate) mod speed;
 
 /// How finely pictures are coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

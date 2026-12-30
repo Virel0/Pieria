@@ -18,7 +18,7 @@ use crate::trial::{Trial, transform_block};
 impl<T: Sample> Coding<'_, T> {
     /// Predicts the block of `n` luma samples at `at` with `motion` into `recon`, a line of
     /// each plane the block's size, those of the planes that `planes` names.
-    fn predict(
+    pub(super) fn predict(
         &mut self,
         (at, n): ([usize; 2], usize),
         motion: &Motion,
@@ -57,7 +57,7 @@ impl<T: Sample> Coding<'_, T> {
 
     /// Makes the prediction of plane `p` of a block, `n` samples across there, of what the
     /// scratch holds for the lists that `motion` uses.
-    fn mix(&self, p: usize, n: usize, motion: &Motion, recon: &mut [u16]) {
+    pub(super) fn mix(&self, p: usize, n: usize, motion: &Motion, recon: &mut [u16]) {
         let depth = self.pic.shape.depth;
         let [first, second] = &self.row.scratch.fine;
         let count = n * n;
@@ -80,7 +80,7 @@ impl<T: Sample> Coding<'_, T> {
 
     /// The vector into list `list` for the block of `n` luma samples at `at` that another
     /// picture's motion gives.
-    fn past(&self, list: usize, at: [usize; 2], n: usize) -> Option<Mv> {
+    pub(super) fn past(&self, list: usize, at: [usize; 2], n: usize) -> Option<Mv> {
         let from = if self.pic.lists.kind == Kind::B {
             PAST_LIST
         } else {
@@ -98,7 +98,7 @@ impl<T: Sample> Coding<'_, T> {
 
     /// The vector into list `list` that the look ahead has for the middle of the block of `n` luma
     /// samples at `at`.
-    fn ahead(&self, at: [usize; 2], n: usize, list: usize) -> Option<Mv> {
+    pub(super) fn ahead(&self, at: [usize; 2], n: usize, list: usize) -> Option<Mv> {
         let [x, y] = at.map(|v| (v + n / 2) / 16);
         let columns = self.pic.shape.coded[0] / 16;
         let known = self.pic.starts.get(list).filter(|_| x < columns && n > 8)?;
@@ -114,7 +114,9 @@ impl<T: Sample> Coding<'_, T> {
         let weighs = [(0, whole), (1, ctx::CBF_CHROMA), (2, ctx::CBF_CHROMA)]
             .map(|(p, flag)| self.weigh(block.contexts, p, 0, flag));
         let trial = &mut pair[1];
-        if let (Some(source), Some(pred)) = (self.pic.source.planes.first(), trial.recon.first()) {
+        let planes = (self.pic.source.planes.first(), trial.recon.first());
+        // In a live stream that is what the prediction was chosen by.
+        if let (false, (Some(source), Some(pred))) = (self.live_block(), planes) {
             let pred = Lines::from(pred, n, [0; 2]);
             [trial.left, trial.worst] = left(source.block(at), [pred; 2], n);
         }
@@ -275,7 +277,7 @@ impl<T: Sample> Coding<'_, T> {
     /// Prices the trial second in `pair`, which holds `block`'s prediction by `motion`, coded
     /// as `pred` with what the prediction leaves. Says whether that is anything, if a merged
     /// unit is asked for.
-    fn with_levels(
+    pub(super) fn with_levels(
         &mut self,
         block: &Block<'_>,
         pred: Pred,
@@ -353,7 +355,7 @@ impl<T: Sample> Coding<'_, T> {
         let [first, second] = found;
         let mut both = u64::MAX;
         if first.cost != u64::MAX && second.cost != u64::MAX {
-            let left = self.left_by_both(at, n);
+            let [left, _] = self.left_by_both(at, n);
             both = lambda.search(left, first.bits + second.bits + 1);
         }
         let least = first.cost.min(second.cost).min(both);
@@ -382,18 +384,18 @@ impl<T: Sample> Coding<'_, T> {
     }
 
     /// What the mean of the luma predictions in the scratch, one from each list, leaves of the
-    /// block of `n` samples at `at` after a Hadamard transform.
-    fn left_by_both(&mut self, at: [usize; 2], n: usize) -> u32 {
+    /// block of `n` samples at `at` after a Hadamard transform, and its worst 8x8.
+    pub(super) fn left_by_both(&mut self, at: [usize; 2], n: usize) -> [u32; 2] {
         let depth = self.pic.shape.depth;
         let s = &mut self.row.scratch;
         let [first, second] = &s.fine;
         let block = s.block.get_mut(..n * n).unwrap_or_default();
         two(first, second, depth, block);
         let Some(source) = self.pic.source.planes.first() else {
-            return u32::MAX;
+            return [u32::MAX; 2];
         };
         let block = Lines::from(&s.block, n, [0; 2]);
-        left(source.block(at), [block; 2], n)[0]
+        left(source.block(at), [block; 2], n)
     }
 }
 

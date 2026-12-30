@@ -133,6 +133,8 @@ pub(crate) struct Scratch {
     pub(crate) work: Work,
     /// Predictions at 14 bits from each list, luma's.
     pub(crate) fine: [Vec<i16>; 2],
+    /// Another prediction as `fine` has them.
+    pub(crate) spare: Vec<i16>,
     /// What interpolation needs between its passes.
     pub(crate) lines: Vec<i16>,
     /// A prediction.
@@ -156,6 +158,7 @@ impl Scratch {
                 between: vec![0; MOST],
             },
             fine: [vec![0; AROUND], vec![0; AROUND]],
+            spare: vec![0; AROUND],
             lines: Vec::with_capacity(66 * 73),
             block: vec![0; MOST],
             around: std::array::from_fn(|_| vec![0; AROUND]),

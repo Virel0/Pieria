@@ -70,8 +70,8 @@ impl<T: Sample> Coding<'_, T> {
         // What the prediction from another picture leaves, to be weighed against.
         let other = (shape.careful && !key && pair[0].cost != u64::MAX)
             .then(|| lambda.search(pair[0].left, 4));
-        // In a hurry, four modes say whether the others can win.
-        let modes = if let Some(other) = other.filter(|_| hurried) {
+        // In a hurry or live, four modes say whether the others can win.
+        let modes = if let Some(other) = other.filter(|_| hurried || shape.live) {
             for mode in FIRST {
                 consider(mode, &mut best);
             }
@@ -97,9 +97,9 @@ impl<T: Sample> Coding<'_, T> {
         }
         let shape = &self.pic.shape;
         let coarse = shape.careful && self.pic.header.qp >= FULL_FROM;
-        let two = key || shape.thorough || coarse;
+        let two = !shape.live && (key || shape.thorough || coarse);
         // In full: the best two in a key picture, a thorough stream or a careful one's coarser
-        // pictures, and else the best.
+        // pictures, and else, or in a live one, the best.
         // None is where the best leaves far more than the prediction from another picture.
         if other.is_some_and(|other| best[0].0 > other.saturating_mul(3) / 2) {
             return;

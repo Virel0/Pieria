@@ -8,7 +8,29 @@ use crate::tables::MAX_QP;
 /// for 1280x544 at 24 pictures a second.
 const DENSE: u64 = 8;
 
+/// What a live stream takes to encode, in luma samples a second, each bit a second counted as the
+/// time of so many: from where on ways are left untried for it, and to where on more and more are.
+/// A 1920x1080 stream at 24 pictures a second comes to these at 2 and at 6 Mbit/s.
+const BIT: u64 = 5;
+const EASY: u64 = 60_000_000;
+const HARD: u64 = 80_000_000;
+
+/// The most [`Shape::haste`].
+pub(crate) const HASTE: u64 = 16;
+
 impl Shape {
+    /// Has the stream made as fast as it is played, or not, at `rate`.
+    pub(crate) fn live(&mut self, live: bool, rate: Rate) {
+        self.live = live;
+        let Rate::Bits { target, .. } = rate else {
+            return;
+        };
+        let [width, height] = self.coded.map(|s| s as u64);
+        let [frames, seconds] = self.rate.map(u64::from);
+        let work = width * height * frames / seconds.max(1) + BIT * target;
+        self.haste = HASTE * (work.clamp(EASY, HARD) - EASY) / (HARD - EASY);
+    }
+
     /// Sets how blocks are quantised and chosen for `rate`.
     pub(crate) fn steer(&mut self, rate: Rate) {
         self.deltas = !matches!(rate, Rate::Quantiser(_));
@@ -22,6 +44,11 @@ impl Shape {
             let samples = (width * height).saturating_mul(frames);
             self.dense = target.saturating_mul(seconds).saturating_mul(DENSE) >= samples;
         }
+    }
+
+    /// The binary logarithm of the size of the blocks that have a quantiser each.
+    pub(crate) fn group_log2(&self) -> u32 {
+        if self.deltas { 4 } else { self.ctu_log2 }
     }
 
     /// `QpBdOffset`: how many steps under 0 the quantisers of samples of more than 8 bits go.

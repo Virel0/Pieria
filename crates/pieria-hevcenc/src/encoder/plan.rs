@@ -12,7 +12,7 @@ use crate::cu::Mv;
 use crate::flow::Job;
 use crate::look::Look;
 use crate::mvpred::Lists;
-use crate::params::{Header, Kept, Kind, Weights};
+use crate::params::{HASTE, Header, Kept, Kind, Weights};
 use crate::picture::Picture;
 use crate::sample::Sample;
 use crate::starts::Moves;
@@ -29,6 +29,16 @@ const AHEAD_THOROUGH: usize = 16;
 pub(super) fn ahead(thorough: bool) -> usize {
     if thorough { AHEAD_THOROUGH } else { AHEAD }
 }
+
+/// In a live stream, how many hundredths of a picture's blocks of 16 the picture before may
+/// predict worse than by [`FAR`] quantiser's steps, squared and at half size, before units under
+/// 32 are left out: in one that is easy to keep up with, and in the hardest.
+const CROWDED: [usize; 2] = [35, 10];
+const FAR: f64 = 16.0;
+
+/// How many hundredths of what a prediction from the samples around it leaves one from the picture
+/// before must leave of a block for the first to be tried in a live stream.
+const OWN: u64 = 60;
 
 /// A B picture others aren't predicted from.
 const B: Role = Role::B { reference: false };
@@ -240,6 +250,14 @@ impl<T: Sample> Core<'_, T> {
             picture.costs = waiting.look.shares(&self.shape, picture.header.key);
             picture.steps = all.steps(&waiting.look);
             picture.fine = all.fine(&waiting.look, !self.shape.thorough);
+        }
+        if self.shape.live {
+            // A quantiser's step, squared.
+            let step = 2f64.powf((f64::from(picture.header.qp) - 4.0) / 3.0);
+            let (haste, [easy, hard]) = (self.shape.haste as usize, CROWDED);
+            let share = easy - (easy - hard) * haste / HASTE as usize;
+            picture.crowded = waiting.look.crowded(share, FAR * step);
+            picture.own = waiting.look.own(OWN);
         }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));

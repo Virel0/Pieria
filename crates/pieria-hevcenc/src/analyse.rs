@@ -20,6 +20,7 @@ use crate::trial::{Lambda, Trial, quantisers};
 mod group;
 mod inter;
 mod intra;
+mod live;
 mod motion;
 
 /// A coding tree block's row and what it is coded with.
@@ -88,6 +89,14 @@ const CALM: u64 = 32;
 const CALM_HELD: u64 = 64;
 const CALM_SETTLED: u64 = 64;
 const CALM_LEFT: u64 = 8;
+
+/// The same in a live stream.
+const CALM_LIVE: u64 = 160;
+
+/// The binary logarithm of the smallest units of a live stream's predicted pictures, and of those
+/// with much that nothing predicts.
+const LEAST_LIVE: u32 = 4;
+const LEAST_CROWDED: u32 = 5;
 
 /// The picture's finest quantiser with which a stream held to a low rate needn't hurry: few levels
 /// leave time to spare there, and a way left untried costs the most.
@@ -194,8 +203,11 @@ impl<T: Sample> Coding<'_, T> {
         }
         let (held, lambda) = (self.hold, self.lambda);
         let mut whole = u64::MAX;
-        // Among small units one of 64 hardly ever wins.
-        let tried = inside && !(self.pic.shape.careful && log2 == 6 && self.small(at, log2));
+        let live = self.live_block();
+        let key = self.pic.header.kind == Kind::I;
+        // Among small units one of 64 hardly ever wins, nor does one in a key picture.
+        let large = log2 == 6 && ((live && key) || self.small(at, log2));
+        let tried = inside && !(self.pic.shape.careful && large);
         if tried {
             let block = Block {
                 at,
@@ -211,12 +223,20 @@ impl<T: Sample> Coding<'_, T> {
         let calm = |by: u64| u64::from(pair[0].worst) * 256 < by * self.lambda.motion;
         let settled = self.settled(&pair[0]);
         let skipped = tried
-            && if self.pic.shape.thorough {
+            && if live {
+                settled || calm(CALM_LIVE)
+            } else if self.pic.shape.thorough {
                 calm(if settled { CALM_SETTLED } else { CALM_LEFT })
             } else {
                 settled || calm(if self.hurried() { CALM_HELD } else { CALM })
             };
-        if log2 > MIN_LOG2 && !skipped {
+        let least = match (live && !key, self.pic.crowded) {
+            (false, _) => MIN_LOG2,
+            (true, false) => LEAST_LIVE,
+            (true, true) => LEAST_CROWDED,
+        };
+        let smallest = log2 == MIN_LOG2 || (log2 <= least && whole != u64::MAX);
+        if !smallest && !skipped {
             let mut counter = Counter::new(*contexts);
             if let Some(deeper) = flag {
                 syntax::split(&mut counter, deeper, true);
@@ -260,6 +280,12 @@ impl<T: Sample> Coding<'_, T> {
         shape.careful && !shape.thorough && (shape.dense || self.pic.header.qp < UNHURRIED)
     }
 
+    /// Whether blocks are coded as a live stream's: not where a picture's bits have run out, as a
+    /// prediction is all such a block gets, and one that costs little time.
+    fn live_block(&self) -> bool {
+        self.pic.shape.live && !self.hold.bare
+    }
+
     /// Whether `best`, the best way found to code a block, is from another picture and leaves no
     /// levels: no other way is tried then, nor the block's quarters. A bare block has none
     /// however much it leaves.
@@ -273,6 +299,10 @@ impl<T: Sample> Coding<'_, T> {
     fn whole(&mut self, block: &Block<'_>, pair: &mut [Trial; 2]) {
         pair[0].cost = u64::MAX;
         let kind = self.pic.header.kind;
+        if kind != Kind::I && self.live_block() {
+            self.live(block, pair);
+            return;
+        }
         if kind != Kind::I {
             self.inter(block, pair);
         }

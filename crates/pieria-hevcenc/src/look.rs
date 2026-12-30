@@ -206,6 +206,21 @@ impl Look {
             .map_or(0, |part| part.detail - self.usual)
     }
 
+    /// Whether what each block's prediction from the picture before leaves is `share` hundredths
+    /// or more of what one from the samples around it does.
+    pub(crate) fn own(&self, share: u64) -> Vec<bool> {
+        let own = |p: &Part| p.left * 100 >= p.own * share;
+        self.parts.iter().map(own).collect()
+    }
+
+    /// Whether more than `share` hundredths of the blocks have squared differences from the
+    /// picture before past `most`.
+    pub(crate) fn crowded(&self, share: usize, most: f64) -> bool {
+        let blocks = self.blocks();
+        let past = (0..blocks).filter(|&at| f64::from(self.moved(at).1) > most);
+        100 * past.count() > share * blocks
+    }
+
     /// How many blocks of 16x16 were looked at.
     pub(crate) fn blocks(&self) -> usize {
         self.parts.len()
