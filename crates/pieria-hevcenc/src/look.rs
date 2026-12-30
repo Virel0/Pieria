@@ -215,10 +215,10 @@ impl Look {
 
     /// Whether more than `share` hundredths of the blocks have squared differences from the
     /// picture before past `most`.
-    pub(crate) fn crowded(&self, share: usize, most: f64) -> bool {
+    pub(crate) fn crowded(&self, share: u64, most: f64) -> bool {
         let blocks = self.blocks();
         let past = (0..blocks).filter(|&at| f64::from(self.moved(at).1) > most);
-        100 * past.count() > share * blocks
+        100 * past.count() as u64 > share * blocks as u64
     }
 
     /// How many blocks of 16x16 were looked at.

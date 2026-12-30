@@ -9,14 +9,14 @@ use crate::tables::MAX_QP;
 const DENSE: u64 = 8;
 
 /// What a live stream takes to encode, in luma samples a second, each bit a second counted as the
-/// time of so many: from where on ways are left untried for it, and to where on more and more are.
-/// A 1920x1080 stream at 24 pictures a second comes to these at 2 and at 6 Mbit/s.
+/// time of so many: up to where there is time to spare, and from where on there is the least. A
+/// stream of 24 pictures a second comes to these with 1280x544 at 3 Mbit/s and with 1920x1080 at 6.
 const BIT: u64 = 5;
-const EASY: u64 = 60_000_000;
+const EASY: u64 = 30_000_000;
 const HARD: u64 = 80_000_000;
 
 /// The most [`Shape::haste`].
-pub(crate) const HASTE: u64 = 16;
+const HASTE: u64 = 40;
 
 impl Shape {
     /// Has the stream made as fast as it is played, or not, at `rate`.

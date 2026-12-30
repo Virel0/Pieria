@@ -1,5 +1,6 @@
-//! Vectors found quickly: whole samples step by step from the best of a few starts, and one
-//! place between samples, which the sums around the best one point to.
+//! Vectors found quickly: whole samples step by step from the best of a few starts, then the place
+//! between samples that the sums around the best one point to, and with time to spare a few around
+//! that.
 
 use super::Way;
 use crate::analyse::motion::{apart, vector_bits};
@@ -13,8 +14,14 @@ use crate::plane::PAD;
 use crate::sample::Sample;
 use crate::simd;
 
-/// How many steps of a sample a search takes at most.
+/// How many steps of a sample a search takes at most in haste, and with time to spare.
 const STEPS: usize = 6;
+const STEPS_EASY: usize = 16;
+
+/// Under which haste there is time to spare: for places a quarter of a sample from the best one,
+/// and for ones half a sample from it before those.
+const QUARTERS: u64 = 24;
+const HALVES: u64 = 12;
 
 /// The places a step goes to: left, right, up and down.
 const SIDES: [[i32; 2]; 4] = [[-1, 0], [1, 0], [0, -1], [0, 1]];
@@ -171,19 +178,46 @@ impl<T: Sample> Coding<'_, T> {
         let mv: Mv = whole.mv.map(|v| (4 * v) as i16);
         let left = self.left_and_worst(at, n, list, mv);
         let part = whole.sums.map(between);
-        let near = [mv[0] + part[0], mv[1] + part[1]];
-        if part == [0; 2] || !reach.holds(near) {
-            return Some((mv, left));
-        }
         let lambda = self.lambda.faded(self.pic.header.fade());
         let price =
             |mv: Mv, left: [u32; 2]| lambda.search(left[0], vector_bits(apart(mv, starts[0])));
-        self.set_aside(list);
-        let nearer = self.left_and_worst(at, n, list, near);
-        if price(near, nearer) < price(mv, left) {
-            return Some((near, nearer));
+        let mut best = (mv, left, price(mv, left));
+        // Goes to the place `by` from `from` if that is better, and says so.
+        let mut to = |this: &mut Self, from: Mv, by: Mv| {
+            let mv = [from[0] + by[0], from[1] + by[1]];
+            if by == [0; 2] || !reach.holds(mv) {
+                return false;
+            }
+            this.set_aside(list);
+            let left = this.left_and_worst(at, n, list, mv);
+            let better = price(mv, left) < best.2;
+            if better {
+                best = (mv, left, price(mv, left));
+            } else {
+                this.set_aside(list);
+            }
+            better
+        };
+        let mut middle = mv;
+        if to(self, mv, part) {
+            middle = [mv[0] + part[0], mv[1] + part[1]];
         }
-        self.set_aside(list);
+        let haste = self.pic.shape.haste;
+        for (step, most) in [(2i16, HALVES), (1, QUARTERS)] {
+            if haste >= most {
+                continue;
+            }
+            let from = middle;
+            for axis in [[step, 0], [0, step]] {
+                for by in [axis, axis.map(|v| -v)] {
+                    if to(self, from, by) {
+                        middle = [from[0] + by[0], from[1] + by[1]];
+                        break;
+                    }
+                }
+            }
+        }
+        let (mv, left, _) = best;
         Some((mv, left))
     }
 
@@ -255,7 +289,12 @@ impl<T: Sample> Coding<'_, T> {
         let mut sums = [u32::MAX; 4];
         // The side the last step came from, and the sum there.
         let mut known: Option<(usize, u32)> = None;
-        for _ in 0..STEPS {
+        let steps = if self.pic.shape.haste < QUARTERS {
+            STEPS_EASY
+        } else {
+            STEPS
+        };
+        for _ in 0..steps {
             let ([x, y], ..) = best;
             let (mut next, mut way) = (best, 0);
             for (k, (sum, [dx, dy])) in sums.iter_mut().zip(SIDES).enumerate() {

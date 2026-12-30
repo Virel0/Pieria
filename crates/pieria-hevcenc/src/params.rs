@@ -8,7 +8,6 @@ use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
 
 use crate::described::Described;
-pub(crate) use quantisers::HASTE;
 pub(crate) use weights::Weights;
 
 /// The smallest coding block's size, which the coded picture's sides are multiples of.
@@ -73,7 +72,7 @@ pub(crate) struct Shape {
     /// Whether the stream is made as fast as it is played ([`crate::Speed::Live`]): `careful`, but
     /// only the best way to predict a block is coded in full.
     pub(crate) live: bool,
-    /// How much more a live stream leaves untried for its size and rate, 0 to [`HASTE`].
+    /// How much a live stream leaves untried for its size and rate, 0 to 40.
     pub(crate) haste: u64,
     /// Whether the rate held to has so many bits a sample that they take most of the time there is.
     pub(crate) dense: bool,

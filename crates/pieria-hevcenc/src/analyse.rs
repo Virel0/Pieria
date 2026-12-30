@@ -90,8 +90,11 @@ const CALM_HELD: u64 = 64;
 const CALM_SETTLED: u64 = 64;
 const CALM_LEFT: u64 = 8;
 
-/// The same in a live stream.
-const CALM_LIVE: u64 = 160;
+/// The same in a live stream with time to spare, how much more each step of haste adds, and up to
+/// which step.
+const CALM_LIVE: u64 = 64;
+const CALM_STEP: u64 = 4;
+const CALM_STEPS: u64 = 24;
 
 /// The binary logarithm of the smallest units of a live stream's predicted pictures, and of those
 /// with much that nothing predicts.
@@ -224,7 +227,7 @@ impl<T: Sample> Coding<'_, T> {
         let settled = self.settled(&pair[0]);
         let skipped = tried
             && if live {
-                settled || calm(CALM_LIVE)
+                settled || calm(CALM_LIVE + CALM_STEP * self.pic.shape.haste.min(CALM_STEPS))
             } else if self.pic.shape.thorough {
                 calm(if settled { CALM_SETTLED } else { CALM_LEFT })
             } else {

@@ -15,15 +15,13 @@ mod search;
 /// How many merge candidates are looked at.
 const MERGED: usize = 2;
 
-/// How much the worst 8x8 of a prediction leaves, as [`Coding::within`] has it, where a merge
-/// candidate is taken without looking at the next.
-const TAKEN: u64 = 16;
+/// How much the worst 8x8 of a prediction leaves, in 256ths of what a bit is worth, where no vector
+/// is searched for beside the best merge candidate, with the stream's haste on top.
+const FOUND: u64 = 24;
 
-/// The same where no vector is searched for beside the best candidate.
-const FOUND: u64 = 48;
-
-/// The same where a unit without levels isn't tried with them too.
-const BARE: u64 = 16;
+/// The same where a merge candidate is taken without a look at the next and a unit without levels
+/// isn't tried with them too: at least, and how much under the haste.
+const TAKEN: u64 = 8;
 
 /// A way to predict a block from other pictures.
 #[derive(Debug, Clone, Copy)]
@@ -47,10 +45,15 @@ impl<T: Sample> Coding<'_, T> {
         }
     }
 
-    /// Whether the worst 8x8 of a prediction leaves under `by` 256ths of what a bit is worth, or
-    /// some more in haste.
+    /// Whether the worst 8x8 of a prediction leaves under `by` 256ths of what a bit is worth.
     fn within(&self, worst: u32, by: u64) -> bool {
-        u64::from(worst) * 256 < (by + self.pic.shape.haste) * self.lambda.motion
+        u64::from(worst) * 256 < by * self.lambda.motion
+    }
+
+    /// Whether it leaves so little that nothing better is worth a look ([`TAKEN`]).
+    fn taken(&self, worst: u32) -> bool {
+        let by = self.pic.shape.haste.saturating_sub(TAKEN);
+        self.within(worst, by.max(TAKEN))
     }
 
     /// Whether the look ahead has any part of the block predicted hardly better from the picture
@@ -88,7 +91,8 @@ impl<T: Sample> Coding<'_, T> {
             merge(&self.pic.lists, &cell, &past, at, n, most)
         };
         let mut best = self.merged(block, &candidates, &reach, pair);
-        let settled = best.is_some_and(|b| self.within(b.left[1], FOUND));
+        let found = FOUND + self.pic.shape.haste;
+        let settled = best.is_some_and(|b| self.within(b.left[1], found));
         if !settled {
             // Units of 64 are only merged, and only where that is good.
             if block.log2 == 6 {
@@ -122,7 +126,7 @@ impl<T: Sample> Coding<'_, T> {
             };
             let error = self.squares(at, n, &pair[1].recon, 0..3);
             self.price(block, self.scaled(error), pair);
-            if self.within(way.left[1], BARE) {
+            if self.taken(way.left[1]) {
                 return;
             }
             let [skipped, trial] = &mut *pair;
@@ -165,7 +169,7 @@ impl<T: Sample> Coding<'_, T> {
                     cost,
                 });
                 std::mem::swap(&mut kept.recon[0], &mut trial.recon[0]);
-                if self.within(left[1], TAKEN) {
+                if self.taken(left[1]) {
                     break;
                 }
             }
