@@ -90,7 +90,7 @@ counted from the segment's start, not from the stream's.
 | `--tonemap sdr` from PQ | 4 pictures tagged BT.709, byte for byte what `--api vulkan` makes |
 | 10-bit PQ to AV1 at 10 bits | 4 pictures tagged BT.2020, PQ; 53.40 dB at 10 bits |
 | 10-bit PQ to H.264 | 4 pictures at 8 bits, through the shader |
-| H.264 with `--api nvdec` | refused, status 4: NVDEC decodes only AV1, VC-1 and VP9 in Pieria |
+| H.264 with `--api nvdec` | refused, status 4: NVDEC decoded only AV1, VC-1 and VP9 in Pieria then (since 2026-12-28 H.264 and H.265 too, `nvdec-h264-h265-decode.md`) |
 
 So NVDEC's pictures, taken through host memory into the shader, come out as Vulkan Video's
 decoders' do: the encoded files are identical where both decode the stream.
@@ -100,4 +100,4 @@ decoders' do: the encoded files are identical where both decode the stream.
 `auto` wasn't run on the NVIDIA machine, where every interface is named: its choice of NVDEC
 for VC-1 is checked by unit tests. The Simple and Main profiles weren't transcoded
 (`nvdec-vc1-decode.md` has what NVDEC makes of them). No VC-1 file with stored presentation
-times, and none without B pictures, was run. NVDEC has no H.264 or H.265 decoder in Pieria.
+times, and none without B pictures, was run.

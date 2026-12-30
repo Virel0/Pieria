@@ -33,7 +33,7 @@
 //! With `--api vaapi --encoder vaapi`, H.264 and H.265 may change bit depth or scale to
 //! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
 //! The processor decodes H.264, H.265 and AV1, NVDEC
-//! for AV1, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
+//! AV1, H.264, H.265, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!

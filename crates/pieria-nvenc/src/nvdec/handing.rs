@@ -36,9 +36,11 @@ pub(super) struct Handing {
 /// What reads or changes a picture's samples in host memory after decoding, given its size.
 pub(super) type Mapping<'a> = &'a dyn Fn(&mut Vec<u8>, [u32; 2]);
 
-/// A picture due out: its surface and size, and what its frame says.
+/// A picture due out: its surface, place there and size, and what its frame says.
 pub(super) struct Due {
     pub(super) slot: u8,
+    /// Where in the surface it starts.
+    pub(super) origin: [u32; 2],
     pub(super) size: [u32; 2],
     pub(super) order: i32,
     pub(super) tag: Option<u64>,
@@ -59,11 +61,11 @@ impl Handing {
         self.lent = Some(lending);
     }
 
-    /// How a decoder of pictures of `size` and `depth` bits puts them out, or none where they are read
+    /// How a decoder of pictures of `size`, from `origin` in its surfaces, and `depth` bits puts them out, or none where they are read
     /// out. The last column or row of an odd size is left out, as no encoder takes such.
     pub(super) fn target<'l>(
         &self,
-        (size, depth): ([u32; 2], u8),
+        ((origin, size), depth): (([u32; 2], [u32; 2]), u8),
         limits: &'l Limits,
     ) -> Result<Option<(Target, &'l Limits)>, Error> {
         let Some(lending) = &self.lent else {
@@ -77,6 +79,7 @@ impl Handing {
         let size = lending.size.unwrap_or(shown);
         let ten_bit = depth.min(lending.depth.unwrap_or(depth)) > 8;
         let target = Target {
+            origin,
             shown,
             size,
             ten_bit,
@@ -95,6 +98,7 @@ impl Handing {
     ) -> Result<(), Error> {
         let Due {
             slot,
+            origin,
             size,
             order,
             tag,
@@ -111,7 +115,7 @@ impl Handing {
                 (size, &[][..])
             }
             None => {
-                nvdec.read(slot, size, &mut self.picture)?;
+                nvdec.read(slot, (origin, size), &mut self.picture)?;
                 check_statuses(nvdec, unchecked, false)?;
                 if let Some(mapping) = mapping {
                     mapping(&mut self.picture, size);
@@ -146,13 +150,14 @@ mod tests {
             to: Box::new(|_| {}),
         });
         let limits = Limits::default();
-        let target = handing.target((of, 8), &limits).unwrap();
+        let target = handing.target((([0, 0], of), 8), &limits).unwrap();
         target.map(|(t, _)| t)
     }
 
     #[test]
     fn pictures_kept_on_the_gpu_are_scaled_to_the_size_asked_for_or_keep_their_own() {
         let own = Target {
+            origin: [0, 0],
             shown: [1920, 818],
             size: [1920, 818],
             ten_bit: false,
@@ -165,6 +170,7 @@ mod tests {
         assert_eq!(target(Some([1690, 720]), [1920, 818]), Some(scaled));
         // An odd size's last column and row are left out.
         let odd = Target {
+            origin: [0, 0],
             shown: [254, 142],
             size: [254, 142],
             ten_bit: false,
@@ -176,7 +182,10 @@ mod tests {
     fn pictures_read_out_are_put_out_as_they_were_decoded() {
         let handing = Handing::new(0);
         let limits = Limits::default();
-        assert_eq!(handing.target(([1920, 818], 10), &limits), Ok(None));
+        assert_eq!(
+            handing.target((([0, 0], [1920, 818]), 10), &limits),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -192,9 +201,14 @@ mod tests {
         let limits = Limits::default();
         for found in [[640, 360], [1919, 1080]] {
             let refused = Error::OtherSize { said, found };
-            assert_eq!(handing.target((found, 8), &limits), Err(refused));
+            assert_eq!(handing.target((([0, 0], found), 8), &limits), Err(refused));
         }
-        assert!(handing.target((said, 8), &limits).unwrap().is_some());
+        assert!(
+            handing
+                .target((([0, 0], said), 8), &limits)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]
@@ -211,7 +225,9 @@ mod tests {
                 to,
             });
             let ten_bit = |of| {
-                let target = handing.target(([1920, 818], of), &limits).unwrap();
+                let target = handing
+                    .target((([0, 0], [1920, 818]), of), &limits)
+                    .unwrap();
                 target.map(|(t, _)| t.ten_bit)
             };
             assert_eq!([ten_bit(8), ten_bit(10)], [Some(false), Some(of_ten_bits)]);

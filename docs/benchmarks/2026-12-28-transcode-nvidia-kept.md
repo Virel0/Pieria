@@ -29,7 +29,7 @@ Memory is the most of the three rounds. The first AV1 round took 0.98 s, the oth
 Processor time fell from 0.6 to 1.0 s to about 0.25 s, ffmpeg's being 0.3 s. VP9 at its own size gives
 the same bytes as before; the others differ, their pictures being scaled or narrowed elsewhere.
 
-VC-1 still goes through host memory. No VC-1 stream was run here.
+VC-1 was measured later, with H.264 and H.265: `2026-12-28-transcode-nvidia-h264-h265.md`.
 
 ## Whose scaler is nearer the source
 

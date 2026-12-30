@@ -4,9 +4,9 @@
 //! into a slot below its format's count, at most 17, with at most its format's references, each
 //! in a distinct slot below the count and none in the picture's own; its three current lists
 //! hold at most 8 slots in all, each one of its references; its segments each follow a start
-//! code, at offsets that rise and lie inside its bitstream, which stays within the limits; and
-//! a slot is read out only once something was decoded into it. A refusal stops the stream, as
-//! it stops a decoder.
+//! code, at offsets that rise and lie inside its bitstream, which stays within the limits; a
+//! slot is read out only once something was decoded into it; and NVDEC's parameters can be laid
+//! out for every picture. A refusal stops the stream, as it stops a decoder.
 
 #![no_main]
 
@@ -45,6 +45,7 @@ fn check(steps: &[HevcStep], decoded: &mut [bool; 17], limits: &Limits) {
         match step {
             Step::Decode(job) => {
                 check_job(job, limits);
+                pieria_nvenc::nvdec::check_hevc(job).unwrap();
                 decoded[usize::from(job.slot)] = true;
             }
             Step::Conceal { .. } => panic!("H.265 has nothing to conceal"),

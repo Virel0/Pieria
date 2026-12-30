@@ -19,6 +19,8 @@ pieria-headers = { path = "../pieria-headers" }
 
 [dev-dependencies]
 pieria-bits = { path = "../pieria-bits" }
+# Decodes the pictures made for NVDEC, to check them without a GPU.
+pieria-h264 = { path = "../pieria-h264" }
 
 [lints]
 workspace = true

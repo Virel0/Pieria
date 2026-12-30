@@ -67,7 +67,7 @@ const MOST_SHRUNK: [u64; 2] = [9, 4];
 /// or 8 bits of 10, which they're given there. The stream is one of `codec`, its pictures of `size` with
 /// `bits` a sample, known to be of the `limited` range or not. The shaders make the rest: a filter named, a larger
 /// size or one under [`MOST_SHRUNK`], an odd one, whose last column NVDEC would leave out, and fewer
-/// bits of the full range or one unsaid, as the full range's aren't a shift apart. VC-1's pictures haven't been checked there.
+/// bits of the full range or one unsaid, as the full range's aren't a shift apart.
 pub(super) fn on_nvidia(
     o: &Options,
     (api, codec): (Api, Codec),
@@ -75,9 +75,8 @@ pub(super) fn on_nvidia(
     (size, bits, limited): ([u32; 2], Option<u8>, bool),
 ) -> Option<Kept> {
     let both = (api, o.encoder.choice) == (Api::Nvdec, Choice::Nvenc);
-    if codec == Codec::Vc1 {
-        return None;
-    }
+    // It has no other, and the probe says none.
+    let bits = if codec == Codec::Vc1 { Some(8) } else { bits };
     let (scale, depth) = (processing.scale, processing.depth);
     let nvdecs = Wanted {
         scale,
@@ -175,9 +174,10 @@ mod tests {
         assert_eq!(kept("nvenc", Api::Nvdec, &nothing, of), Some(own));
         assert_eq!(kept("vulkan", Api::Nvdec, &nothing, of), None);
         assert_eq!(kept("nvenc", Api::Vulkan, &nothing, of), None);
+        // VC-1's depth is always 8.
         let vc1 = (Api::Nvdec, Codec::Vc1);
-        let of = (FULL, Some(8), true);
-        assert_eq!(on_nvidia(&asked("nvenc"), vc1, &nothing, of), None);
+        let of = (FULL, None, false);
+        assert_eq!(on_nvidia(&asked("nvenc"), vc1, &nothing, of), Some(own));
     }
 
     #[test]

@@ -36,12 +36,18 @@
 use std::ffi::c_void;
 use std::mem::{align_of, offset_of, size_of};
 
+mod h264;
+mod hevc;
 mod vp9;
 
+pub(crate) use h264::{H264_DPB, H264DpbEntry, H264PicParams};
+pub(crate) use hevc::{HEVC_CURRENT, HEVC_REFERENCES, HEVC_TILES, HevcPicParams};
 pub(crate) use vp9::{VP9_FRAME_BITS, VP9_SEGMENT_BITS, Vp9PicParams};
 
 // cudaVideoCodec.
 pub(crate) const CODEC_VC1: u32 = 3;
+pub(crate) const CODEC_H264: u32 = 4;
+pub(crate) const CODEC_HEVC: u32 = 8;
 pub(crate) const CODEC_VP9: u32 = 10;
 pub(crate) const CODEC_AV1: u32 = 11;
 // cudaVideoChromaFormat.
@@ -236,13 +242,15 @@ pub(crate) struct Vc1PicParams {
     pub rangeredfrm: i32,
 }
 
-/// `CUVIDPICPARAMS`'s codec-specific union, with AV1's, VC-1's and VP9's members translated.
+/// `CUVIDPICPARAMS`'s codec-specific union, with the members Pieria uses translated.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub(crate) union CodecSpecific {
     pub av1: Av1PicParams,
     pub vc1: Vc1PicParams,
     pub vp9: Vp9PicParams,
+    pub h264: H264PicParams,
+    pub hevc: HevcPicParams,
     pub reserved: [u32; 1024],
 }
 

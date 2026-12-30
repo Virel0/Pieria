@@ -1,4 +1,5 @@
-//! Decoding AV1, VC-1 and VP9 through NVDEC ([`Vc1Decoder`] for VC-1, [`Vp9Decoder`] for VP9):
+//! Decoding AV1, H.264, H.265, VC-1 and VP9 through NVDEC ([`H264Decoder`], [`HevcDecoder`],
+//! [`Vc1Decoder`] and [`Vp9Decoder`] for the last four):
 //! [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
 //! ([`pieria_gpu::decode::av1::Stream`]), the same as its Vulkan Video decoder, and takes each
 //! step on NVIDIA's decoder: a frame decoded into a surface, or a surface copied out as the next
@@ -7,10 +8,13 @@
 //! (docs/decisions/nvdec.md).
 
 mod av1;
+mod h264;
 mod handing;
+mod hevc;
 mod layout;
 #[cfg(test)]
 mod test_streams;
+mod units;
 mod vc1;
 mod vp9;
 
@@ -32,11 +36,31 @@ pub use layout::{Av1Layout, DeviceSizes};
 pub use vc1::Vc1Decoder;
 pub use vp9::Vp9Decoder;
 
+/// Decodes H.264 on an NVIDIA GPU through NVDEC: what `pieria-gpu`'s front end takes, frames of
+/// 8 bits.
+pub type H264Decoder = units::UnitDecoder<pieria_gpu::decode::Stream>;
+/// Decodes H.265 on an NVIDIA GPU through NVDEC: the Main and Main 10 profiles' tools.
+pub type HevcDecoder = units::UnitDecoder<pieria_gpu::decode::hevc::Stream>;
+
 /// Checks a VC-1 picture against NVDEC's surfaces and lays it out as NVDEC takes it, without a
 /// GPU, for the fuzz targets.
 #[doc(hidden)]
 pub fn check_vc1(job: &pieria_gpu::decode::vc1::Job) -> Result<(), Error> {
     vc1::picture(job).map(|_| ())
+}
+
+/// Checks an H.264 picture against NVDEC's surfaces and lays it out as NVDEC takes it, without a
+/// GPU, for the fuzz targets.
+#[doc(hidden)]
+pub fn check_h264(job: &pieria_gpu::decode::Job) -> Result<(), Error> {
+    units::check(job)?;
+    h264::check_repeating(job)
+}
+
+/// Checks an H.265 picture likewise.
+#[doc(hidden)]
+pub fn check_hevc(job: &pieria_gpu::decode::hevc::Job) -> Result<(), Error> {
+    units::check(job)
 }
 
 /// Checks a VP9 frame against NVDEC's surfaces and lays it out as NVDEC takes it, without a GPU,
@@ -164,6 +188,7 @@ impl Av1Decoder {
                     };
                     let due = Due {
                         slot,
+                        origin: [0, 0],
                         size: s.layout.size(),
                         order,
                         tag,
@@ -210,7 +235,7 @@ impl Session {
             macroblocks: caps.max_macroblocks,
         };
         let layout = Av1Layout::new(job, device, limits)?;
-        let target = handing.target((layout.size(), depth), limits)?;
+        let target = handing.target((([0, 0], layout.size()), depth), limits)?;
         nvdec.create(cuvid::CODEC_AV1, depth, (layout.surface(), SLOTS), target)?;
         Ok(Self {
             nvdec,
@@ -258,7 +283,7 @@ pub(crate) fn check_statuses(
         let mut status = nvdec.status(slot)?;
         if all && status == Some(cuvid::STATUS_IN_PROGRESS) {
             // Copying a surface out waits for its decode.
-            nvdec.read(slot, nvdec.output(), &mut Vec::new())?;
+            nvdec.read(slot, ([0, 0], nvdec.output()), &mut Vec::new())?;
             status = nvdec.status(slot)?;
         }
         match status {

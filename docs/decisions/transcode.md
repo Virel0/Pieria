@@ -14,7 +14,7 @@ Pieria already has, with no codec of its own:
   H.264 of the kinds no GPU takes (9 and 10 bits, and the profiles above High: `h264-cpu-path.md`)
   always there, and under `auto` what this machine's GPUs don't decode (below). Decided
   2026-12-18: NVDEC is used too. `--api nvdec` decodes every codec Pieria's NVDEC decodes
-  (AV1, VC-1 and VP9; it has no H.264 or H.265 decoder), and `auto` takes VC-1's Advanced
+  (AV1, VC-1 and VP9, and since 2026-12-28 H.264 and H.265), and `auto` takes VC-1's Advanced
   profile through NVDEC, on CUDA's first device, where NVIDIA's libraries load and no
   `--device` is given (under `auto` it numbers Vulkan's devices): Vulkan Video has no VC-1,
   no VA-API driver was seen to decode it exactly, and NVDEC decoded the Advanced profile
@@ -53,7 +53,7 @@ Pieria already has, with no codec of its own:
   and the run makes the segments a run from the start makes, at the cost of one more group of
   pictures decoded and left out. VC-1 through VA-API keeps each frame's own timestamp.
   Known limits: burned-in subtitles' times on such a later run weren't checked; and NVDEC's
-  first AV1 or VP9 picture is processed before its device's name is known, so the Vulkan
+  first AV1 or VP9 picture, and H.265's where none is reordered, is processed before its device's name is known, so the Vulkan
   device is then the only NVIDIA one, and a machine with two NVIDIA GPUs is refused processing
   for those codecs (VC-1's first picture is put out after its decoder is open).
 - **NVDEC's pictures are processed on the same GPU's Vulkan device.** NVDEC copies each picture
@@ -77,13 +77,14 @@ Pieria already has, with no codec of its own:
   measurements say it could win back at most those 0.54 s unless the decoder's copy to the
   host goes too.
 - **For NVENC, NVDEC's pictures stay on the GPU.** Decided 2026-12-28: with `--api nvdec` and
-  `--encoder nvenc`, AV1 and VP9 pictures aren't copied to host memory where nothing is done to them,
+  `--encoder nvenc`, NVDEC's pictures aren't copied to host memory where nothing is done to them,
   or only what NVDEC and one small program of Pieria's do there: a smaller size, to 1080 rows' 480
   at the least, and 8 bits of 10. Everything else (tone mapping, a matrix, subtitles, a filter
   named, a larger or much smaller size, an odd one, fewer bits of full-range video) goes through the
-  shader as above, and so does VC-1, whose pictures haven't been checked on this path. It is
-  ffmpeg's time or less in two thirds of its memory or less
-  (`docs/benchmarks/2026-12-28-transcode-nvidia-kept.md`); `nvdec.md` says how.
+  shader as above. It is ffmpeg's time or less, but for the first run on an idle GPU, which costs
+  ffmpeg more, in 70 % of its memory or less
+  (`docs/benchmarks/2026-12-28-transcode-nvidia-kept.md` and
+  `2026-12-28-transcode-nvidia-h264-h265.md`); `nvdec.md` says how.
 - **MPEG-2** (Decided 2026-12-24: from Matroska, transport streams and program streams, in 4:2:0) is
   decoded by `pieria-mpeg2` on the processor, or under `--api auto` through VA-API beside a VA-API encoder
   (Decided 2026-12-25, below); `--api vulkan`, `vaapi` or `nvdec` with it is refused. The encoder is

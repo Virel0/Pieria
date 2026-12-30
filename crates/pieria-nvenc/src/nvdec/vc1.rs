@@ -135,6 +135,7 @@ impl Vc1Decoder {
                     };
                     let due = Due {
                         slot,
+                        origin: [0, 0],
                         size: s.size,
                         order,
                         tag,
@@ -195,7 +196,7 @@ impl Session {
                 "a {w}x{h} picture is below NVDEC's smallest here, {min_w}x{min_h}"
             )));
         }
-        let target = handing.target((size, 8), limits)?;
+        let target = handing.target((([0, 0], size), 8), limits)?;
         nvdec.create(cuvid::CODEC_VC1, 8, (surface, SLOTS), target)?;
         Ok(Self {
             nvdec,
