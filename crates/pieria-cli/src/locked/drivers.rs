@@ -38,13 +38,14 @@ const READ: [&str; 21] = [
 ];
 
 /// What the kernel says of the machine and of NVIDIA's driver.
-const MACHINE: [&str; 6] = [
+const MACHINE: [&str; 7] = [
     "/proc/cpuinfo",
     "/proc/meminfo",
     "/proc/devices",
     "/proc/modules",
     "/proc/version",
     "/proc/driver/nvidia",
+    "/proc/sys/vm/mmap_min_addr",
 ];
 
 /// The devices, beside NVIDIA's, whose names in `/dev` start with `nvidia`.

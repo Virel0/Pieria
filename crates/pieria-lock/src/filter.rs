@@ -125,8 +125,9 @@ fn unless(test: u16, value: u32, over: u8) -> Instruction {
 
 /// The filter for the process numbered `process`, whose calls are numbered as `calls` says.
 pub(crate) fn program(calls: &Calls, process: u32) -> Vec<Instruction> {
+    let mut p = Vec::with_capacity(512);
     // A call by another table (32-bit code's, on both processors) has numbers of its own.
-    let mut p = vec![
+    p.extend([
         load(ARCH),
         Instruction {
             code: IF_EQUAL,
@@ -136,63 +137,134 @@ pub(crate) fn program(calls: &Calls, process: u32) -> Vec<Instruction> {
         },
         answer(REFUSE | EPERM),
         load(NUMBER),
-        unless(IF_AT_LEAST, NEWER, 1),
-        answer(REFUSE | ENOSYS),
-    ];
-    let lists = [
-        (calls.refused, EPERM),
-        (calls.sockets, EACCES),
-        (calls.absent, ENOSYS),
-    ];
-    for (numbers, error) in lists {
-        for &number in numbers {
-            p.extend([unless(IF_EQUAL, number, 1), answer(REFUSE | error)]);
-        }
-    }
-    // Threads, but no processes.
-    p.extend([
-        unless(IF_EQUAL, calls.clone, 4),
-        load(FIRST),
-        unless(IF_ANY_BIT, CLONE_THREAD, 1),
-        answer(ALLOW),
-        answer(REFUSE | EPERM),
     ]);
-    // Signals to this process alone, as `abort` sends.
-    for &number in calls.to_self {
-        p.extend(only_for(number, &[process]));
-    }
-    // Its own bounds alone, which it's 0 for too.
-    p.extend(only_for(calls.prlimit, &[0, process]));
-    // musl's `abort` and `raise` signal their own thread this way; nothing else needs it.
-    if !cfg!(target_env = "musl") {
-        p.extend([
-            unless(IF_EQUAL, calls.thread_kill, 1),
-            answer(REFUSE | EPERM),
-        ]);
-    }
-    p.extend([
-        unless(IF_EQUAL, calls.ioctl, 5),
-        load(SECOND),
-        unless(IF_EQUAL, TIOCSTI, 1),
-        answer(REFUSE | EPERM),
-        unless(IF_EQUAL, TIOCLINUX, 1),
-        answer(REFUSE | EPERM),
-        answer(ALLOW),
-    ]);
+    search(&runs(answers(calls)), process, &mut p);
     p
 }
 
-/// Lets the call `number` through where its first argument is one of `allowed`, and refuses it
-/// otherwise. Leaves the call's number loaded for the calls after it.
-fn only_for(number: u32, allowed: &[u32]) -> Vec<Instruction> {
-    let mut then = vec![load(FIRST)];
-    for &value in allowed {
-        then.extend([unless(IF_EQUAL, value, 1), answer(ALLOW)]);
+/// What to do for one call, or a run of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Do {
+    Allow,
+    Refuse(u32),
+    /// Lets `clone` start a thread, not a process.
+    Thread,
+    /// Lets a signal through to this process alone, as `abort` sends.
+    ToSelf,
+    /// The same for bounds, whose first argument is 0 for this process too.
+    OwnBounds,
+    /// Refuses the two terminal controls that type.
+    Control,
+}
+
+/// What to do for each call that isn't let through, by its number.
+fn answers(calls: &Calls) -> Vec<(u32, Do)> {
+    let mut answers = vec![
+        (calls.clone, Do::Thread),
+        (calls.prlimit, Do::OwnBounds),
+        (calls.ioctl, Do::Control),
+        (NEWER, Do::Refuse(ENOSYS)),
+    ];
+    // musl's `abort` and `raise` signal their own thread this way; nothing else needs it.
+    if !cfg!(target_env = "musl") {
+        answers.push((calls.thread_kill, Do::Refuse(EPERM)));
     }
-    then.push(answer(REFUSE | EPERM));
-    let over = u8::try_from(then.len()).unwrap_or(u8::MAX);
-    then.insert(0, unless(IF_EQUAL, number, over));
-    then
+    let lists = [
+        (calls.to_self, Do::ToSelf),
+        (calls.refused, Do::Refuse(EPERM)),
+        (calls.sockets, Do::Refuse(EACCES)),
+        (calls.absent, Do::Refuse(ENOSYS)),
+    ];
+    for (numbers, what) in lists {
+        answers.extend(numbers.iter().map(|&n| (n, what)));
+    }
+    answers
+}
+
+impl Do {
+    /// Adds its instructions, which end in an answer whatever the arguments.
+    fn write(self, process: u32, p: &mut Vec<Instruction>) {
+        match self {
+            Self::Allow => p.push(answer(ALLOW)),
+            Self::Refuse(error) => p.push(answer(REFUSE | error)),
+            Self::Thread => p.extend([
+                load(FIRST),
+                unless(IF_ANY_BIT, CLONE_THREAD, 1),
+                answer(ALLOW),
+                answer(REFUSE | EPERM),
+            ]),
+            Self::ToSelf => p.extend([
+                load(FIRST),
+                unless(IF_EQUAL, process, 1),
+                answer(ALLOW),
+                answer(REFUSE | EPERM),
+            ]),
+            Self::OwnBounds => p.extend([
+                load(FIRST),
+                unless(IF_EQUAL, 0, 1),
+                answer(ALLOW),
+                unless(IF_EQUAL, process, 1),
+                answer(ALLOW),
+                answer(REFUSE | EPERM),
+            ]),
+            Self::Control => p.extend([
+                load(SECOND),
+                unless(IF_EQUAL, TIOCSTI, 1),
+                answer(REFUSE | EPERM),
+                unless(IF_EQUAL, TIOCLINUX, 1),
+                answer(REFUSE | EPERM),
+                answer(ALLOW),
+            ]),
+        }
+    }
+}
+
+/// Every number from 0 up, as runs that are done the same: the first number of each, and what to
+/// do. What `answers` doesn't list is let through, up to its last, which goes for all after it.
+fn runs(mut answers: Vec<(u32, Do)>) -> Vec<(u32, Do)> {
+    answers.sort_unstable_by_key(|(number, _)| *number);
+    let mut runs: Vec<(u32, Do)> = Vec::with_capacity(answers.len() * 2);
+    let mut add = |number, what: Do| {
+        if runs.last().is_none_or(|&(_, last)| last != what) {
+            runs.push((number, what));
+        }
+    };
+    let mut next = 0;
+    for (number, what) in answers {
+        if number > next {
+            add(next, Do::Allow);
+        }
+        add(number, what);
+        next = number.saturating_add(1);
+    }
+    runs
+}
+
+/// Finds the run the loaded number is in by halves. The kernel runs the filter on every number once
+/// as it takes it, to know which calls always pass, so that a filter that tried each in turn would
+/// take longer to put in force than everything else the lock does.
+fn search(runs: &[(u32, Do)], process: u32, p: &mut Vec<Instruction>) {
+    let (below, above) = runs.split_at(runs.len() / 2);
+    let Some(&(first, what)) = above.first() else {
+        return;
+    };
+    if below.is_empty() {
+        return what.write(process, p);
+    }
+    let at = p.len();
+    p.push(answer(REFUSE | EPERM));
+    search(below, process, p);
+    // The kernel refuses a program that jumps too far, and the lock then says it isn't on.
+    let over = u8::try_from(p.len() - at - 1).unwrap_or(u8::MAX);
+    if let Some(test) = p.get_mut(at) {
+        *test = Instruction {
+            code: IF_AT_LEAST,
+            holds: over,
+            fails: 0,
+            value: first,
+        };
+    }
+    search(above, process, p);
 }
 
 #[cfg(test)]

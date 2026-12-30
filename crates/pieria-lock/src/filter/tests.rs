@@ -92,6 +92,33 @@ fn the_calls_a_job_lives_on_are_allowed() {
 }
 
 #[test]
+fn what_isnt_listed_passes() {
+    each(|calls, ask| {
+        let listed: Vec<u32> = answers(calls).iter().map(|(n, _)| *n).collect();
+        for number in (0..NEWER).filter(|n| !listed.contains(n)) {
+            assert_eq!(ask(number, [0, 0]), 0, "call {number}");
+        }
+    });
+}
+
+#[test]
+fn a_call_is_found_by_halves() {
+    let depth = |runs: usize| runs.ilog2() + 1;
+    for calls in BOTH {
+        let runs = runs(answers(&calls));
+        assert!(runs.is_sorted_by(|a, b| a.0 < b.0));
+        assert!(depth(runs.len()) <= 8, "{} runs", runs.len());
+        // No jump is as long as the longest there is, which stands for one too long.
+        let program = program(&calls, PROCESS);
+        assert!(
+            program
+                .iter()
+                .all(|i| i.holds < u8::MAX && i.fails < u8::MAX)
+        );
+    }
+}
+
+#[test]
 fn threads_start_and_processes_dont() {
     each(|calls, ask| {
         // What glibc starts a thread with, and what `fork` asks for: a signal at its end.

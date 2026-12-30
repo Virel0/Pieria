@@ -22,8 +22,8 @@ aarch64.
   `black-frames` and `transcode` unless told to work on the processor alone) load a driver, which
   opens files and devices of its own. They have a looser lock: libraries, the drivers' lists and
   settings, `/proc/self` and what the kernel says of the machine's devices, to read; `/dev/dri` and
-  `/dev/nvidia*` to use. Still no network and no programs. The drivers' caches on disk are turned
-  off, so there is nothing of theirs to write.
+  `/dev/nvidia*` to use. Still no network and no programs. The drivers' shader caches on disk are
+  turned off, so there is nothing of theirs to write.
 - **What is on is told.** `pieria lock` takes the lock and prints one line of JSON: `full`, `files`
   (`full`, `partial` or `none`), `landlock` (the interface's version, or `null`), `network`,
   `programs` and `no_new_privileges`. Each comes from trying it, not from what the kernel says it
@@ -45,6 +45,10 @@ Landlock already is an allow list where it matters, for files. What the refuse l
 call newer than itself, so calls numbered past those of Linux 6.13 are answered as calls the kernel
 doesn't have, which C libraries are made to handle. `clone3` is answered so too, as its arguments are
 out of a filter's sight; threads then start through `clone`, whose arguments the filter reads.
+
+The shader caches are shared with the user's other programs, which would read what a turned job left
+there. Without them a job that uses shaders compiles them each time: 0.45 s on a low-power machine.
+Describing a file takes about 0.1 ms longer (`docs/benchmarks/2026-12-30-locked-in.md`).
 
 Status 6 is its own because 4 tells a host to give the file to another tool, and a file that asked
 for the lock shouldn't reach one without it.

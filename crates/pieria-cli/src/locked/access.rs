@@ -76,8 +76,12 @@ pub(super) fn of(args: &[OsString]) -> Access {
             ..Access::reading([file])
         };
     }
-    let mut access = asked(command, rest).unwrap_or_default();
-    access.read.extend(PROCESSORS.map(PathBuf::from));
+    let Some(mut access) = asked(command, rest) else {
+        return Access::default();
+    };
+    if command != "fonts" && command != "subtitles" {
+        access.read.extend(PROCESSORS.map(PathBuf::from));
+    }
     access
 }
 

@@ -44,9 +44,10 @@ fn commands_that_describe_a_file_are_given_it_alone() {
         };
         assert_eq!(given(line), expected, "{line}");
     }
+    for line in ["fonts in", "subtitles in 2 --to ass"] {
+        assert_eq!(given(line), inputs(&["in"]), "{line}");
+    }
     for line in [
-        "fonts in",
-        "subtitles in 2 --to ass",
         "loudness in 1",
         "loudness --threads 2 in",
         "silence --noise -30dB in",
@@ -94,7 +95,7 @@ fn a_conversion_is_given_its_output() {
 
 #[test]
 fn folders_are_given_as_the_command_makes_them_or_not() {
-    let output = |line| threaded(line).output;
+    let output = |line| given(line).output;
     assert_eq!(output("fonts in dir"), Output::Folder("dir".into()));
     let pictures = "subtitles in --pictures dir";
     assert_eq!(output(pictures), Output::Folder("dir".into()));
@@ -170,18 +171,19 @@ fn burning_in_subtitles_takes_them_and_the_fonts() {
 
 #[test]
 fn what_isnt_understood_is_given_nothing() {
-    assert_eq!(given("lock"), given("a-command-nobody-added a b"));
     for line in [
+        "lock",
+        "--version",
+        "a-command-nobody-added a b",
         "convert in out",
         "gpu-decode in",
         "transcode in out",
         "remux in",
+        // A host's bytes come through pipes.
+        "probe-source",
+        "segment-source 0 1 first end",
     ] {
-        assert_eq!(threaded(line), Access::default(), "{line}");
-    }
-    // A host's bytes come through pipes.
-    for line in ["probe-source", "segment-source 0 1 first end"] {
-        assert_eq!(threaded(line), Access::default(), "{line}");
+        assert_eq!(given(line), Access::default(), "{line}");
     }
     assert_eq!(of(&[]), Access::default());
 }

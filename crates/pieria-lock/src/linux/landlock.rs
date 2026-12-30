@@ -129,7 +129,13 @@ impl Rules {
     /// one) make a new record each time a file is opened, so that it's never the one allowed. Tried
     /// on a thread, which ends with the rules it took.
     pub(super) fn hold_for(&self, files: &Files) -> bool {
-        let read = files.read.iter().filter(|path| path.is_file()).cloned();
+        // The kernel's own files stay the same ones.
+        let own = |path: &Path| path.starts_with("/proc") || path.starts_with("/sys");
+        let read = files
+            .read
+            .iter()
+            .filter(|path| !own(path) && path.is_file());
+        let read = read.cloned();
         let read = read.chain(files.folders.iter().cloned());
         let write = files.write.iter().filter(|path| path.is_file()).cloned();
         let mut tries: Vec<(PathBuf, bool)> = read
