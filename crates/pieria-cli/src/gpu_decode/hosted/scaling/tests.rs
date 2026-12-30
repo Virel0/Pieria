@@ -315,3 +315,10 @@ fn pictures_handed_over_say_how_their_chroma_lies() {
         assert!(pictures > 0);
     }
 }
+
+#[test]
+fn scaling_alone_takes_threads_only_where_processors_are_many() {
+    let of = |processors| scaling_alone(processors).get();
+    assert_eq!([0, 1, 4, 7].map(of), [1; 4]);
+    assert_eq!([8, 12, 16, 128].map(of), [2, 3, 4, 4]);
+}

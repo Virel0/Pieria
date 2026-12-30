@@ -96,14 +96,15 @@ are laid over them there.
   bits with nothing laid over them; a frame whose fields were decoded apart is still copied. The
   encoder holds some fifteen pictures while it looks ahead, which used to be copies beside the
   decoder's own, so the peak of memory stays where it was.
-- **On up to four threads, by a picture's size** (Decided 2026-12-30): one for each 524,288 luma samples
-  given and put out, the thread that hands pictures on taking a share itself. Below that a picture
-  costs little more than starting a thread. Every count gives the same bytes. It used to be that one
-  thread alone, because four cores were busy 97 to 98 % of the time anyway
-  (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`). With more cores everything else
-  waited for it: on 16, a picture of 1920x818 made 1690x720 takes 0.4 ms on four threads and 1.2 ms
-  on one, one of 3840x1608 and 10 bits 2.3 ms and 8.9 ms, and the last six seconds of a stream made
-  720 lines 0.23 s, where it took 0.34 s and ffmpeg 0.34 s. TIMES_LOW
+- **On a thread for every four processors, at most four** (Decided 2026-12-30), and no more than one for
+  each 524,288 luma samples given and put out: below that a picture costs little more than starting a
+  thread. The thread that hands pictures on takes a share itself. Every count gives the same bytes. It
+  used to be that one thread alone, and with many cores everything else waited for it: on 16, a
+  picture of 1920x818 made 1690x720 takes 0.4 ms on four threads and 1.2 ms on one, one of 3840x1608
+  and 10 bits 2.3 ms and 8.9 ms, and the last six seconds of a stream made 720 lines 0.23 s, where it
+  took 0.34 s and ffmpeg 0.34 s. Four cores keep one thread: the decoder and the encoder have them
+  busy 97 to 98 % of the time (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`), and four
+  threads there made 30 s of H.264 take 10.25 s and not 9.91 s, with 1.3 s more processor time.
 - **Burned-in subtitles** (`--subtitles`) are blended as the composite shader does (`gpu-burn-in.md`),
   by `pieria_gpu::picture::burn::Burned`. Bitmaps stay the same for seconds and cover little, so what
   all of them add to each sample and let through is worked out in floats once, when they change, and

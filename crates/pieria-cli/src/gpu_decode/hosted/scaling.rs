@@ -2,6 +2,8 @@
 //! matrix and tone-mapped there by `pieria-scale`, and subtitles laid over them, for an encoder that is there
 //! too.
 
+use std::num::NonZeroUsize;
+
 use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::{DecodeError, Frame};
 use pieria_gpu::picture::burn::{Bitmap, Burned};
@@ -221,6 +223,13 @@ fn refused() -> Stopped {
     failure(DecodeError::Unsupported(why.to_owned())).into()
 }
 
+/// How many threads a picture is scaled on where that is all that happens to it: one for every four
+/// `processors`, at most four. The decoder and the encoder keep four processors busy, and threads
+/// started beside them cost time there.
+fn scaling_alone(processors: usize) -> Threads {
+    Threads::new((processors / 4).clamp(1, Threads::DEFAULT_MAX))
+}
+
 /// The scaler that does what `settings` say.
 fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
     let Settings {
@@ -281,9 +290,16 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         max_allocation: limits.max_allocation.max(given),
         ..*limits
     };
+    let threads = match colour {
+        Colour::Keep => {
+            let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+            scaling_alone(processors)
+        }
+        _ => Threads::default(),
+    };
     let made = match deep {
-        true => Scaler::deep_threaded(&settings, Threads::default(), limits),
-        false => Scaler::threaded(&settings, Threads::default(), limits),
+        true => Scaler::deep_threaded(&settings, threads, limits),
+        false => Scaler::threaded(&settings, threads, limits),
     };
     Ok(made.map_err(crate::failure)?)
 }
