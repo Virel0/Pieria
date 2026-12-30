@@ -332,3 +332,34 @@ fn a_rate_takes_fewer_bits_than_a_quantiser_that_loses_as_much() {
     }
     assert!(bytes < others, "{bytes} against {others}");
 }
+
+#[test]
+fn blocks_past_a_pictures_bits_are_predicted_from_the_right_place() {
+    // A dark shape before a bright sky, moving two samples a picture, at a rate that leaves the
+    // last blocks of the pictures after the first without levels.
+    let [w, h] = [192usize, 128];
+    let mut raw = Vec::new();
+    for f in 0..24 {
+        for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x + 2 * f))) {
+            let edge = 60 + x * 37 % 101 / 9 + x / 6 % 40;
+            let dark = 20 + (x * 7 + y * 13) % 11;
+            raw.push(if y > edge { dark } else { 200 + y / 8 } as u8);
+        }
+        raw.extend(vec![128; w * h / 2]);
+    }
+    let s = settings([w as u32, h as u32], 8, [20_000, 20_000, 40_000]);
+    let (_, frames) = joined(&encoded(s, 0, 3, &raw).unwrap());
+    // The mean squared error of the worst block of 64 of any picture: 715 where such a block
+    // took the first neighbour's vector, however wrong.
+    let squares = |(from, to): (&[u8], &Vec<u8>), block: usize| -> u64 {
+        let first = block / 3 * 64 * w + block % 3 * 64;
+        let lines = (0..64).flat_map(|y| (0..64).map(move |x| first + y * w + x));
+        lines
+            .map(|at| u64::from(from[at].abs_diff(to[at])).pow(2))
+            .sum()
+    };
+    let pictures = raw.chunks(w * h * 3 / 2).zip(&frames);
+    let worst = pictures.flat_map(|pair| (0..6).map(move |block| squares(pair, block) >> 12));
+    let worst = worst.max().unwrap();
+    assert!(worst < 200, "{worst}");
+}

@@ -240,8 +240,11 @@ impl<T: Sample> Coding<'_, T> {
             if !coded {
                 // What it leaves says whether the block's quarters are tried.
                 (pair[0].worst, pair[0].left) = (pair[1].worst, pair[1].left);
-                // A neighbour's motion leaves nothing to code: no vector is searched for.
-                return;
+                // A neighbour's motion leaves nothing to code: no vector is searched for. A bare
+                // block has no levels whatever it leaves.
+                if !self.hold.bare {
+                    return;
+                }
             }
             // The skipped unit has the same prediction.
             let [first, second] = pair;
