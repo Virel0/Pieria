@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use pieria_gpu::decode::Codec;
 use pieria_headers::vp9::{self, Frame as Vp9Frame};
-use pieria_headers::{av1, h264, hevc, mpeg2};
+use pieria_headers::{av1, h264, hevc, mpeg2, mpeg4};
 
 /// A picture's width and height, and its pixels' width to height, square where it doesn't say.
 pub(crate) type Shape = ([u32; 2], [u32; 2]);
@@ -96,6 +96,11 @@ impl Shapes {
                     && let Ok(Some(s)) = mpeg2::find_sequence(unit)
                 {
                     self.now = Some(self.shape([s.width, s.height], s.sample_aspect_ratio()));
+                }
+            }
+            Codec::Mpeg4 => {
+                if let Some(s) = mpeg4::find_layer(unit) {
+                    self.now = Some(self.shape([s.width, s.height], s.sample_aspect_ratio));
                 }
             }
             Codec::Av1 => {

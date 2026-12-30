@@ -17,7 +17,23 @@ and every frame held put out first by an IRAP picture that starts a coded video 
 IDR or BLA picture, or a CRA picture first in the copy or after an end of sequence or of the
 bitstream, wherever in a frame that end comes. A copy
 holding more than 64 frames for their times fails rather than grow. Other video is shown when
-it's decoded. A keyframe shown before every frame decoded after it (an H.264 IDR picture, an
+it's decoded.
+
+Update 2026-12-28: MPEG-4 Part 2, for `transcode` and the jobs that decode pictures, is timed by its
+frames' types, the only order it has: a B-frame is shown before the reference frame decoded just before
+it, at its own decode time less a frame, and a reference frame at the earliest time left once the next
+one comes. A chunk that holds several frames is taken apart first (`pieria_avi::Unpacker`): it keeps the
+first, and the others take the chunks after it that hold no picture, those of no bytes or of a picture
+marked not coded, which encoders write in their place. A lone chunk of that kind stays where it is, as the
+frame repeated that it is.
+
+Matroska files made from AVI hold such chunks as they were (`V_MS/VFW/FOURCC` with one of MPEG-4 Part 2's
+codes), mostly with a timestamp for each in decoding order. `pieria_remux::ShownOrder` takes their packed
+frames apart too, and goes by the timestamps themselves for the order: where a B-frame's is before that of
+the reference frame stored before it, both are presentation times and stay; where it isn't, both are worked
+out as for AVI, from the timestamps in place of the chunks' places.
+
+A keyframe shown before every frame decoded after it (an H.264 IDR picture, an
 HEVC IDR or BLA picture without leading pictures) is shown at its decode time; any other is
 shown where a copy starting at it puts it out, so the times `pieria keyframes` lists are those
 `pieria remux` starts segments at. A copy from an HEVC CRA keyframe leaves out its RASL
@@ -43,8 +59,7 @@ written as `docs/decisions/ts-writer.md` says. AAC needs its
 AudioSpecificConfig in the stream's format; AC-3's record comes from its first frame.
 
 Not copied: MPEG-4 Part 2, Motion JPEG and other video, which neither MPEG-TS nor fMP4 segments
-take here, with MPEG-4 Part 2's packed B frames (DivX's packed bitstream) among them: they're
-counted by `pieria_avi::frames_in_chunk`, not unpacked; and copies into Matroska or a whole MP4
+take here, and copies into Matroska or a whole MP4
 file, which Pieria doesn't write. ffmpeg stays the fallback for those.
 
 Why: Melete copies a film's video into HLS segments rather than converting it where the codec

@@ -126,17 +126,32 @@ impl Out {
         }
         let ((w, h), (cw, ch)) = (p.size(0), p.size(1));
         let bytes = w.saturating_mul(h) + 2 * cw.saturating_mul(ch);
-        let bytes = limits.allocation(bytes as u64, 0)?;
         self.nv12.clear();
-        self.nv12.reserve(bytes);
-        for line in p.lines(0) {
-            self.nv12.extend_from_slice(line);
-        }
-        for (cb, cr) in p.lines(1).zip(p.lines(2)) {
-            self.nv12
-                .extend(cb.iter().zip(cr).flat_map(|(&b, &r)| [b, r]));
-        }
+        self.nv12.reserve(limits.allocation(bytes as u64, 0)?);
+        interleave(&mut self.nv12, p.lines(0), p.lines(1).zip(p.lines(2)));
         Ok(())
+    }
+}
+
+/// Puts a frame's lines after `nv12`: the luma's, then Cb's and Cr's, their samples in turn.
+pub(super) fn interleave<'p>(
+    nv12: &mut Vec<u8>,
+    luma: impl Iterator<Item = &'p [u8]>,
+    chroma: impl Iterator<Item = (&'p [u8], &'p [u8])>,
+) {
+    for line in luma {
+        nv12.extend_from_slice(line);
+    }
+    for (cb, cr) in chroma {
+        let start = nv12.len();
+        nv12.resize(start + 2 * cb.len(), 0);
+        let pairs = nv12
+            .get_mut(start..)
+            .unwrap_or_default()
+            .as_chunks_mut::<2>();
+        for ((pair, &b), &r) in pairs.0.iter_mut().zip(cb).zip(cr) {
+            *pair = [b, r];
+        }
     }
 }
 

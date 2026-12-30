@@ -44,7 +44,8 @@ stream with a sample size counts samples by its chunks' bytes; any other counts 
 chunk, video a frame per chunk whatever its sample size says, an empty video chunk being a
 frame repeated, an empty audio chunk taking no time. Chunks are read
 in the file's order, each stream's in its own order. MPEG-4 Part 2 chunks holding more than one
-frame (DivX's packed bitstream) are counted, not unpacked. At most 100 streams are read, as
+frame (DivX's packed bitstream) are handed on as they are; `pieria_avi::Unpacker` takes them apart
+where they're decoded (`avi-copy.md`). At most 100 streams are read, as
 data chunk codes number them with two digits.
 
 Decided 2026-12-25: empty audio chunks go on taking no time, though ffmpeg also writes them where

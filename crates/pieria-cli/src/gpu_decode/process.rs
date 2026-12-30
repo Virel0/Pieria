@@ -10,7 +10,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Codec;
 use pieria_gpu::picture::burn::Coding;
 use pieria_gpu::picture::{Colour, Filter, Light, Matrix, Process, SDR_WHITE, Siting, Transfer};
-use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, mpeg2, nal, vc1};
+use pieria_headers::{Colour as Described, av1, h264, hdr, hevc, mpeg2, mpeg4, nal, vc1};
 
 use crate::Failure;
 
@@ -160,8 +160,8 @@ fn vc1_layer_height(unit: &[u8]) -> Option<u32> {
 
 impl Stream {
     /// A stream of `codec` at its start, in a container that describes its colour as
-    /// `container`: VC-1's and MPEG-2's colour is the description, which the probe reads from the
-    /// stream's own sequence header; the other codecs' is read as their units go by.
+    /// `container`: VC-1's, MPEG-2's and MPEG-4 Part 2's colour is the description, which the probe
+    /// reads from the stream's own headers; the other codecs' is read as their units go by.
     pub(crate) fn starting(codec: Codec, container: Option<&pieria_probe::Colour>) -> Self {
         let described = |c: &pieria_probe::Colour| Described {
             primaries: c.primaries,
@@ -171,7 +171,7 @@ impl Stream {
         };
         Self {
             colour: container
-                .filter(|_| matches!(codec, Codec::Vc1 | Codec::Mpeg2))
+                .filter(|_| matches!(codec, Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4))
                 .map(described),
             ..Self::default()
         }
@@ -227,6 +227,12 @@ impl Stream {
             Codec::Av1 => self.see_av1(unit),
             Codec::Vc1 => self.see_vc1(unit),
             Codec::Mpeg2 => self.see_mpeg2(unit),
+            // Its samples are narrow range unless described, and its chroma sits as MPEG-2's.
+            Codec::Mpeg4 => {
+                if let Some(s) = mpeg4::find_layer(unit) {
+                    self.sequence(self.colour, 0, s.height);
+                }
+            }
             // VP9's colour is read by `Vp9Colour`, which keeps the stream's state from frame
             // to frame.
             Codec::Vp9 => {}

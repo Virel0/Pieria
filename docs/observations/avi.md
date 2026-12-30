@@ -89,3 +89,13 @@ a frame starts with `00 00 01 B6`, and the top two bits of the next byte were 0 
 ffprobe marks as a keyframe, 1 in P frames and 2 in B frames, as ffprobe's `pict_type` named them.
 A chunk with two such starts holds two frames, as DivX's packed bitstream stores a P frame with
 the B frame shown before it.
+
+A picture that is marked not coded, a header and nothing more, stands in for a frame packed into the chunk
+before it, as a chunk of no bytes does. ffmpeg's decoder takes packed chunks apart only where the user
+data names DivX with a `p` after its build (`DivX503b1393p`), and loses the second frame of each chunk
+otherwise; the crafted files of `crates/pieria-cli/tests/files/pack_mpeg4.py`, whose user data says so, it
+shows as the file they were packed from. Told so, it still loses frames where a chunk of no bytes stands in.
+
+ffmpeg's times for MPEG-4 Part 2 in AVI put a B-frame at its own chunk's place and a reference frame at the
+next reference's, a frame later throughout than Pieria's, which start at 0: where three frames were
+dropped, both show the frame before them for as long.

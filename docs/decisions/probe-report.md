@@ -115,8 +115,9 @@ first chunk, MPEG-2 video's from its sequence header, the audio codecs' from the
 (AAC's AudioSpecificConfig) and first chunks. The rest comes from the stream's header and
 format: the frame rate is `dwRate / dwScale` exactly, as ffprobe gives it; the size is
 `BITMAPINFOHEADER`'s; the pixel shape is the video properties' frame aspect ratio over the
-frame's size; interlacing is their fields per frame. MPEG-4 Part 2's own headers aren't read,
-as their specification is a paid ISO standard: its profile and reorder count are left unknown.
+frame's size; interlacing is their fields per frame. MPEG-4 Part 2's size, pixel shape, colour and
+interlacing come from its own headers (`docs/observations/mpeg4-part2.md`), in every container; its
+profile and reorder count are left unknown.
 No stream is default, as AVI has no such flag and ffprobe reports none. A stream lasts its
 header's `dwLength` ticks, as ffprobe takes it, or as long as its chunks reach where the header
 gives none or the file is cut short of what its RIFF list says; ffprobe estimates the length

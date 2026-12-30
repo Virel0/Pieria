@@ -8,9 +8,9 @@
 //! data are only noted. [`read_index`] then finds every data chunk of every stream, from
 //! OpenDML's indexes, `idx1`, or a walk of the data; [`each_chunk`] reads them in the file's
 //! order, each placed on its stream's clock ([`Timeline`]), and [`is_keyframe`] tells keyframes
-//! from their data where a file has no index. [`H264Order`] and [`HevcOrder`] work out when
-//! H.264 and HEVC frames are shown, which AVI doesn't store, and [`keyframes`] lists a stream's
-//! keyframes with those times. Some values the documents name without giving were learned from
+//! from their data where a file has no index. [`FrameOrder`] works out when H.264, HEVC and MPEG-4
+//! Part 2 frames are shown, which AVI doesn't store, [`Unpacker`] takes DivX's packed chunks apart,
+//! and [`keyframes`] lists a stream's keyframes with those times. Some values the documents name without giving were learned from
 //! ffmpeg's files, as `docs/observations/avi.md` records.
 
 #![forbid(unsafe_code)]
@@ -34,7 +34,7 @@ pub use format::{BitmapInfo, Extensible, WaveFormat, bitmap_info, wave_format};
 pub use header::{Format, MainHeader, Stream, StreamKind, VideoProperties};
 pub use index::{Entry, Index, IndexKind, read_index};
 pub use keyframes::{Keyframe, keyframes, parameter_sets};
-pub use order::{FrameOrder, H264Order, HevcOrder};
+pub use order::{FrameOrder, H264Order, HevcOrder, Mpeg4Order, Unpacked, Unpacker};
 pub use riff::FourCc;
 
 use riff::{Header, header, list_type};

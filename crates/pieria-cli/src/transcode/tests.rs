@@ -10,6 +10,7 @@ mod hevc;
 mod hosted;
 pub(super) mod lost_audio;
 mod mpeg2;
+mod mpeg4;
 mod processor;
 pub(super) mod program_streams;
 mod recordings;

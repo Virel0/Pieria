@@ -1,7 +1,7 @@
 Decision: `pieria trickplay FILE DIR --width W` makes Melete's seek-bar previews as its ffmpeg
 command line does (`docs/observations/stills.md`). It reads the first video stream (or
-`--stream N`) of a Matroska, MP4 or transport stream file, H.264, H.265 or AV1 decoded on a GPU
-and MPEG-2 on the processor, as the other three are with `--api cpu` or without a GPU interface
+`--stream N`) of a Matroska, MP4, AVI or transport stream file, H.264, H.265 or AV1 decoded on a GPU
+and MPEG-2 and MPEG-4 Part 2 on the processor, as the other three are with `--api cpu` or without a GPU interface
 (`h264-cpu-path.md`, `hevc-cpu-path.md`, `av1-cpu-path.md`),
 and decodes only the keyframes the container marks
 (Matroska's and MP4's flags, a transport stream's pictures whose headers start one). It takes the

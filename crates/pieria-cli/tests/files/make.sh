@@ -254,6 +254,30 @@ crc mpeg2-fields-96x64.mkv
 ffmpeg $quiet -fflags +genpts -r 25 -i ../../../pieria-mpeg2/tests/files/odd-49x37.m2v -c copy \
   mpeg2-odd-49x37.mkv
 
+# MPEG-4 Part 2 with two B-frames between references, as AVI stores it (no times, the first keyframe
+# holding the headers), packed as DivX packs it, with frames dropped, in
+# Matroska, as its writers name it and as files made from AVI do, and in MP4. The CRC-32s are of ffmpeg's floating-point inverse DCT, and without what it
+# leaves out of weighted blocks for speed. This quantiser's DCs are whole samples, so no sample is
+# half way between two, which the standard lets a decoder round either way.
+mpeg4() {
+  name=$1
+  shift
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -f lavfi -i testsrc2=size=96x64:rate=25 -frames:v 24 "$@" -c:v mpeg4 -g 12 -bf 2 -q:v 4 \
+    -fflags +bitexact "$name"
+}
+mpeg4 mpeg4-96x64.avi -vtag XVID -vf setsar=16/11
+mpeg4 mpeg4-96x64.mkv
+mpeg4 mpeg4-96x64.mp4
+mpeg4 mpeg4-dropped-96x64.avi -vf "select='not(between(n\,7\,9))'" -fps_mode passthrough
+python3 pack_mpeg4.py mpeg4-96x64.avi mpeg4-packed-96x64.avi 25
+python3 vfw_mpeg4.py mpeg4-96x64.mkv mpeg4-vfw-96x64.mkv 96 64
+python3 pack_mpeg4.py mpeg4-96x64.avi mpeg4-packed-empty-96x64.avi 25 empty
+for name in mpeg4-96x64 mpeg4-dropped-96x64; do
+  ffmpeg -hide_banner -loglevel error -idct faani -flags +bitexact -i "$name.avi" -fps_mode passthrough \
+    -pix_fmt nv12 -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' > "$name.crc"
+done
+
 # Two sequences joined, with B pictures and other colour in each (matrix, transfer, range and
 # where chroma sits), so the first one's last pictures wait to be put out when the second one's
 # parameter sets come. The H.265 one is HDR: PQ whose SEI messages give its light, then HLG without.

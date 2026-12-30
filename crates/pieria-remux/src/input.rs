@@ -7,18 +7,19 @@ use pieria_core::{Error, Limits, Source};
 use pieria_mkv::Matroska;
 use pieria_mp4::{Movie, Track};
 
-use crate::DecodeTimes;
 use crate::sample_times::{Counted, counted_clock};
 
 pub(crate) mod avi;
 mod cut;
 mod laces;
+pub(crate) mod mkv;
 pub(crate) mod mp4;
 pub(crate) mod program;
 pub(crate) mod transport;
+pub(crate) mod vfw;
 
 pub use cut::{cut_short, ends_early, whole};
-use laces::Laces;
+pub use vfw::{Shown, ShownOrder};
 
 /// Which of the remux's tracks a frame belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,7 +131,7 @@ pub enum File<'a> {
 /// ([`Tracks::audio_samples`]) holds both its stored ticks and its samples.
 pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>), Error> {
     let video = match file {
-        File::Matroska(mkv) => matroska_clock(mkv)?,
+        File::Matroska(mkv) => mkv::clock(mkv)?,
         File::Mp4(movie) => Clock {
             timescale: mp4_track(movie, tracks.video)?.timescale,
         },
@@ -153,7 +154,7 @@ pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>)
 /// The clock of the audio track `audio` (Matroska's track number, MP4's track ID).
 pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
     match file {
-        File::Matroska(mkv) => matroska_clock(mkv),
+        File::Matroska(mkv) => mkv::clock(mkv),
         File::Mp4(movie) => mp4_track(movie, audio).map(|t| Clock {
             timescale: t.timescale,
         }),
@@ -179,7 +180,7 @@ pub fn start_at<S: Source + ?Sized>(
     };
     let at = match file {
         File::Matroska(mkv) => {
-            let stored = keyframe_pts.saturating_add(codec_delay(mkv, Some(video)));
+            let stored = keyframe_pts.saturating_add(mkv::codec_delay(mkv, Some(video)));
             let cues = pieria_mkv::read_cues(source, mkv, limits)?;
             let mut cues = cues.iter().filter(|c| c.track == video).peekable();
             // A file cut short has lost its cues, which come last.
@@ -247,7 +248,7 @@ pub fn each_packet<S: Source + ?Sized>(
     match file {
         File::Matroska(mkv) => {
             let counted = counted.as_mut();
-            matroska(source, mkv, wanted, start, limits, counted, &mut each)
+            mkv::each(source, mkv, wanted, start, limits, counted, &mut each)
         }
         File::Mp4(movie) => {
             let timing = mp4::Timing {
@@ -297,7 +298,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         frame_rate: (1, 1),
     };
     match file {
-        File::Matroska(mkv) => matroska(source, mkv, wanted, None, limits, None, &mut each),
+        File::Matroska(mkv) => mkv::each(source, mkv, wanted, None, limits, None, &mut each),
         File::Mp4(movie) => mp4::each(
             source,
             movie,
@@ -311,144 +312,6 @@ pub fn each_audio_packet<S: Source + ?Sized>(
         File::Ts(ts) => transport::each(source, ts, wanted, None, limits, &mut each),
         File::Ps(ps) => program::each(source, ps, wanted, None, limits, &mut each),
     }
-}
-
-/// Track `number`'s codec delay in the file's ticks. Frames are shown that much earlier than
-/// their blocks say, as ffmpeg gives them: an AAC encoder's priming samples come before 0. The
-/// delay is rounded to the nearest tick: AC-3's 256 samples at 44.1 kHz, 5.8 ms, put its first
-/// frame at -6 ms. A copy from a later keyframe looks its cue up by the same rounding.
-fn codec_delay(mkv: &Matroska, number: Option<u64>) -> i64 {
-    let ns = number
-        .and_then(|n| mkv.tracks.iter().find(|t| t.number == n))
-        .map_or(0, |t| t.codec_delay_ns);
-    let scale = mkv.info.timestamp_scale.max(1);
-    i64::try_from(ns.saturating_add(scale / 2) / scale).unwrap_or(0)
-}
-
-fn matroska_clock(mkv: &Matroska) -> Result<Clock, Error> {
-    let scale = mkv.info.timestamp_scale.max(1);
-    match u32::try_from(1_000_000_000 / scale) {
-        Ok(timescale) if 1_000_000_000 % scale == 0 => Ok(Clock { timescale }),
-        _ => Err(Error::Unsupported {
-            at: 0,
-            what: "a timestamp scale that isn't a whole fraction of a second",
-        }),
-    }
-}
-
-fn matroska<S: Source + ?Sized>(
-    source: &S,
-    mkv: &Matroska,
-    tracks: Wanted,
-    start: Option<Start>,
-    limits: &Limits,
-    mut counted: Option<&mut Counted>,
-    each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
-) -> Result<(), Error> {
-    let clock = matroska_clock(mkv)?;
-    let default_ns = |number: u64| {
-        mkv.tracks
-            .iter()
-            .find(|t| t.number == number)
-            .and_then(|t| t.default_duration_ns)
-    };
-    let scale = mkv.info.timestamp_scale.max(1);
-    let video_duration = tracks.video.and_then(default_ns).map(|ns| ns / scale);
-    // Frames laced into one block share its time; each is placed through the block's
-    // duration by where it sits in the lace, as ffmpeg places them.
-    let laces = Laces::new(tracks.audio.and_then(default_ns), scale);
-    let delays = (
-        codec_delay(mkv, tracks.video),
-        codec_delay(mkv, tracks.audio),
-    );
-    let (rate_num, rate_den) = tracks.frame_rate;
-    // A frame lasts den/num seconds: den * timescale / num ticks.
-    let decode_times = if start.is_some() {
-        DecodeTimes::new
-    } else {
-        DecodeTimes::at_file_start
-    };
-    let mut decode = decode_times(
-        tracks.reorder_frames,
-        rate_den.saturating_mul(u64::from(clock.timescale)),
-        rate_num,
-    );
-    let numbers: Vec<u64> = tracks.video.into_iter().chain(tracks.audio).collect();
-    let mut stopped = false;
-    let mut skip_until = start.map(|s| s.keyframe_pts);
-    let ended = pieria_mkv::each_frame(source, mkv, &numbers, start.map(|s| s.at), limits, |f| {
-        let video = Some(f.track) == tracks.video;
-        let delay = if video { delays.0 } else { delays.1 };
-        let timestamp = f.timestamp.saturating_sub(delay);
-        if video && skip_until.is_some() {
-            if f.keyframe && skip_until == Some(timestamp) {
-                skip_until = None;
-            } else {
-                return Ok(ControlFlow::Continue(()));
-            }
-        }
-        let flow = if video {
-            let packet = |dts| Packet {
-                role: Role::Video,
-                pts: timestamp,
-                dts,
-                duration: video_duration,
-                keyframe: f.keyframe,
-                data: Vec::new(),
-            };
-            let mut ready = decode.push(timestamp, (packet(0), f.data));
-            send_ready(&mut ready, each)?
-        } else {
-            let (at, duration) = laces.place(f.lace, f.duration)?;
-            let pts = timestamp.saturating_add(i64::try_from(at).unwrap_or(i64::MAX));
-            let mut packet = Packet {
-                role: Role::Audio,
-                pts,
-                dts: pts,
-                duration,
-                keyframe: f.keyframe,
-                data: f.data,
-            };
-            // ffmpeg's copy from a later keyframe reads from the keyframe on and counts from
-            // the first audio frame after it. Audio stored before the keyframe in its cluster,
-            // which that copy skips, keeps its stored times here.
-            match counted.as_deref_mut() {
-                Some(c) if skip_until.is_some() => c.keep(&mut packet),
-                Some(c) => c.count(&mut packet),
-                None => {}
-            }
-            each(packet)?
-        };
-        stopped = flow.is_break();
-        Ok(flow)
-    });
-    if stopped {
-        return Ok(());
-    }
-    // A file cut short still gives the frames held back, and then says it was cut.
-    if mkv.cut_short(source, &ended).is_none() {
-        ended.clone()?;
-    }
-    let mut ready = decode.finish();
-    if send_ready(&mut ready, each)?.is_break() {
-        return Ok(());
-    }
-    ended
-}
-
-/// Hands on video frames whose decode times are known.
-fn send_ready(
-    ready: &mut Vec<(i64, (Packet, Vec<u8>))>,
-    each: &mut impl FnMut(Packet) -> Result<ControlFlow<()>, Error>,
-) -> Result<ControlFlow<()>, Error> {
-    for (dts, (mut packet, data)) in ready.drain(..) {
-        packet.dts = dts;
-        packet.data = data;
-        if each(packet)?.is_break() {
-            return Ok(ControlFlow::Break(()));
-        }
-    }
-    Ok(ControlFlow::Continue(()))
 }
 
 /// Whether every sample of MP4 track `id` lasts the same in its tables (`stts`); false in

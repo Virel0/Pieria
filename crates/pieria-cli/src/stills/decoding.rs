@@ -1,5 +1,5 @@
 //! Decoding the frames a plan picks — keyframes only, or every frame of a window — on a GPU
-//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, H.264, H.265 and AV1 with `--api cpu`
+//! (H.264, H.265, AV1, VP9) or on the processor (MPEG-2, MPEG-4 Part 2, H.264, H.265 and AV1 with `--api cpu`
 //! or where the machine has no GPU interface, and VP9 where no GPU decodes it), handing on each picture with its time.
 //!
 //! Decoders put pictures out in presentation order without their times, so the times come from
@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use pieria_core::{Limits, Threads};
 use pieria_gpu::decode::Codec as GpuCodec;
+use pieria_headers::mpeg4;
 
 use super::picture::View;
 use super::reading::{Codec, Coded, HEVC_SPS, Opened, hevc_type, sub_layers};
@@ -36,7 +37,7 @@ const PAST_END_NS: i64 = 1_000_000_000;
 /// Which frames are decoded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plan {
-    /// Keyframes only, each decoded alone: for MPEG-2, AV1 and VP9, the first and each shown at
+    /// Keyframes only, each decoded alone: for MPEG-2, MPEG-4 Part 2, AV1 and VP9, the first and each shown at
     /// least `every_ns` after the last one decoded, as those need no others to decode and come
     /// out in the order they go in; for H.264 and H.265 every keyframe, as their order counts
     /// are only sure to come out in order across the gaps an encoder leaves between keyframes.
@@ -196,11 +197,11 @@ impl Picker {
 }
 
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
-/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 always, H.264,
+/// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 and MPEG-4 Part 2 always, H.264,
 /// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]), and wherever
 /// `api` leaves the choice to Pieria H.264 of more than 8 bits ([`deep`]) and VP9 no GPU decodes
 /// ([`crate::gpu_decode::vp9_choice::here`]). Without
-/// `threads`, MPEG-2 takes the processors free and the others what their decoders take by default
+/// `threads`, MPEG-2 and MPEG-4 Part 2 take the processors free and the others what their decoders take by default
 /// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
 /// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
 /// Pictures `want` passes over may come to `each` or not.
@@ -222,6 +223,7 @@ pub(crate) fn decode(
         Codec::H265 => GpuCodec::H265,
         Codec::Av1 => GpuCodec::Av1,
         Codec::Vp9 => GpuCodec::Vp9,
+        Codec::Mpeg4 => GpuCodec::Mpeg4,
     };
     let api = deep::settled(api, codec, None, opened.deep);
     let mut shown = 0;
@@ -250,7 +252,7 @@ pub(crate) fn decode(
 /// out changes nothing else: H.264 slices with `nal_ref_idc` 0 (ITU-T H.264, 7.4.1); H.265
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
-/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9). AV1's are told by the
+/// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9), and MPEG-4 Part 2's. AV1's are told by the
 /// stream so far ([`Skipping`]); VP9's frames all leave something to the next one.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
@@ -273,6 +275,10 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
                 .filter_map(|w| w.get(5).map(|b| (b >> 3) & 7))
                 .collect();
             !types.is_empty() && types.iter().all(|&t| t == 3)
+        }
+        Codec::Mpeg4 => {
+            let mut kinds = mpeg4::pictures(data).map(|p| p.1).peekable();
+            kinds.peek().is_some() && kinds.all(|k| k == mpeg4::PictureType::B)
         }
         Codec::H265 => {
             let Some(top) = opened.hevc_top_layer else {

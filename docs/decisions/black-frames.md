@@ -2,8 +2,8 @@ Decision: `pieria black-frames FILE [STREAM] [--start S] [--length L]` measures 
 a window the way Melete's `fps=1,scale=160:-2,format=gray,blackframe=amount=0:threshold=32`
 with `-ss S -t L` does (`docs/observations/stills.md`), and prints every second's `t` and
 `pblack` as JSON. The window starts S seconds after the file's start; its frames are decoded from
-the last keyframe at or before it (Matroska's cues, MP4's sync samples, a transport stream read
-from its start), those before it or L seconds or more in left out. Second `n` is measured on the
+the last keyframe at or before it (Matroska's cues, MP4's sync samples, the keyframes of an AVI
+file's index, a transport stream read from its start), those before it or L seconds or more in left out. Second `n` is measured on the
 last frame less than `n + ½` seconds in (the one before where none is), from the first frame's
 second up to the last frame's end rounded, less one. The frame is resized to `--width` (160) by
 an even height, with ffmpeg's default cubic, turned to full-range grey as ffmpeg's
@@ -28,7 +28,7 @@ full-range file was measured.
 Frames are read 16 ahead of the decoder, so that the times of those after a frame are known
 when it's fed and when its picture comes out. A frame no other is decoded from (H.264's with
 `nal_ref_idc` 0, H.265's sub-layer non-reference pictures of the highest sub-layer where a
-Matroska or MP4 configuration names it, MPEG-2's B-pictures, AV1's shown frames stored in no
+Matroska or MP4 configuration names it, MPEG-2's and MPEG-4 Part 2's B-pictures, AV1's shown frames stored in no
 reference slot) that can't be a second's last isn't decoded at all. AV1's are told by reading every
 frame header in turn (decided 2026-12-27); streams with frame ids, which count on from one frame to
 the next, are decoded whole, as is what follows a unit that doesn't read. The highest H.265 sub-layer is the most any sequence parameter set of the
@@ -78,7 +78,7 @@ before each IDR picture.
 The frames chosen are measured on a thread of their own while the next are decoded, at most two
 waiting, and only their luma is copied where their grey needs no more. A tagged frame's R'G'B'
 grey is worked out a row at a time, from tables of each level's share made with the same sums,
-and resized across on up to `--threads` threads (one for MPEG-2, whose decoding threads keep the
+and resized across on up to `--threads` threads (one for MPEG-2 and MPEG-4 Part 2, whose decoding threads keep the
 processors busy); every value is the same, bit for bit, as
 working out the whole picture first gave.
 

@@ -165,16 +165,21 @@ fn needs_frames(codec: &Codec) -> bool {
 }
 
 /// A track's codec: its codec ID's, AAC in LATM for an `A_MS/ACM` track whose format tag is
-/// ffmpeg's for LATM, or VC-1 for a `V_MS/VFW/FOURCC` track whose `BITMAPINFOHEADER` names it.
+/// ffmpeg's for LATM, or VC-1 or MPEG-4 Part 2 for a `V_MS/VFW/FOURCC` track whose
+/// `BITMAPINFOHEADER` names it.
 fn codec(t: &Track) -> Codec {
     if t.codec_id == "A_MS/ACM" && latm::wave_format_config(&t.codec_private).is_some() {
         return Codec::AacLatm;
     }
     if t.codec_id == "V_MS/VFW/FOURCC"
-        && pieria_avi::bitmap_info(&t.codec_private, 0)
-            .is_ok_and(|b| video::vc1_advanced(b.compression).is_some())
+        && let Ok(b) = pieria_avi::bitmap_info(&t.codec_private, 0)
     {
-        return Codec::Vc1;
+        if video::vc1_advanced(b.compression).is_some() {
+            return Codec::Vc1;
+        }
+        if pieria_avi::video_codec(b.compression) == pieria_avi::VideoCodec::Mpeg4Part2 {
+            return Codec::Mpeg4Part2;
+        }
     }
     Codec::from_matroska(&t.codec_id)
 }
@@ -253,6 +258,10 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
         Codec::Av1 => video::av1(&t.codec_private, frame),
         Codec::Mpeg1Video | Codec::Mpeg2Video => {
             video::mpeg2(&[t.codec_private.as_slice(), frame.unwrap_or_default()].concat())
+        }
+        // Its private data may start with a `BITMAPINFOHEADER`, in which no layer header can start.
+        Codec::Mpeg4Part2 => {
+            video::mpeg4(&t.codec_private).or_else(|| video::mpeg4(frame.unwrap_or_default()))
         }
         Codec::Vc1 => video::vc1_bitmap(&t.codec_private),
         Codec::Vp9 => video::vp9(frame, container_colour),

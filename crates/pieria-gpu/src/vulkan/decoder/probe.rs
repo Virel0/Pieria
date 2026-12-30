@@ -99,7 +99,7 @@ pub(super) fn candidate(
     let device = vulkan
         .device(index)
         .ok_or_else(|| refuse("no such device".to_owned()))?;
-    if matches!(format.codec, Codec::Vc1 | Codec::Mpeg2) {
+    if matches!(format.codec, Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4) {
         let name = codec_name(format.codec);
         return Err(refuse(format!("Vulkan Video doesn't decode {name}")));
     }
@@ -126,7 +126,7 @@ pub(super) fn candidate(
         Codec::Av1 => STD_HEADER_AV1,
         Codec::Vp9 => super::vp9::ffi::STD_HEADER_NAME,
         // Refused before, in `candidate`: no header matches.
-        Codec::Vc1 | Codec::Mpeg2 => "",
+        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => "",
     };
     if names::text(&std_header.extension_name) != header
         || std_header.spec_version < STD_HEADER_VERSION
@@ -179,6 +179,7 @@ fn codec_name(codec: Codec) -> &'static str {
         Codec::Av1 => "AV1",
         Codec::Vc1 => "VC-1",
         Codec::Mpeg2 => "MPEG-2",
+        Codec::Mpeg4 => "MPEG-4 Part 2",
         Codec::Vp9 => "VP9",
     }
 }
@@ -237,7 +238,7 @@ fn capabilities(
         Codec::H265 => ptr::from_mut(&mut h265).cast(),
         Codec::Av1 => ptr::from_mut(&mut av1).cast(),
         Codec::Vp9 => ptr::from_mut(&mut vp9).cast(),
-        Codec::Vc1 | Codec::Mpeg2 => ptr::null_mut(),
+        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => ptr::null_mut(),
     };
     let mut decode = vk::VideoDecodeCapabilitiesKHR {
         p_next: codec,
@@ -285,7 +286,7 @@ fn capabilities(
             Codec::H265 => h265.max_level_idc,
             Codec::Av1 => av1.max_level,
             Codec::Vp9 => vp9.max_level,
-            Codec::Vc1 | Codec::Mpeg2 => 0,
+            Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => 0,
         },
         max_picture_bytes: vulkan.limits.max_allocation,
     };
@@ -344,7 +345,7 @@ pub(super) fn fit(answer: &Answer, format: &Format) -> Result<DecodeCaps, Decode
         Codec::H265 => super::h265::std_level(format.level_idc),
         Codec::Av1 => super::av1::std_level(format.level_idc),
         Codec::Vp9 => Some(super::vp9::STD_LEVEL),
-        Codec::Vc1 | Codec::Mpeg2 => None,
+        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => None,
     };
     if level.is_none_or(|level| level > answer.max_level) {
         return refuse(format!(

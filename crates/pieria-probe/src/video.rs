@@ -2,7 +2,7 @@
 //! HEVC configuration record, AV1's, MPEG-2's or VC-1's sequence header, VC-1's `STRUCT_C`, or
 //! VP9's first key frame.
 
-use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, vc1, vp9};
+use pieria_headers::{Colour as HeaderColour, av1, config, h264, hevc, mpeg2, mpeg4, vc1, vp9};
 
 use crate::Codec;
 use crate::report::{Chroma, Colour};
@@ -251,6 +251,26 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
         // Every encode observed had low delay clear, or was MPEG-1, and ffprobe's one frame held
         // back.
         reorder_frames: (s.low_delay == Some(false) || s.mpeg1 == Some(true)).then_some(1),
+    })
+}
+
+/// What the layer header in `data` says of an MPEG-4 Part 2 stream: its size, shape, colours and
+/// whether it may be interlaced. The profile, and whether frames are shown out of order, aren't given.
+pub(crate) fn mpeg4(data: &[u8]) -> Option<Facts> {
+    let s = mpeg4::find_layer(data)?;
+    Some(Facts {
+        width: Some(s.width),
+        height: Some(s.height),
+        sample_aspect_ratio: s.sample_aspect_ratio,
+        chroma: Some(Chroma::Yuv420),
+        colour: s.colour.map(|(primaries, transfer, matrix)| Colour {
+            primaries,
+            transfer,
+            matrix,
+            full_range: s.full_range,
+        }),
+        interlaced: Some(s.interlaced),
+        ..Facts::default()
     })
 }
 

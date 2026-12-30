@@ -35,7 +35,7 @@ pub(crate) use described::{Described, said};
 /// no keyframe, isn't read to its end before decoding starts.
 const DEPTH_PACKETS: usize = 16;
 
-/// The source's bit depth: as the probe gives it, but 8 for MPEG-2, and for VP9 as the
+/// The source's bit depth: as the probe gives it, but 8 for MPEG-2 and MPEG-4 Part 2, and for VP9 as the
 /// container itself says (Matroska's `BitsPerChannel`, which it seldom gives), else as the colour configuration of
 /// the first frame from `start` that reads does (VP9 Bitstream & Decoding Process Specification
 /// v0.7, 6.2.2), looking no further than the first keyframe or [`DEPTH_PACKETS`] packets; none
@@ -48,8 +48,8 @@ pub(crate) fn source_depth(
 ) -> Result<Option<u8>, Failure> {
     match codec {
         Codec::Vp9 => {}
-        // MPEG-2 has no other, and the probe says none.
-        Codec::Mpeg2 => return Ok(Some(8)),
+        // These have no other here, and the probe says none.
+        Codec::Mpeg2 | Codec::Mpeg4 => return Ok(Some(8)),
         _ => return Ok(details.bit_depth),
     }
     if let Some(bits) = Container::of(file, tracks.video).bit_depth {
@@ -409,9 +409,10 @@ pub(crate) fn video_stream(
         pieria_probe::Codec::Vp9 => Codec::Vp9,
         // One decoder takes both; VA-API is only given MPEG-2, by its profile.
         pieria_probe::Codec::Mpeg1Video | pieria_probe::Codec::Mpeg2Video => Codec::Mpeg2,
+        pieria_probe::Codec::Mpeg4Part2 => Codec::Mpeg4,
         _ => {
             return Err(unsupported(
-                "transcoding video other than H.264, H.265, AV1, VC-1, VP9, MPEG-1 or MPEG-2",
+                "transcoding video other than H.264, H.265, AV1, VC-1, VP9, MPEG-1, MPEG-2 or MPEG-4 Part 2",
             ));
         }
     };

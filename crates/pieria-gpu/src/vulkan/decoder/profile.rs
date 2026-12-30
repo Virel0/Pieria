@@ -75,7 +75,9 @@ impl Profile {
             ),
             Codec::Vp9 => (ptr::from_ref(&vp9).cast(), self.operation()),
             // Vulkan Video has neither: no device offers an empty operation.
-            Codec::Vc1 | Codec::Mpeg2 => (ptr::null(), vk::VideoCodecOperationFlagsKHR::empty()),
+            Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => {
+                (ptr::null(), vk::VideoCodecOperationFlagsKHR::empty())
+            }
         };
         let depth = if self.bit_depth == 10 {
             vk::VideoComponentBitDepthFlagsKHR::TYPE_10
@@ -105,6 +107,7 @@ impl Profile {
             (Codec::Av1, _) => "AV1 Main",
             (Codec::Vc1, _) => "VC-1",
             (Codec::Mpeg2, _) => "MPEG-2",
+            (Codec::Mpeg4, _) => "MPEG-4 Part 2",
             (Codec::Vp9, 0) => "VP9 Profile 0",
             (Codec::Vp9, _) => "VP9 Profile 2",
         };
@@ -131,7 +134,7 @@ impl Profile {
             Codec::Av1 => c"VK_KHR_video_decode_av1",
             Codec::Vp9 => super::vp9::ffi::EXTENSION,
             // No extension decodes these: the decode queue's is asked for twice instead.
-            Codec::Vc1 | Codec::Mpeg2 => c"VK_KHR_video_decode_queue",
+            Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => c"VK_KHR_video_decode_queue",
         };
         [c"VK_KHR_video_queue", c"VK_KHR_video_decode_queue", codec]
     }
@@ -143,7 +146,7 @@ impl Profile {
             Codec::H265 => vk::VideoCodecOperationFlagsKHR::DECODE_H265,
             Codec::Av1 => vk::VideoCodecOperationFlagsKHR::DECODE_AV1,
             Codec::Vp9 => vk::VideoCodecOperationFlagsKHR::from_raw(super::vp9::ffi::OPERATION),
-            Codec::Vc1 | Codec::Mpeg2 => vk::VideoCodecOperationFlagsKHR::empty(),
+            Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 => vk::VideoCodecOperationFlagsKHR::empty(),
         }
     }
 }
