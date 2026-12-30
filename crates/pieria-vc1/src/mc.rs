@@ -11,18 +11,18 @@ pub(crate) struct Reference<'a> {
     pub(crate) stride: usize,
     /// The picture's width in samples: columns past it repeat the last.
     pub(crate) width: usize,
-    /// Its height in lines of the view: lines past it repeat the last.
+    /// The frame's height in lines: lines past it repeat (clause 8.3.2).
     pub(crate) height: usize,
     /// Which frame lines the view covers.
     pub(crate) lines: Lines,
-    /// For a view of every line of a frame that was coded interlaced: lines above and below
-    /// repeat the nearest line of the same field (clause 8.3.2).
+    /// Whether the frame was coded interlaced (as a frame or as fields): lines above and
+    /// below it then repeat its first or last line of the same field, not its first or last.
     pub(crate) by_field: bool,
 }
 
 impl<'a> Reference<'a> {
     /// Plane `plane` of `frame`, whose pictures are `width` by `height` luma samples, seen
-    /// through `lines`.
+    /// through `lines`; `by_field` says whether the frame was coded interlaced.
     pub(crate) fn new(
         frame: &'a Frame,
         plane: usize,
@@ -36,27 +36,29 @@ impl<'a> Reference<'a> {
             data,
             stride,
             width: (width + shift) >> shift,
-            height: ((height + shift) >> shift) / lines.step,
+            height: (height + shift) >> shift,
             lines,
             by_field,
         }
     }
 
-    /// The view's line `y`, clamped into the picture.
+    /// Where the view's line `y` starts in the plane, lines outside the frame replaced.
     #[inline(always)]
     fn line(&self, y: i32) -> usize {
+        let line = self.lines.first as i32 + y * self.lines.step as i32;
         let last = self.height as i32 - 1;
-        let y = if !self.by_field {
-            y.clamp(0, last)
-        } else if y < 0 {
-            y & 1
-        } else if y > last {
-            // The last line of the same parity.
-            last - ((last - y) & 1)
+        let line = if line < 0 {
+            if self.by_field { line & 1 } else { 0 }
+        } else if line > last {
+            if self.by_field {
+                last - ((last - line) & 1)
+            } else {
+                last
+            }
         } else {
-            y
+            line
         };
-        self.lines.at(y.max(0) as usize, self.stride)
+        line.max(0) as usize * self.stride
     }
 
     /// Copies the `w` by `h` samples at (`x`, `y`) into `out`, `pitch` apart.

@@ -51,6 +51,26 @@ pub(crate) struct Mv {
     pub(crate) opposite: bool,
 }
 
+/// How an interlaced frame picture's macroblock is motion compensated (clause 10.7.3.1). Its
+/// four vectors are kept as: one vector four times; the four blocks' (top left, top right,
+/// bottom left, bottom right); the top field's twice, then the bottom field's twice; or the
+/// field blocks' (top left, top right, bottom left, bottom right).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum MvType {
+    #[default]
+    OneMv,
+    FourFrame,
+    TwoField,
+    FourField,
+}
+
+impl MvType {
+    /// Whether the vectors are field vectors.
+    pub(crate) fn field(self) -> bool {
+        matches!(self, Self::TwoField | Self::FourField)
+    }
+}
+
 /// What the loop filter and later pictures need of one macroblock.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Mb {
@@ -73,6 +93,8 @@ pub(crate) struct Mb {
     pub(crate) slice: u16,
     /// The vector its colour difference blocks were predicted with.
     pub(crate) chroma_mv: (i16, i16),
+    /// Interlaced frame pictures: how its vectors are laid out ([`MvType`]).
+    pub(crate) mv_type: MvType,
     /// Interlaced frame pictures: whether its luma blocks hold alternate lines (`FIELDTX`).
     pub(crate) field_tx: bool,
 }

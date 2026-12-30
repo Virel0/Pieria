@@ -342,6 +342,7 @@ impl Decoder {
         }
         self.prepare_reference(header, fwd, meta.range_reduced);
         let mut cur = std::mem::take(self.frames.get_mut(slot).unwrap_or(&mut self.scratch));
+        cur.interlaced = header.fcm != FrameCoding::Progressive;
         self.state.reset(mb_w, mb_h);
         self.rows.reset(mb_w);
         let frame_of = |a: Option<Anchor>| a.and_then(|a| self.frames.get(a.frame));
@@ -412,7 +413,6 @@ impl Decoder {
             *state = reduced;
         }
         if header.kind == PictureType::P
-            && header.fcm == FrameCoding::Progressive
             && let Some((scale, shift)) = header.intensity
         {
             crate::range::intensity(frame, scale, shift);
@@ -428,34 +428,45 @@ impl Decoder {
         }
         let (w, h) = (self.state.mb_w, self.state.mb_h);
         let main = coding.profile == vc1::Profile::Main;
+        let interlaced = header.fcm == FrameCoding::FrameInterlace;
+        self.colocated.resize(w * h * 4, Mv::default());
         for mby in 0..h {
             for mbx in 0..w {
                 let mut mvs = [Mv::default(); 4];
+                let place = |blk: usize| (mby * 2 + (blk >> 1)) * w * 2 + mbx * 2 + (blk & 1);
                 for (blk, m) in mvs.iter_mut().enumerate() {
-                    let at = (mby * 2 + (blk >> 1)) * w * 2 + mbx * 2 + (blk & 1);
-                    *m = self.state.mv.get(at).copied().unwrap_or_default();
+                    *m = self.state.mv.get(place(blk)).copied().unwrap_or_default();
                 }
-                let (mut x, mut y) = crate::p_mb::four_mv_chroma(&mvs).unwrap_or((0, 0));
-                if main {
-                    // Figure 68.
-                    let one = |v: i32, at: usize, count: usize| {
-                        let pos = (at as i32 * 8) + (v >> 2);
-                        if pos < -8 {
-                            v - (pos + 8) * 4
-                        } else if pos > count as i32 * 8 {
-                            v - (pos - count as i32 * 8) * 4
-                        } else {
-                            v
-                        }
-                    };
-                    x = one(x, mbx, w);
-                    y = one(y, mby, h);
+                if !interlaced {
+                    // One vector for the macroblock (clause 8.4.5.4).
+                    let (mut x, mut y) = crate::p_mb::four_mv_chroma(&mvs).unwrap_or((0, 0));
+                    if main {
+                        // Figure 68.
+                        let one = |v: i32, at: usize, count: usize| {
+                            let pos = (at as i32 * 8) + (v >> 2);
+                            if pos < -8 {
+                                v - (pos + 8) * 4
+                            } else if pos > count as i32 * 8 {
+                                v - (pos - count as i32 * 8) * 4
+                            } else {
+                                v
+                            }
+                        };
+                        x = one(x, mbx, w);
+                        y = one(y, mby, h);
+                    }
+                    mvs = [Mv {
+                        x: x as i16,
+                        y: y as i16,
+                        ..Mv::default()
+                    }; 4];
                 }
-                self.colocated.push(Mv {
-                    x: x as i16,
-                    y: y as i16,
-                    ..Mv::default()
-                });
+                for (blk, m) in mvs.into_iter().enumerate() {
+                    if let Some(slot) = self.colocated.get_mut(place(blk)) {
+                        // An intra macroblock's vectors count as zero (clause 10.8.6.6).
+                        *slot = if m.intra { Mv::default() } else { m };
+                    }
+                }
             }
         }
     }

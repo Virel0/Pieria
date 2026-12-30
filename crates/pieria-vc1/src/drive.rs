@@ -41,7 +41,11 @@ impl<'a> Pic<'a> {
                 pquant: i32::from(self.h.pquant),
                 by_block: self.h.kind == PictureType::P,
             };
-            filter.filter(self.cur);
+            if self.h.fcm == FrameCoding::FrameInterlace {
+                filter.filter_interlaced(self.cur);
+            } else {
+                filter.filter(self.cur);
+            }
         }
         (concealed, damaged)
     }
@@ -102,7 +106,9 @@ impl<'a> Pic<'a> {
         let (before, from) = self.st.mbs.split_at(mby * w);
         let row = from.get(..w).unwrap_or_default();
         let above = (mby > self.slice_top).then(|| before.get((mby - 1) * w..).unwrap_or_default());
-        self.rows.finish_row(row, above, self.cur, self.lines, mby);
+        let across = self.h.fcm != FrameCoding::FrameInterlace;
+        self.rows
+            .finish_row(row, above, self.cur, self.lines, mby, across);
     }
 
     /// Decodes one macroblock, by the picture's kind.
@@ -112,6 +118,11 @@ impl<'a> Pic<'a> {
             (FrameCoding::Progressive, PictureType::I | PictureType::Bi) => self.intra_mb(mbx, mby),
             (FrameCoding::Progressive, PictureType::P) => self.p_mb(mbx, mby),
             (FrameCoding::Progressive, PictureType::B) => self.b_mb(mbx, mby),
+            (FrameCoding::FrameInterlace, PictureType::I | PictureType::Bi) => {
+                self.frame_intra_mb(mbx, mby)
+            }
+            (FrameCoding::FrameInterlace, PictureType::P) => self.frame_p_mb(mbx, mby),
+            (FrameCoding::FrameInterlace, PictureType::B) => self.frame_b_mb(mbx, mby),
             _ => Err(Damaged),
         }
     }

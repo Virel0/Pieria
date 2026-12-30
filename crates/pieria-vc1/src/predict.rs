@@ -35,7 +35,7 @@ impl Pic<'_> {
         } else {
             (self.mb_w * 16, self.mb_h * 16)
         };
-        Reference::new(frame, plane, size, Lines::FRAME, false)
+        Reference::new(frame, plane, size, Lines::FRAME, frame.interlaced)
     }
 
     /// The vector (`x`, `y`) of a block `unit` samples wide at (`px`, `py`), adjusted for

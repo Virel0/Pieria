@@ -128,7 +128,8 @@ impl Rows {
 
     /// Smooths the current row, `mbs`, and its edge with the row above, `above` (None at the
     /// top of a slice), writes the row above to `frame` and makes the current row the row
-    /// above. `mby` is the current row's number.
+    /// above. `mby` is the current row's number; `across` is whether horizontal edges are
+    /// smoothed too.
     pub(crate) fn finish_row(
         &mut self,
         mbs: &[Mb],
@@ -136,6 +137,7 @@ impl Rows {
         frame: &mut Frame,
         lines: Lines,
         mby: usize,
+        across: bool,
     ) {
         let intra = |mb: &Mb, blk: usize| mb.intra >> blk & 1 == 1 && mb.overlap;
         // Vertical edges: inside each macroblock's luma, and between macroblocks.
@@ -159,8 +161,9 @@ impl Rows {
                 }
             }
         }
-        // Horizontal edges: inside each macroblock's luma, and with the row above.
-        for (mbx, mb) in mbs.iter().enumerate() {
+        // Horizontal edges: inside each macroblock's luma, and with the row above. An
+        // interlaced frame picture has none smoothed (clause 10.9.2).
+        for (mbx, mb) in mbs.iter().enumerate().filter(|_| across) {
             for half in 0..2 {
                 if intra(mb, half) && intra(mb, half + 2) {
                     self.horizontal(0, mbx * 16 + half * 8, 8);

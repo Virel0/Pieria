@@ -10,6 +10,9 @@ pub(crate) struct Frame {
     pub(crate) data: [Vec<u8>; 3],
     pub(crate) stride: [usize; 3],
     pub(crate) lines: [usize; 3],
+    /// Whether the frame was coded interlaced, as a frame or as two fields: predictions
+    /// reaching past its top or bottom then repeat lines by field (clause 8.3.2).
+    pub(crate) interlaced: bool,
 }
 
 impl Frame {

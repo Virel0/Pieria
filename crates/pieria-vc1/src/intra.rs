@@ -28,6 +28,9 @@ pub(crate) enum Rule {
     AdvancedIntra,
     /// Intra blocks of P and B pictures: figure 40, and one scan, `scan`.
     Inter(&'static [u8; 64]),
+    /// Intra blocks of interlaced frame pictures (clause 10.5.2): figure 40; the scan follows
+    /// the direction where a block predicts, and is table 242 otherwise.
+    InterlacedFrame,
 }
 
 /// Scales `value`, coded with a step of `from`, to a step of `to` (clause 8.1.3.9).
@@ -134,16 +137,20 @@ impl Pic<'_> {
         let mut block = [0i16; 64];
         if ac_coded {
             let set = if luma {
-                let index = match rule {
-                    Rule::Inter(_) => h.transacfrm,
-                    _ => h.transacfrm2,
+                let index = if self.intra_picture() {
+                    h.transacfrm2
+                } else {
+                    h.transacfrm
                 };
                 self.t.coding_set(true, index, h.pqindex)
             } else {
                 self.t.coding_set(false, h.transacfrm, h.pqindex)
             };
+            let predicts = a.is_some() || c.is_some();
             let order: &[u8; 64] = match (rule, ac_pred, from_top) {
                 (Rule::Inter(order), ..) => order,
+                (Rule::InterlacedFrame, false, _) => &scan::INTERLACE_8X8,
+                (Rule::InterlacedFrame, true, _) if !predicts => &scan::INTERLACE_8X8,
                 (_, false, _) => &scan::INTRA_NORMAL,
                 (_, true, true) => &scan::INTRA_HORIZONTAL,
                 (_, true, false) => &scan::INTRA_VERTICAL,

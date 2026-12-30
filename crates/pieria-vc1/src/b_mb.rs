@@ -61,7 +61,7 @@ impl Pic<'_> {
     pub(crate) fn direct_mvs(&self, mbx: usize, mby: usize) -> ((i32, i32), (i32, i32)) {
         let colocated = self
             .colocated
-            .get(mby * self.mb_w + mbx)
+            .get(mby * self.mb_w * 4 + mbx * 2)
             .copied()
             .unwrap_or_default();
         let (x, y) = (i32::from(colocated.x), i32::from(colocated.y));

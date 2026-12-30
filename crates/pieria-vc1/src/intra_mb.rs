@@ -10,7 +10,7 @@ use crate::transform::Block;
 impl Pic<'_> {
     /// Predicts the luma bits of an I picture's `CBPCY` from the blocks around (figure 34):
     /// `decoded` is the code's value, the result the pattern.
-    fn predict_cbp(&mut self, mbx: usize, mby: usize, decoded: u32) -> u32 {
+    pub(crate) fn predict_cbp(&mut self, mbx: usize, mby: usize, decoded: u32) -> u32 {
         let w = self.mb_w * 2;
         let top = self.slice_top * 2;
         let mut cbp = decoded & 3;
