@@ -127,6 +127,25 @@ fn only_a_constant_quantiser_goes_without_care() {
 }
 
 #[test]
+fn a_rate_is_dense_by_its_bits_a_sample() {
+    let of = |rate: [u32; 2], target| {
+        let mut shape = shape([1280, 544], 8, rate, 3).unwrap();
+        shape.steer(Rate::Bits {
+            target,
+            most: target,
+            buffer: target,
+        });
+        shape.dense
+    };
+    // An eighth of 1280x544x24.
+    assert!(!of([24, 1], 2_088_959));
+    assert!(of([24, 1], 2_088_960));
+    assert!(!of([48, 1], 2_088_960));
+    assert!(of([24_000, 1_001], 2_088_960));
+    assert!(of([24, 1], u64::MAX));
+}
+
+#[test]
 fn a_p_pictures_header_has_a_table_of_weights_where_the_stream_has_them() {
     let bits = |weights: Option<Weights>| -> String {
         let header = Header {

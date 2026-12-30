@@ -69,6 +69,8 @@ pub(crate) struct Shape {
     /// Whether the time is taken for what gains less for it, as at a constant quality: more merge
     /// candidates, a vector for each unit of 8 and quarters tried more often.
     pub(crate) thorough: bool,
+    /// Whether the rate held to has so many bits a sample that they take most of the time there is.
+    pub(crate) dense: bool,
     /// The finest quantiser of a block, with [`Shape::offset`].
     pub(crate) finest: u8,
     /// `general_level_idc`.
@@ -157,6 +159,7 @@ impl Shape {
             deltas: false,
             careful: false,
             thorough: false,
+            dense: false,
             finest: 6 * (depth - 8),
             level,
         })

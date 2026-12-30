@@ -37,6 +37,7 @@ impl<T: Sample> Coding<'_, T> {
             return;
         };
         let lambda = self.lambda;
+        let hurried = self.hurried();
         let work = &mut self.row.scratch;
         let mut rough = |mode: u8| -> u64 {
             let from = if Edge::smooths(n, mode) {
@@ -69,9 +70,8 @@ impl<T: Sample> Coding<'_, T> {
         // What the prediction from another picture leaves, to be weighed against.
         let other = (shape.careful && !key && pair[0].cost != u64::MAX)
             .then(|| lambda.search(pair[0].left, 4));
-        // Held to a rate, four modes say whether the others can win.
-        let held = other.filter(|_| !shape.thorough);
-        let modes = if let Some(other) = held {
+        // In a hurry, four modes say whether the others can win.
+        let modes = if let Some(other) = other.filter(|_| hurried) {
             for mode in FIRST {
                 consider(mode, &mut best);
             }

@@ -82,12 +82,16 @@ impl Block<'_> {
 }
 
 /// What the worst 8x8 part of a prediction leaves, in 32nds of a vector bit's price times the
-/// lines there are, under which a block's quarters aren't tried: usually, held to a rate, and in
+/// lines there are, under which a block's quarters aren't tried: usually, in a hurry, and in
 /// a thorough stream where the prediction needs no levels and where it does.
 const CALM: u64 = 32;
 const CALM_HELD: u64 = 64;
 const CALM_SETTLED: u64 = 64;
 const CALM_LEFT: u64 = 8;
+
+/// The picture's finest quantiser with which a stream held to a low rate needn't hurry: few levels
+/// leave time to spare there, and a way left untried costs the most.
+const UNHURRIED: i8 = 26;
 
 impl<T: Sample> Coding<'_, T> {
     /// The quantisers of luma and chroma for the coding tree block's units, `intra` or not.
@@ -210,12 +214,7 @@ impl<T: Sample> Coding<'_, T> {
             && if self.pic.shape.thorough {
                 calm(if settled { CALM_SETTLED } else { CALM_LEFT })
             } else {
-                settled
-                    || calm(if self.pic.shape.careful {
-                        CALM_HELD
-                    } else {
-                        CALM
-                    })
+                settled || calm(if self.hurried() { CALM_HELD } else { CALM })
             };
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
@@ -253,6 +252,12 @@ impl<T: Sample> Coding<'_, T> {
         along
             .into_iter()
             .all(|n| small(x - 1, y + n) && small(x + n, y - 1))
+    }
+
+    /// Whether ways are left untried that may win, for the time a stream held to a rate has.
+    fn hurried(&self) -> bool {
+        let shape = &self.pic.shape;
+        shape.careful && !shape.thorough && (shape.dense || self.pic.header.qp < UNHURRIED)
     }
 
     /// Whether `best`, the best way found to code a block, is from another picture and leaves no
