@@ -4,6 +4,7 @@
 use pieria_core::Error;
 
 use crate::bits::{BitWriter, nal};
+use pieria_videnc::signal::Signal;
 
 /// Table A-1's limits for levels 1 to 6.2, leaving out 1b: `level_idc`, MaxMBPS (macroblocks a
 /// second), MaxFS (macroblocks a frame), MaxDpbMbs (macroblocks of pictures held), MaxBR and
@@ -93,6 +94,8 @@ pub(crate) struct Shape {
     pub(crate) most: u64,
     /// The pixels' shape, width to height, where the stream is to say it.
     pub(crate) aspect: Option<[u16; 2]>,
+    /// What it is to say of their colours.
+    pub(crate) signal: Signal,
 }
 
 /// The reference pictures kept where B pictures are predicted from others: the ones before and
@@ -147,6 +150,7 @@ impl Shape {
             level,
             most: samples / least,
             aspect: None,
+            signal: Signal::default(),
         })
     }
 
@@ -206,8 +210,8 @@ impl Shape {
         w.trailing()
     }
 
-    /// `vui_parameters()` (E.1.1): the pixels' shape, the frame rate, and how many pictures a
-    /// decoder has to hold before it can show one.
+    /// `vui_parameters()` (E.1.1): the pixels' shape and colours, the frame rate, and how many
+    /// pictures a decoder has to hold before it can show one.
     fn usability(&self, w: &mut BitWriter) {
         w.flag(self.aspect.is_some()); // aspect_ratio_info_present_flag
         if let Some([width, height]) = self.aspect {
@@ -216,8 +220,7 @@ impl Shape {
             w.u(16, u32::from(height)); // sar_height
         }
         w.flag(false); // overscan_info_present_flag
-        w.flag(false); // video_signal_type_present_flag
-        w.flag(false); // chroma_loc_info_present_flag
+        self.signal.write(w);
         let [num, den] = self.rate;
         // A tick is a field's time, so a frame takes two (E.2.1).
         let ticks = num.checked_mul(2);
@@ -432,5 +435,34 @@ mod tests {
             let pps = parse_picture(picture, &sps, &Limits::default()).unwrap();
             assert!(pps.entropy_coding_mode && pps.transform_8x8_mode);
         }
+    }
+
+    #[test]
+    fn a_sequence_says_the_colours_it_was_given() {
+        let said = |signal| {
+            let mut shape = Shape::new([176, 144], [25, 1], 3, [0; 2]).unwrap();
+            shape.signal = signal;
+            let sets = shape.parameter_sets();
+            let vui = parse_sequence(annex_b(&sets)[0], &Limits::default()).unwrap();
+            let vui = vui.vui.unwrap();
+            let colour = vui.colour.map(|c| {
+                let codes = [c.primaries, c.transfer, c.matrix];
+                (codes, c.full_range)
+            });
+            // What comes after them is still in its place.
+            assert_eq!(vui.restriction.unwrap().max_num_reorder_frames, 2);
+            (colour, vui.chroma_sample_loc)
+        };
+        let signal = |colour, full_range, siting| Signal {
+            colour,
+            full_range,
+            siting,
+        };
+        assert_eq!(said(Signal::default()), (None, None));
+        let bt709 = Some([1, 1, 1]);
+        assert_eq!(said(signal(bt709, false, None)).0, Some(([1, 1, 1], false)));
+        assert_eq!(said(signal(None, true, None)).0, Some(([2, 2, 2], true)));
+        let hlg = said(signal(Some([9, 18, 9]), true, Some(2)));
+        assert_eq!(hlg, (Some(([9, 18, 9], true)), Some((2, 2))));
     }
 }

@@ -3,14 +3,13 @@
 
 use pieria_core::Error;
 use pieria_videnc::bits::{BitWriter, unit};
+use pieria_videnc::signal::Signal;
 
 /// The SEI payload types of a mastering display colour volume and a content light level.
 const MASTERING_DISPLAY: u8 = 137;
 const CONTENT_LIGHT: u8 = 144;
 /// The type of a NAL unit of SEI messages that comes before the picture's slices.
 const PREFIX_SEI: u8 = 39;
-/// `video_format`: unspecified.
-const UNSPECIFIED: u32 = 5;
 
 /// What a stream says of its pictures' samples, none of which changes how they are coded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -42,10 +41,18 @@ pub struct Mastering {
 }
 
 impl Described {
+    /// What the sequence parameter set says of it.
+    fn of_samples(&self) -> Signal {
+        Signal {
+            colour: self.colour,
+            full_range: self.full_range,
+            siting: self.siting,
+        }
+    }
+
     /// Refuses codes the syntax has no place for.
     pub(crate) fn check(&self) -> Result<(), Error> {
-        let rgb = self.colour.is_some_and(|[.., matrix]| matrix == 0);
-        if rgb || self.siting.is_some_and(|siting| siting > 5) {
+        if !self.of_samples().fits() {
             return Err(Error::Invalid {
                 at: 0,
                 what: "a matrix 4:2:0 pictures don't have, or no place for chroma",
@@ -56,22 +63,7 @@ impl Described {
 
     /// The video signal's type and chroma's place, as `vui_parameters( )` has them.
     pub(crate) fn signal(&self, w: &mut BitWriter) {
-        let typed = self.colour.is_some() || self.full_range;
-        w.flag(typed);
-        if typed {
-            w.u(3, UNSPECIFIED);
-            w.flag(self.full_range);
-            w.flag(self.colour.is_some());
-            for code in self.colour.into_iter().flatten() {
-                w.u(8, u32::from(code));
-            }
-        }
-        w.flag(self.siting.is_some());
-        if let Some(siting) = self.siting {
-            // The top field's and the bottom's.
-            w.ue(u32::from(siting));
-            w.ue(u32::from(siting));
-        }
+        self.of_samples().write(w);
     }
 
     /// Adds to `out` a NAL unit for each SEI message, which a key picture has after its parameter

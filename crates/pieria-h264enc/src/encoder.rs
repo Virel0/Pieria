@@ -14,6 +14,7 @@ use crate::plan::{self, Waiting};
 use crate::propagate::{self, Worth};
 use crate::tables::MAX_QP;
 use pieria_videnc::rate::{Control, LAG, Load, Rate};
+use pieria_videnc::signal::Signal;
 
 mod push;
 
@@ -123,6 +124,24 @@ pub fn encode<T>(
     limits: &Limits,
     job: impl FnOnce(&mut Encoder<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
+    encode_described(settings, Signal::default(), threads, limits, job)
+}
+
+/// [`encode`], the stream saying `signal` of the pictures' colours: `encode`'s says nothing. Fails
+/// too for codes the syntax has no place for.
+pub fn encode_described<T>(
+    settings: Settings,
+    signal: Signal,
+    threads: Threads,
+    limits: &Limits,
+    job: impl FnOnce(&mut Encoder<'_>) -> Result<T, Error>,
+) -> Result<T, Error> {
+    if !signal.fits() {
+        return Err(Error::Invalid {
+            at: 0,
+            what: "a matrix 4:2:0 pictures don't have, or no place for chroma",
+        });
+    }
     let (num, den) = settings.frame_rate;
     let between = usize::from(settings.between);
     let size = [settings.width, settings.height];
@@ -132,6 +151,7 @@ pub fn encode<T>(
     };
     let mut shape = Shape::new(size, [num, den], between, promised)?;
     shape.aspect = settings.sample_aspect_ratio;
+    shape.signal = signal;
     let wrong = match settings.rate {
         Rate::Quantiser(qp) => qp > MAX_QP,
         // A buffer has to hold a picture's time of what fills it.

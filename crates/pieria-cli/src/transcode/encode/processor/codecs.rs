@@ -26,7 +26,7 @@ pub(crate) fn encodes(codec: VideoCodec, depth: u8) -> bool {
 /// An encoder's settings.
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Settings {
-    H264(h264::Settings),
+    H264(h264::Settings, h264::Signal),
     H265(h265::Settings, h265::Described),
 }
 
@@ -157,7 +157,7 @@ impl Settings {
             };
             return Ok(Self::H265(settings, h265::Described::default()));
         }
-        Ok(Self::H264(h264::Settings {
+        let settings = h264::Settings {
             width,
             height,
             frame_rate,
@@ -172,20 +172,29 @@ impl Settings {
             between: BETWEEN,
             reconstruction: false,
             sample_aspect_ratio: shape.aspect,
-        }))
+        };
+        Ok(Self::H264(settings, h264::Signal::default()))
     }
 
-    /// Has an H.265 stream say `described` of its pictures.
+    /// Has the stream say `described` of its pictures, H.264's their colours alone: at 8 bits it
+    /// has no HDR10 to describe.
     pub(super) fn describe(&mut self, described: h265::Described) {
-        if let Self::H265(_, said) = self {
-            *said = described;
+        match self {
+            Self::H264(_, said) => {
+                *said = h264::Signal {
+                    colour: described.colour,
+                    full_range: described.full_range,
+                    siting: described.siting,
+                }
+            }
+            Self::H265(_, said) => *said = described,
         }
     }
 
     /// The codec's name.
     pub(super) fn name(&self) -> &'static str {
         match self {
-            Self::H264(_) => "H.264",
+            Self::H264(..) => "H.264",
             Self::H265(..) => "H.265",
         }
     }
@@ -198,9 +207,9 @@ impl Settings {
     ) -> Result<R, Error> {
         let limits = Limits::default();
         match self {
-            Self::H264(settings) => {
+            Self::H264(settings, signal) => {
                 let threads = threads.unwrap_or_else(h264::default_threads);
-                h264::encode(settings, threads, &limits, |encoder| job(encoder))
+                h264::encode_described(settings, signal, threads, &limits, |encoder| job(encoder))
             }
             Self::H265(settings, described) => {
                 let threads = threads.unwrap_or_else(h265::default_threads);
