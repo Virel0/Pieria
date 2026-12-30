@@ -68,6 +68,90 @@ pub struct Target<'a> {
     pub height: usize,
 }
 
+/// A picture's three planes and a place in them: luma's, and the one both chroma planes share.
+#[derive(Debug, Clone, Copy)]
+pub struct Planes<'a> {
+    /// The samples: luma, Cb, Cr.
+    pub planes: [&'a [u8]; 3],
+    /// Where the place is in luma, and in each chroma plane.
+    pub at: [usize; 2],
+    /// From one line's start to the next's in each.
+    pub stride: [usize; 2],
+}
+
+/// [`Planes`] to write to.
+#[derive(Debug)]
+pub struct PlanesMut<'a> {
+    /// The samples: luma, Cb, Cr.
+    pub planes: [&'a mut [u8]; 3],
+    /// Where the place is in luma, and in each chroma plane.
+    pub at: [usize; 2],
+    /// From one line's start to the next's in each.
+    pub stride: [usize; 2],
+}
+
+/// How a macroblock's prediction is formed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Halves {
+    /// Whether luma's is half a sample to the right, and half a line down.
+    pub luma: (bool, bool),
+    /// The same of chroma's.
+    pub chroma: (bool, bool),
+    /// Whether means of samples round down.
+    pub down: bool,
+    /// Whether to average with what the target holds.
+    pub average: bool,
+}
+
+/// Predicts the 16 by 16 luma samples and 8 by 8 of each chroma plane at `to` from those at `src`,
+/// and says whether it did: nothing is written unless the planes hold 17 lines of 17 luma samples
+/// and 9 of 9 chroma samples from there on, more than some predictions read. The twin of
+/// `crate::simd::macroblock`.
+pub(crate) fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -> bool {
+    let size = [16, 8, 8];
+    let plane = |place: [usize; 2], i: usize| if i == 0 { place[0] } else { place[1] };
+    let holds = |len: usize, at: usize, stride: usize, size: usize| {
+        let last = at.saturating_add((size - 1).saturating_mul(stride));
+        stride >= size && last.saturating_add(size) <= len
+    };
+    let read = src.planes.iter().zip(size).enumerate();
+    let written = to.planes.iter().zip(size).enumerate();
+    if !(read.map(|(i, (p, n))| holds(p.len(), plane(src.at, i), plane(src.stride, i), n + 1)))
+        .chain(written.map(|(i, (p, n))| holds(p.len(), plane(to.at, i), plane(to.stride, i), n)))
+        .all(|holds| holds)
+    {
+        return false;
+    }
+    for (i, (data, (from, size))) in (to.planes.iter_mut())
+        .zip(src.planes.iter().zip(size))
+        .enumerate()
+    {
+        let view = View {
+            data: from,
+            start: plane(src.at, i),
+            stride: plane(src.stride, i),
+            width: size + 1,
+            height: size + 1,
+        };
+        let mut t = Target {
+            data,
+            offset: plane(to.at, i),
+            stride: plane(to.stride, i),
+            width: size,
+            height: size,
+        };
+        let (hx, hy) = if i == 0 { by.luma } else { by.chroma };
+        let flags = (hx, hy, by.average);
+        match (size, by.down) {
+            (16, false) => width::<16, false>(&view, 0, 0, flags, &mut t),
+            (16, true) => width::<16, true>(&view, 0, 0, flags, &mut t),
+            (_, false) => width::<8, false>(&view, 0, 0, flags, &mut t),
+            (_, true) => width::<8, true>(&view, 0, 0, flags, &mut t),
+        }
+    }
+    true
+}
+
 /// Predicts `target` from `src` at (x, y) moved by `vector` in half samples, putting the
 /// prediction there or, with `average`, averaging it with what is there (`(a + b) // 2`).
 pub(crate) fn predict(

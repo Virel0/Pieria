@@ -65,7 +65,7 @@ pub(crate) fn decode(work: Work, levels: &mut Vec<Level>) {
             planes: [y, cb, cr],
             stride: [width, width / 2, width / 2],
         };
-        rebuild::row(&ctx, row, &mut out);
+        rebuild::row(&ctx, row, width, &mut out);
         frame.hand_on(&mut rest);
     }
     // The last to let go of a frame gives its buffers back, which takes both their ends.

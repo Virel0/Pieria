@@ -9,7 +9,7 @@ use std::arch::x86_64::{
     _mm_unpackhi_epi64, _mm_unpacklo_epi64, _mm_xor_si128,
 };
 
-use crate::predict::{Target, View};
+use crate::predict::{Halves, Planes, PlanesMut, Target, View};
 use crate::simd::rows::Rows;
 
 /// The samples of `line`, 8 or 16, in the low lanes.
@@ -253,4 +253,92 @@ pub(super) fn width<const W: usize, const DOWN: bool>(
         (false, true, true) => lines::<W, DOWN, false, true, true>(src, x, y, t),
         (true, true, true) => lines::<W, DOWN, true, true, true>(src, x, y, t),
     }
+}
+
+/// Luma's part of [`macroblock`], the flags fixed.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn luma<'a, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
+    from: &Rows<'_, 17>,
+    to: &mut Rows<'a, 16, &'a mut [u8]>,
+) {
+    let line = |j: usize, right: bool| load::<16>(from.part(j, usize::from(right)));
+    each::<DOWN, HX, HY>(16, line, |j, line| {
+        let line = if AVG {
+            _mm_avg_epu8(load(to.row(j)), line)
+        } else {
+            line
+        };
+        to.put(j, low(line));
+    });
+}
+
+/// Chroma's part of [`macroblock`], the flags fixed: a line of each plane in one register.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn chroma<'a, const DOWN: bool, const HX: bool, const HY: bool, const AVG: bool>(
+    [cb, cr]: [&Rows<'_, 9>; 2],
+    [to_cb, to_cr]: [&mut Rows<'a, 8, &'a mut [u8]>; 2],
+) {
+    let line = |j: usize, right: bool| {
+        let right = usize::from(right);
+        _mm_unpacklo_epi64(load::<8>(cb.part(j, right)), load::<8>(cr.part(j, right)))
+    };
+    each::<DOWN, HX, HY>(8, line, |j, line| {
+        let line = if AVG {
+            let held = _mm_unpacklo_epi64(load(to_cb.row(j)), load(to_cr.row(j)));
+            _mm_avg_epu8(held, line)
+        } else {
+            line
+        };
+        to_cb.put(j, low(line));
+        to_cr.put(j, low(_mm_unpackhi_epi64(line, line)));
+    });
+}
+
+/// `crate::predict::macroblock` with SSE4.1.
+#[target_feature(enable = "sse4.1")]
+pub(super) fn macroblock<const DOWN: bool>(
+    src: &Planes<'_>,
+    by: Halves,
+    to: &mut PlanesMut<'_>,
+) -> bool {
+    let ([y, cb, cr], [at, at_c], [stride, stride_c]) = (src.planes, src.at, src.stride);
+    let from_c = |plane| Rows::<9>::over(plane, at_c, stride_c, 9);
+    let from = (Rows::<17>::over(y, at, stride, 17), from_c(cb), from_c(cr));
+    let ([at, at_c], [stride, stride_c]) = (to.at, to.stride);
+    let [y, to_cb, to_cr] = &mut to.planes;
+    let to = (
+        Rows::<16, &mut [u8]>::new(y, at, stride, 16),
+        Rows::<8, &mut [u8]>::new(to_cb, at_c, stride_c, 8),
+        Rows::<8, &mut [u8]>::new(to_cr, at_c, stride_c, 8),
+    );
+    let ((Some(y), Some(cb), Some(cr)), (Some(mut to_y), Some(mut to_cb), Some(mut to_cr))) =
+        (from, to)
+    else {
+        return false;
+    };
+    let (from, to) = (&y, &mut to_y);
+    match (by.luma, by.average) {
+        ((false, false), false) => luma::<DOWN, false, false, false>(from, to),
+        ((true, false), false) => luma::<DOWN, true, false, false>(from, to),
+        ((false, true), false) => luma::<DOWN, false, true, false>(from, to),
+        ((true, true), false) => luma::<DOWN, true, true, false>(from, to),
+        ((false, false), true) => luma::<DOWN, false, false, true>(from, to),
+        ((true, false), true) => luma::<DOWN, true, false, true>(from, to),
+        ((false, true), true) => luma::<DOWN, false, true, true>(from, to),
+        ((true, true), true) => luma::<DOWN, true, true, true>(from, to),
+    }
+    let (from, to) = ([&cb, &cr], [&mut to_cb, &mut to_cr]);
+    match (by.chroma, by.average) {
+        ((false, false), false) => chroma::<DOWN, false, false, false>(from, to),
+        ((true, false), false) => chroma::<DOWN, true, false, false>(from, to),
+        ((false, true), false) => chroma::<DOWN, false, true, false>(from, to),
+        ((true, true), false) => chroma::<DOWN, true, true, false>(from, to),
+        ((false, false), true) => chroma::<DOWN, false, false, true>(from, to),
+        ((true, false), true) => chroma::<DOWN, true, false, true>(from, to),
+        ((false, true), true) => chroma::<DOWN, false, true, true>(from, to),
+        ((true, true), true) => chroma::<DOWN, true, true, true>(from, to),
+    }
+    true
 }

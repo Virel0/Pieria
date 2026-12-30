@@ -1,4 +1,4 @@
-use crate::twins::{self, Prediction, Quarter};
+use crate::twins::{self, Halves, Planes, Prediction, Quarter};
 
 /// A small linear congruential generator, so the tests need no crate.
 struct Lcg(u64);
@@ -230,4 +230,34 @@ fn quarter_sample_predictions_match_their_twin() {
         let (wide, twin) = twins::quarter(&p, by);
         assert_eq!(wide, twin, "{i} {by:?} {} lines", p.lines);
     }
+}
+
+#[test]
+fn whole_macroblocks_match_their_twin() {
+    let mut rng = Lcg(8);
+    let planes = [40 * 40, 20 * 20, 20 * 20].map(|n| rng.bytes(n));
+    let mut formed = 0_u32;
+    let count = if cfg!(miri) { 40 } else { 20_000 };
+    for i in 0..count {
+        let src = Planes {
+            planes: planes.each_ref().map(Vec::as_slice),
+            // Now and then past the planes' ends.
+            at: [40 * 24, 20 * 12].map(|most| rng.range(0, most) as usize),
+            stride: [40, 20],
+        };
+        let by = Halves {
+            luma: (i & 1 != 0, i & 2 != 0),
+            chroma: (i & 4 != 0, i & 8 != 0),
+            down: i & 16 != 0,
+            average: i & 32 != 0,
+        };
+        let stride = [16 + i as usize % 3, 8 + i as usize % 2];
+        let short = usize::from(i % 50 == 0);
+        let out = [stride[0] * 16, stride[1] * 8, stride[1] * 8 - short].map(|n| rng.bytes(n));
+        let [wide, twin] = twins::macroblock(&src, by, &out, stride);
+        assert_eq!(wide, twin, "{i}");
+        assert!(twin.0 || twin.1 == out);
+        formed += u32::from(twin.0);
+    }
+    assert!((count / 2..count * 49 / 50).contains(&formed), "{formed}");
 }

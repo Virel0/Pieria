@@ -27,7 +27,7 @@
 
 use crate::block::Block;
 use crate::idct;
-use crate::predict::{Target, View};
+use crate::predict::{Halves, Planes, PlanesMut, Target, View};
 use crate::quarter::Quarter;
 
 #[cfg(target_arch = "aarch64")]
@@ -180,6 +180,20 @@ pub(crate) fn lines_pair<const DOWN: bool>(
     let [cb, cr] = t;
     crate::predict::width::<8, DOWN>(src[0], x, y, flags, cb);
     crate::predict::width::<8, DOWN>(src[1], x, y, flags, cr);
+}
+
+/// The prediction of a whole macroblock's three blocks, where its planes hold every sample it may
+/// read, and whether they do: [`crate::predict::macroblock`], with wider instructions where this
+/// processor has them.
+#[inline]
+pub fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: `has_sse41` just said this processor has SSE4.1, all `macroblock` is compiled
+        // for.
+        return unsafe { x86::macroblock(src, by, to) };
+    }
+    crate::predict::macroblock(src, by, to)
 }
 
 /// The prediction of a block `W` samples wide (8 or 16) and 8 or 16 lines high from `src` at (x, y)

@@ -6,7 +6,7 @@ mod quarter;
 
 use super::Dest;
 use crate::block::Block;
-use crate::predict::{Target, View};
+use crate::predict::{Halves, Planes, PlanesMut, Target, View};
 use crate::quarter::Quarter;
 
 /// Whether the processor has SSE4.1, every instruction set the functions here are compiled
@@ -59,6 +59,23 @@ pub(super) unsafe fn lines_pair<const DOWN: bool>(
 ) {
     // SAFETY: the caller made sure the processor has SSE4.1, all `width_pair` is compiled for.
     unsafe { predict::width_pair::<DOWN>(src, x, y, flags, t) }
+}
+
+/// [`super::macroblock`] with SSE4.1.
+///
+/// # Safety
+///
+/// The processor must have SSE4.1, as [`has_sse41`] checks.
+#[inline]
+pub(super) unsafe fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -> bool {
+    // SAFETY: the caller made sure the processor has SSE4.1, all `macroblock` is compiled for.
+    unsafe {
+        if by.down {
+            predict::macroblock::<true>(src, by, to)
+        } else {
+            predict::macroblock::<false>(src, by, to)
+        }
+    }
 }
 
 /// [`super::quarter`] with SSE4.1.

@@ -4,7 +4,7 @@
 use pieria_core::Error;
 use pieria_mpeg2::parts::Bits;
 
-use crate::frame::{Frame, Out};
+use crate::frame::Out;
 use crate::headers::{Sequence, Sprite};
 use crate::parse::Vector;
 use crate::predict::{Style, Target, View};
@@ -250,10 +250,10 @@ impl Warp {
         })
     }
 
-    /// Predicts the macroblock at (`col`, `row`) from `frame`.
+    /// Predicts the macroblock at (`col`, `row`) from `planes`, a frame's.
     pub(crate) fn predict(
         &self,
-        frame: &Frame,
+        planes: &[View<'_>; 3],
         (col, row): (usize, usize),
         style: Style,
         out: &mut Out<'_>,
@@ -261,13 +261,14 @@ impl Warp {
         let (x, y) = (col as i64 * 16, row as i64 * 16);
         let how = (self.parts, style);
         let mut t = target(out, 0, (col * 16, 0), 16, 1);
-        let luma = self.limited(self.luma, (x, y), 1);
-        luma.block::<16>(&frame.view(0), (x, y), how, &mut t);
-        for plane in 1..3 {
+        let [luma, ..] = planes;
+        let map = self.limited(self.luma, (x, y), 1);
+        map.block::<16>(luma, (x, y), how, &mut t);
+        for (plane, view) in planes.iter().enumerate().skip(1) {
             let mut t = target(out, plane, (col * 8, 0), 8, 1);
             let at = (x / 2, y / 2);
             let chroma = self.limited(self.chroma, at, 2);
-            chroma.block::<8>(&frame.view(plane), at, how, &mut t);
+            chroma.block::<8>(view, at, how, &mut t);
         }
     }
 

@@ -3,12 +3,12 @@
 //! they replace: a block of coefficients the bytes give (places, values, the order read) added
 //! to a prediction, and predictions from a plane the bytes fill, at places, sizes and
 //! half-sample or quarter-sample positions they pick, halves rounded up or down, one block or both
-//! chroma blocks at once, inside the plane or past it. Where the processor lacks the instructions, the twins run twice.
+//! chroma blocks at once or a whole macroblock, inside the plane or past it. Where the processor lacks the instructions, the twins run twice.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use pieria_mpeg2::twins::{self, Prediction, Quarter};
+use pieria_mpeg2::twins::{self, Halves, Planes, Prediction, Quarter};
 
 /// The next byte of `data`, or 0.
 fn byte(data: &mut &[u8]) -> u8 {
@@ -75,6 +75,38 @@ fn prediction<'a>(data: &mut &'a [u8], size: usize) -> Prediction<'a> {
     }
 }
 
+/// A whole macroblock's prediction from the bytes: places and distances between lines, now and then
+/// past the planes' ends, then the planes, which the output's samples follow.
+fn macroblock(data: &mut &[u8]) {
+    let f = byte(data);
+    let by = Halves {
+        luma: (f & 1 != 0, f & 2 != 0),
+        chroma: (f & 4 != 0, f & 8 != 0),
+        down: f & 16 != 0,
+        average: f & 32 != 0,
+    };
+    let mut place = |room: usize| [(); 2].map(|()| usize::from(byte(data)) % room);
+    let (at, more, more_out, short) = (place(24), place(9), place(9), place(3));
+    let stride = [16 + more[0], 8 + more[1]];
+    let stride_out = [16 + more_out[0], 8 + more_out[1]];
+    let mut samples = |n: usize| -> Vec<u8> { (0..n).map(|_| byte(data)).collect() };
+    let luma = samples(stride[0] * 17 + 16);
+    let [cb, cr] = [(); 2].map(|()| samples(stride[1] * 9 + 16));
+    let out = [
+        stride_out[0] * 16,
+        stride_out[1] * 8,
+        stride_out[1] * 8 - short[0],
+    ]
+    .map(samples);
+    let src = Planes {
+        planes: [&luma, &cb, &cr],
+        at,
+        stride,
+    };
+    let [wide, twin] = twins::macroblock(&src, by, &out, stride_out);
+    assert_eq!(wide, twin, "whole macroblocks' predictions differ");
+}
+
 fuzz_target!(|data: &[u8]| {
     let Some((&choice, mut rest)) = data.split_first() else {
         return;
@@ -99,6 +131,7 @@ fuzz_target!(|data: &[u8]| {
             };
             assert_eq!(wide, twin, "wide and twin predictions differ");
         }
+        _ if choice & 48 == 16 => macroblock(&mut rest),
         _ => {
             let cb = prediction(&mut rest, 8);
             let cr = if choice & 4 == 0 {
