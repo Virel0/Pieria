@@ -80,7 +80,7 @@ fn widens_eight_bits_through_vaapi_alone() {
 fn transcodes_mpeg2_through_nvdec_beside_nvenc() {
     let (list, starts) = ("0,300000000,600000000", [0, 300 * MS, 600 * MS]);
     for name in ["mpeg2-open-gop-176x144.mkv", "mpeg2-interlaced-176x144.mkv"] {
-        for extra in [&[][..], &["--api", "nvdec"], &["--height", "72"]] {
+        for extra in [&[][..], &["--api", "nvdec"], &["--height", "136"]] {
             let nvenc = ["--codec", "h264", "--qp", "30", "--encoder", "nvenc"];
             let args = [&nvenc[..], extra].concat();
             let (dir, summary) = run("mpeg2-nv", name, list, &args);
@@ -100,7 +100,17 @@ fn transcodes_mpeg2_through_nvdec_beside_nvenc() {
 #[test]
 #[ignore = "needs an NVIDIA GPU and driver"]
 fn mpeg1_stays_on_the_processor_beside_nvenc() {
-    let args = ["--codec", "h264", "--qp", "30", "--encoder", "nvenc"];
+    // Its 64x48 pictures are smaller than NVENC takes.
+    let args = [
+        "--codec",
+        "h264",
+        "--qp",
+        "30",
+        "--encoder",
+        "nvenc",
+        "--height",
+        "144",
+    ];
     let (dir, summary) = run(
         "mpeg1-nv",
         "../../../pieria-ts/tests/files/mpeg1-video.mpg",

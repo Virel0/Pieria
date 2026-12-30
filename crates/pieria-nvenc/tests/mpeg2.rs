@@ -20,17 +20,18 @@ use pieria_nvenc::nvdec::{Lending, Mpeg2Decoder, Sink};
 use pieria_nvenc::{Error, GpuPicture};
 
 /// Every stream, the most a sample may differ by, and the most samples may differ by on average, in
-/// thousandths. The field pictures' coefficients leave every inverse DCT one answer. The others are a
-/// few pictures from an I-picture at most, and a conforming inverse DCT is within one of the exact one.
+/// thousandths. The field pictures' coefficients leave every inverse DCT one answer. In the others the
+/// differences are carried along until the next I-picture; these are what an NVIDIA GPU was measured at, where
+/// ffmpeg through NVDEC differed as much (docs/observations/nvdec-mpeg2-decode.md).
 const STREAMS: [(&str, u8, u64); 8] = [
     ("fields.m2v", 0, 0),
-    ("progressive.m2v", 1, 100),
-    ("interlaced.m2v", 1, 100),
+    ("progressive.m2v", 2, 100),
+    ("interlaced.m2v", 2, 100),
     ("alternate.m2v", 1, 100),
     ("odd.m2v", 1, 100),
     ("odd-49x37.m2v", 1, 100),
-    ("mpeg2-open-gop-176x144.m2v", 1, 100),
-    ("mpeg2-interlaced-176x144.m2v", 1, 100),
+    ("mpeg2-open-gop-176x144.m2v", 3, 100),
+    ("mpeg2-interlaced-176x144.m2v", 3, 100),
 ];
 
 /// A frame as it is put out: its size, its tag, and its samples as NV12.
@@ -168,7 +169,7 @@ fn starts_at_an_open_group_without_its_leading_pictures() {
     );
     assert!(want.len() < on_the_processor(&data).len());
     let seen = differences(&got, &want, "the second group on");
-    assert!(seen.0 <= 1 && seen.1 <= 100, "{seen:?}");
+    assert!(seen.0 <= 3 && seen.1 <= 100, "{seen:?}");
 }
 
 /// The third slice of the second picture left out, as a lost packet leaves it out: the driver is given a
@@ -188,7 +189,7 @@ fn a_lost_slice_is_made_up() {
     data.drain(starts[lost]..starts[lost + 1]);
     let (got, want) = (on_the_gpu(&data).unwrap(), on_the_processor(&data));
     let seen = differences(&got, &want, "a slice lost");
-    assert!(seen.0 <= 1 && seen.1 <= 100, "{seen:?}");
+    assert!(seen.0 <= 3 && seen.1 <= 100, "{seen:?}");
 }
 
 /// The pictures of `data`, of `of`, left on the GPU at `size` or their own.
