@@ -12,10 +12,9 @@ use super::conceal;
 use crate::bits::Bits;
 use crate::frame::{Frame, Pool, Whole};
 use crate::picture::{Current, Motion, Planes};
-use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::sample::{Kept, at_depth};
-use crate::slice::{self, RefPic, Slice, SliceKind};
+use crate::slice::{self, Batch, RefPic, Slice, SliceKind};
 use crate::store::Stored;
 use crate::transform::LevelScales;
 use crate::weights::{Settled, Weights};
@@ -85,11 +84,12 @@ impl Done {
 }
 
 /// What a thread keeps between the pictures it decodes: the grids of the pictures being
-/// decoded, one for frames and one for fields at most, and a macroblock's coefficients.
+/// decoded, one for frames and one for fields at most, and the macroblocks read and waiting to
+/// be reconstructed, with their coefficients.
 #[derive(Debug, Default)]
 pub(crate) struct Worker {
     currents: Vec<Current>,
-    coeffs: Box<Coeffs>,
+    batch: Batch,
 }
 
 /// Says every row of a picture is published when its decoding ends, finished or not, so no
@@ -148,10 +148,10 @@ impl Worker {
         };
         let mut rows = Rows::new(pic, job.shared.then_some(frame));
         for (num, s) in (1..).zip(&job.slices) {
-            if decode_slice::<S>(job, s, num, pic, &mut self.coeffs, &mut rows) {
+            if decode_slice::<S>(job, s, num, pic, &mut self.batch, &mut rows) {
                 done.damaged_slices += 1;
                 // A block that broke off may have left levels its macroblock never cleared.
-                *self.coeffs = Coeffs::default();
+                self.batch.reset();
             }
         }
         done.concealed_macroblocks = conceal::picture::<S>(job, pic);
@@ -194,7 +194,7 @@ fn decode_slice<S: Kept>(
     s: &SliceJob,
     num: u32,
     pic: &mut Current,
-    coeffs: &mut Coeffs,
+    batch: &mut Batch,
     rows: &mut Rows<'_>,
 ) -> bool {
     let mut ctx = context(job, s, num);
@@ -203,9 +203,9 @@ fn decode_slice<S: Kept>(
     let bits = Bits::new(&data, start);
     let first = s.header.first_mb_in_slice as usize;
     let (_, result) = if job.pps.entropy_coding_mode {
-        slice::cabac::<S>(&mut ctx, pic, coeffs, bits, (first, rows))
+        slice::cabac::<S>(&mut ctx, pic, batch, bits, (first, rows))
     } else {
-        slice::cavlc::<S>(&mut ctx, pic, coeffs, bits, (first, rows))
+        slice::cavlc::<S>(&mut ctx, pic, batch, bits, (first, rows))
     };
     result.is_err()
 }

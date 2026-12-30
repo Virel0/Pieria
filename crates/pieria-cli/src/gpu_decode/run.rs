@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use pieria_gpu::decode::{DecodeError, Frame};
 
+use super::cpu::held::{Held, HeldSink};
 use super::{CHUNK, Sink, failure, y4m};
 use crate::Failure;
 
@@ -81,6 +82,15 @@ pub(crate) trait Backend {
     fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Stopped>;
     /// Ends the stream, handing on the frames left.
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped>;
+    /// [`Backend::push`] for a sink that takes frames where their decoder holds them, which a
+    /// decoder on the processor asked to leave them there does: the others hand them on whole.
+    fn push_held(&mut self, unit: &[u8], sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        self.push(unit, &mut |frame| sink(frame, None))
+    }
+    /// [`Backend::finish`] for such a sink.
+    fn finish_held(&mut self, sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        self.finish(&mut |frame| sink(frame, None))
+    }
 }
 
 /// Feeds `first`, then each unit `next` reads, to `backend`, handing on to `sink` the frames it
@@ -92,17 +102,33 @@ pub(crate) fn feed(
     skip: u64,
     sink: &mut Sink<'_>,
 ) -> Result<u64, Stopped> {
+    feed_held(backend, first, next, skip, &mut |frame, _| sink(frame))
+}
+
+/// [`feed`] for a sink that takes frames where their decoder holds them
+/// ([`Backend::push_held`]).
+pub(crate) fn feed_held(
+    backend: &mut dyn Backend,
+    first: Option<Vec<u8>>,
+    next: &mut dyn FnMut() -> Result<Option<Vec<u8>>, Failure>,
+    skip: u64,
+    sink: &mut HeldSink<'_>,
+) -> Result<u64, Stopped> {
     let mut seen = 0_u64;
-    let mut skipping = |frame: &Frame<'_>| {
+    let mut skipping = |frame: &Frame<'_>, held: Option<&Held<'_>>| {
         seen += 1;
-        if seen > skip { sink(frame) } else { Ok(()) }
+        if seen > skip {
+            sink(frame, held)
+        } else {
+            Ok(())
+        }
     };
     let mut unit = first;
     while let Some(data) = unit.take() {
-        backend.push(&data, &mut skipping)?;
+        backend.push_held(&data, &mut skipping)?;
         unit = next()?;
     }
-    backend.finish(&mut skipping)?;
+    backend.finish_held(&mut skipping)?;
     Ok(seen)
 }
 
@@ -112,6 +138,8 @@ pub(crate) struct Output {
     file: BufWriter<File>,
     path: PathBuf,
     y4m: Option<y4m::Writer>,
+    /// Room for a held frame whose decoder writes none itself.
+    packed: Vec<u8>,
     /// The frames written.
     pub(crate) written: u64,
     /// The time spent writing them.
@@ -129,6 +157,7 @@ impl Output {
             file: BufWriter::with_capacity(CHUNK, file),
             path: name.to_path_buf(),
             y4m: y4m.then(y4m::Writer::new),
+            packed: Vec::new(),
             written: 0,
             writing: Duration::ZERO,
         })
@@ -139,11 +168,17 @@ impl Output {
         self.y4m.is_some()
     }
 
-    pub(crate) fn write(&mut self, frame: &Frame<'_>) -> io::Result<()> {
+    /// Writes `frame`: from where its decoder holds it, if `held` says where, else its samples.
+    pub(crate) fn write(&mut self, frame: &Frame<'_>, held: Option<&Held<'_>>) -> io::Result<()> {
         let start = Instant::now();
-        match self.y4m.as_mut() {
-            Some(w) => w.write(&mut self.file, frame)?,
-            None => self.file.write_all(frame.data)?,
+        match (self.y4m.as_mut(), held) {
+            (Some(w), _) => w.write(&mut self.file, frame)?,
+            (None, Some(held)) => {
+                // Past the buffer, which a piece of a picture would only be copied through.
+                self.file.flush()?;
+                held.write(self.file.get_mut(), &mut self.packed)?;
+            }
+            (None, None) => self.file.write_all(frame.data)?,
         }
         self.writing += start.elapsed();
         self.written += 1;

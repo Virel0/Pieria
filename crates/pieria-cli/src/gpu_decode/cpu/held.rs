@@ -39,6 +39,18 @@ impl Held<'_> {
         })
     }
 
+    /// Writes all of it to `out`, as NV12 or P010: H.264's from the picture, with no copy of
+    /// all of it made first; H.265's through `room`.
+    pub(crate) fn write(&self, out: &mut dyn io::Write, room: &mut Vec<u8>) -> io::Result<()> {
+        match self {
+            Self::H264(f) => f.write_packed(out),
+            Self::H265(f) => {
+                f.pack(room);
+                out.write_all(room)
+            }
+        }
+    }
+
     /// Puts all of it in `out`, as NV12 or P010.
     pub(crate) fn pack(&self, out: &mut Vec<u8>) {
         match self {

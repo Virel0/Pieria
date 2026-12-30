@@ -9,9 +9,9 @@ use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
 use crate::inter;
-use crate::layer::macroblock;
+use crate::layer;
+use crate::mbtype::Shape;
 use crate::picture::{Current, Kind, Layout, MbInfo, Raster};
-use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::sample::Kept;
 use crate::store::{Stored, View, key};
@@ -174,8 +174,9 @@ fn forget(pic: &mut Current, mb: usize) {
     }
 }
 
-/// Decodes a skipped macroblock: P_Skip or B_Skip (7.4.4).
-fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+/// Works out the motion of a skipped macroblock, P_Skip or B_Skip (7.4.4), and gives how it
+/// is split where that is known, for its prediction ([`inter::predict`]).
+fn skip_motion<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) -> Option<Shape> {
     let kind = if s.kind == SliceKind::B {
         Kind::BSkip
     } else {
@@ -188,11 +189,24 @@ fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
     let one = inter::skipped::<L>(s, pic, mb);
     pic.set_bare(mb);
     // P_Skip is one partition, and B_Skip where direct prediction gave it one motion.
-    let shape = one.then_some(crate::mbtype::Shape::Whole);
+    one.then_some(Shape::Whole)
+}
+
+/// Decodes a skipped macroblock: its motion, then its prediction.
+fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
+    let shape = skip_motion::<L>(s, pic, mb);
     inter::predict::<L::S>(s, pic, mb, shape);
 }
 
+/// Whether macroblock `mb`, the one being decoded, is the last of its row.
+fn ends_row(pic: &Current, mb: usize) -> bool {
+    pic.column_row(mb).0 + 1 >= pic.mbs_x
+}
+
+mod batch;
 mod pairs;
+
+pub(crate) use batch::{Batch, Left};
 
 /// Decodes the slice data of a CAVLC slice from `bits`, starting at macroblock `first`. Gives
 /// how many macroblocks it decoded before it ended or broke off. A slice reaching a macroblock
@@ -201,12 +215,12 @@ mod pairs;
 pub(crate) fn cavlc<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
-    coeffs: &mut Coeffs,
+    batch: &mut Batch,
     bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     if pic.mbaff {
-        return pairs::cavlc::<S>(s, pic, coeffs, bits, (first, rows));
+        return pairs::cavlc::<S>(s, pic, batch, bits, (first, rows));
     }
     let total = pic.mbs.len();
     let mut e = Cavlc::<Raster<S>>::new(bits, s.kind);
@@ -222,8 +236,10 @@ pub(crate) fn cavlc<S: Kept>(
                     if rows.taken(mb) {
                         return Err(Corrupt);
                     }
-                    skipped::<Raster<S>>(s, pic, mb);
-                    rows.decoded(pic, mb);
+                    let shape = skip_motion::<Raster<S>>(s, pic, mb);
+                    if batch.push(mb, s.qp, Left::Skipped(shape)) || ends_row(pic, mb) {
+                        batch.run::<S>(s, pic, rows, false);
+                    }
                     mb += 1;
                 }
                 if run > 0 && !e.bits.more_data() {
@@ -233,22 +249,31 @@ pub(crate) fn cavlc<S: Kept>(
             if mb >= total || rows.taken(mb) {
                 return Err(Corrupt);
             }
-            if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
-                forget(pic, mb);
-                return Err(c);
-            }
+            let coeffs = batch.coeffs().ok_or(Corrupt)?;
+            let left = match layer::read(&mut e, s, pic, coeffs, mb) {
+                Ok(left) => left,
+                Err(c) => {
+                    forget(pic, mb);
+                    return Err(c);
+                }
+            };
+            let full = batch.push(mb, s.qp, left);
             mb += 1;
             if e.bits.overrun() {
                 // The macroblock read past the slice's data: what it read there isn't its own.
+                batch.run::<S>(s, pic, rows, true);
                 forget(pic, mb - 1);
                 return Err(Corrupt);
             }
-            rows.decoded(pic, mb - 1);
+            if full || ends_row(pic, mb - 1) {
+                batch.run::<S>(s, pic, rows, false);
+            }
             if !e.bits.more_data() {
                 return Ok(());
             }
         }
     })();
+    batch.run::<S>(s, pic, rows, false);
     (mb - first, result)
 }
 
@@ -257,12 +282,12 @@ pub(crate) fn cavlc<S: Kept>(
 pub(crate) fn cabac<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
-    coeffs: &mut Coeffs,
+    batch: &mut Batch,
     mut bits: Bits<'_>,
     (first, rows): (usize, &mut Rows<'_>),
 ) -> (usize, Result<(), Corrupt>) {
     if pic.mbaff {
-        return pairs::cabac::<S>(s, pic, coeffs, bits, (first, rows));
+        return pairs::cabac::<S>(s, pic, batch, bits, (first, rows));
     }
     let total = pic.mbs.len();
     bits.align();
@@ -276,21 +301,32 @@ pub(crate) fn cabac<S: Kept>(
                 return Err(Corrupt);
             }
             pic.enter(mb);
-            if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
-                skipped::<Raster<S>>(s, pic, mb);
+            let left = if s.kind != SliceKind::I && e.skip_flag(s, pic, mb)? {
+                let shape = skip_motion::<Raster<S>>(s, pic, mb);
                 e.no_qp_delta_skip();
-            } else if let Err(c) = macroblock(&mut e, s, pic, coeffs, mb) {
-                forget(pic, mb);
-                return Err(c);
-            }
+                Left::Skipped(shape)
+            } else {
+                let coeffs = batch.coeffs().ok_or(Corrupt)?;
+                match layer::read(&mut e, s, pic, coeffs, mb) {
+                    Ok(left) => left,
+                    Err(c) => {
+                        forget(pic, mb);
+                        return Err(c);
+                    }
+                }
+            };
+            let full = batch.push(mb, s.qp, left);
             mb += 1;
             if e.overrun() {
                 // The macroblock read past the slice's data: what it read there isn't its own,
                 // nor is an end_of_slice_flag read from there.
+                batch.run::<S>(s, pic, rows, true);
                 forget(pic, mb - 1);
                 return Err(Corrupt);
             }
-            rows.decoded(pic, mb - 1);
+            if full || ends_row(pic, mb - 1) {
+                batch.run::<S>(s, pic, rows, false);
+            }
             if e.end_of_slice()? {
                 return Ok(());
             }
@@ -300,5 +336,6 @@ pub(crate) fn cabac<S: Kept>(
             }
         }
     })();
+    batch.run::<S>(s, pic, rows, false);
     (mb - first, result)
 }

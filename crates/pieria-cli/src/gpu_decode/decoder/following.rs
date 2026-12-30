@@ -10,6 +10,7 @@ use pieria_subs::styles::YcbcrMatrix;
 use super::Decoder;
 use crate::Failure;
 use crate::gpu_decode::burn::{Burner, Script, Times, Timing, coding};
+use crate::gpu_decode::cpu::held::HeldSink;
 #[cfg(feature = "dolby-vision-5")]
 use crate::gpu_decode::dovi;
 use crate::gpu_decode::run::{Backend, Stopped};
@@ -110,6 +111,17 @@ impl Backend for Following<'_, '_> {
     }
     fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         self.decoder.finish(sink)
+    }
+    fn push_held(&mut self, unit: &[u8], sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.see_rpu(unit)? == Some(false) {
+            return Ok(());
+        }
+        self.take_in(unit)?;
+        self.decoder.push_held(unit, sink)
+    }
+    fn finish_held(&mut self, sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
+        self.decoder.finish_held(sink)
     }
 }
 

@@ -301,5 +301,23 @@ and in interpolation. The plan, in steps:
   prediction nor the deblocking filter searches for it; and the x86-64 filters are compiled for
   each block size, their rows checked once through a window (`simd/x86/rows.rs`), with the
   plain-Rust filters as twins as before.
+- **Macroblocks read ahead of their reconstruction** (decided 2026-12-29,
+  `docs/benchmarks/2026-12-29-h264-cpu-batches.md`): a slice in raster order reads up to 32
+  macroblocks, keeping each one's type, `QPY` and coefficients, then reconstructs them in the
+  order they were read (`slice/batch.rs`). The code that reads the syntax and the code that
+  predicts and transforms are each larger than a small processor's instruction cache, and one
+  macroblock at a time fetched both again for every macroblock: on a four-core x86-64 machine the
+  front end lost a tenth of the processor's slots to instruction cache misses, 2.5 times ffmpeg's.
+  Nothing the syntax needs comes from samples, and what reconstruction needs of a macroblock is in
+  the picture's grids but its `QPY` and coefficients. A batch ends with its row and with its
+  slice, and each macroblock is counted as decoded once its samples are there, so rows are
+  filtered and published at the same points and every thread count still gives the same frames. A
+  macroblock that read past its slice's data is reconstructed, then taken back, as before. MBAFF
+  frames are decoded pair by pair, as they were: batching them would have to keep each
+  macroblock's parity too, and wasn't tried. The price is 32 macroblocks' coefficients for each
+  thread, about 83 KiB, and about 1 % more instructions. A sink that only writes its frames has
+  `Frame::write_packed`, which writes NV12 or P010 from the picture as `write_planar` writes three
+  planes; `pieria gpu-decode` takes it, as copying each finished picture for it cost a tenth of
+  the cycles of decoding on that machine.
 
 Date: 2026-12-26
