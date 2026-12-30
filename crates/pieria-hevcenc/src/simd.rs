@@ -23,7 +23,7 @@
 //! - **Levels in the scan's order** ([`gathered`]), a sub-block at a time.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and of 10 ([`across_deep`], [`down_deep`]), and down again ([`down_again`]) of
-//!   16-bit numbers, on x86-64.
+//!   16-bit numbers.
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
@@ -287,9 +287,11 @@ pub(crate) fn inverse(at: Level, n: usize, depth: u32, block: &mut [i16], scratc
 
 /// Whether the interpolation kernels take a block `width` across: they go by eight columns, or
 /// by four.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn taken(width: usize, out: &[i16]) -> bool {
-    (width >= 8 || width == 4) && (out.len() / width).is_multiple_of(2)
+    // Those of x86-64 go down by two lines.
+    let whole = cfg!(target_arch = "aarch64") || (out.len() / width).is_multiple_of(2);
+    (width >= 8 || width == 4) && whole
 }
 
 /// [`inter::across_twin`] of samples of 8 bits with the instructions of `at`: each of `lines`
@@ -297,7 +299,7 @@ fn taken(width: usize, out: &[i16]) -> bool {
 #[inline(always)]
 pub(crate) fn across(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if width >= 8 || width == 4 => vector::across(lines, taps, width, out),
         _ => inter::across_twin(lines, taps, 0, width, out),
     }
@@ -308,7 +310,7 @@ pub(crate) fn across(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, 
 #[inline(always)]
 pub(crate) fn down(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_bytes(lines, taps, width, out),
         _ => inter::down_twin(lines, taps, 0, width, out),
     }
@@ -324,7 +326,7 @@ pub(crate) fn across_deep(
     out: &mut [i16],
 ) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if width >= 8 || width == 4 => vector::across_deep(lines, taps, width, out),
         _ => inter::across_twin(lines, taps, 2, width, out),
     }
@@ -340,7 +342,7 @@ pub(crate) fn down_deep(
     out: &mut [i16],
 ) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_deep(lines, taps, width, out),
         _ => inter::down_twin(lines, taps, 2, width, out),
     }
@@ -351,7 +353,7 @@ pub(crate) fn down_deep(
 #[inline(always)]
 pub(crate) fn down_again(at: Level, from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_again(from, taps, width, out),
         _ => inter::again_twin(from, taps, width, out),
     }

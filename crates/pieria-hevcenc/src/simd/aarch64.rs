@@ -11,6 +11,7 @@ use std::arch::aarch64::{
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
 
+mod interp;
 mod inverse;
 mod levels;
 mod offsets;
@@ -108,6 +109,36 @@ pub(super) fn gathered(lines: [&[i16; 4]; 4], scan: usize) -> ([i16; 16], u32) {
 #[inline(always)]
 pub(super) fn turn(n: usize, block: &mut [u16]) {
     neon!(turn_by(n, block));
+}
+
+/// [`crate::inter::across_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn across(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    neon!(interp::across(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on aarch64, for bytes.
+#[inline(always)]
+pub(super) fn down_bytes(lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    neon!(interp::down(lines, taps, width, out));
+}
+
+/// [`crate::inter::across_twin`] on aarch64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn across_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    neon!(interp::across_deep(lines, taps, width, out));
+}
+
+/// [`crate::inter::down_twin`] on aarch64, for samples of 10 bits.
+#[inline(always)]
+pub(super) fn down_deep(lines: &[&[u16]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    neon!(interp::down_deep(lines, taps, width, out));
+}
+
+/// [`crate::inter::again_twin`] on aarch64.
+#[inline(always)]
+pub(super) fn down_again(from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
+    neon!(interp::down_again(from, taps, width, out));
 }
 
 /// The first two of the three steps of the Hadamard transform of eight lines, lane by lane: what
