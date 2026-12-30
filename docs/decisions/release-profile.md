@@ -6,8 +6,8 @@ builds until 2026-12-29 (below).
 With that, MPEG-2 decoding on one thread is accepted as it stands against ffmpeg's `-threads 1`,
 though its wall time is still longer: 1.05 times ffmpeg's for 1080i on the desktop-class aarch64
 machine and 1.49 times on the low-power x86-64 one
-(`docs/benchmarks/2026-12-10-release-lto.md`). This is the one exception to `speed-and-memory.md`
-so far, and it covers one thread only. Two ways to close the gap were measured and are not
+(`docs/benchmarks/2026-12-10-release-lto.md`). This is the first exception to
+`speed-and-memory.md`, and it covers one thread only. Two ways to close the gap were measured and are not
 taken:
 
 - **Fused multiply-add in the inverse DCT,** about 10 % on aarch64 (`mpeg2-idct.md`). `simd.md`
