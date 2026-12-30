@@ -21,7 +21,7 @@ use super::picture::View;
 use super::reading::{Codec, Coded, HEVC_SPS, Opened, hevc_type, sub_layers};
 use crate::Failure;
 use crate::gpu_decode::Api;
-use crate::gpu_decode::cpu::deep;
+use crate::gpu_decode::cpu::{deep, free_threads};
 
 mod av1;
 mod engines;
@@ -196,6 +196,15 @@ impl Picker {
     }
 }
 
+/// The most threads H.264 decodes a `plan` on where the caller gives no count: more took memory, up to
+/// more than ffmpeg's, for little time (`docs/benchmarks/2026-12-28-stills-threads.md`).
+const fn most_h264(plan: Plan) -> usize {
+    match plan {
+        Plan::Keyframes { .. } => 3,
+        Plan::Window { .. } => 11,
+    }
+}
+
 /// Decodes what `plan` picks of `opened`'s video, handing each picture to `each`, through a
 /// GPU (`api` choosing the interface) or on the processor with `threads`: MPEG-2 and MPEG-4 Part 2 always, H.264,
 /// H.265 and AV1 as `api` and the machine say ([`crate::gpu_decode::cpu::chosen`]), and wherever
@@ -203,7 +212,8 @@ impl Picker {
 /// ([`crate::gpu_decode::vp9_choice::here`]). Without
 /// `threads`, MPEG-2 and MPEG-4 Part 2 take the processors free and the others what their decoders take by default
 /// (`pieria_h264::default_threads`, `pieria_hevc::default_threads`,
-/// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`). Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
+/// `pieria_av1dec::default_threads`, `pieria_vp9::default_threads`), H.264 at most [`most_h264`].
+/// Gives the decoder used: `vulkan`, `vaapi`, `nvdec` or `cpu`.
 /// Pictures `want` passes over may come to `each` or not.
 pub(crate) fn decode(
     opened: &Opened,
@@ -216,7 +226,7 @@ pub(crate) fn decode(
     let plan = plan.for_codec(opened.codec);
     let codec = match opened.codec {
         Codec::Mpeg2 => {
-            let threads = threads.unwrap_or_else(Threads::free);
+            let threads = threads.unwrap_or_else(free_threads);
             return mpeg2(opened, plan, threads, limits, (want, each)).map(|()| "cpu");
         }
         Codec::H264 => GpuCodec::H264,
@@ -225,6 +235,10 @@ pub(crate) fn decode(
         Codec::Vp9 => GpuCodec::Vp9,
         Codec::Mpeg4 => GpuCodec::Mpeg4,
     };
+    let threads = threads.or_else(|| {
+        let count = pieria_h264::default_threads().get().min(most_h264(plan));
+        (codec == GpuCodec::H264).then(|| Threads::new(count))
+    });
     let api = deep::settled(api, codec, None, opened.deep);
     let mut shown = 0;
     match gpu(

@@ -97,7 +97,8 @@ it always has. A host picks one of two counts, or its own:
   at most what `available_parallelism` offers (which follows the process's affinity and a
   container's quota), and at least 1: an idle machine gives the job every core, a busy one
   fewer, a full one 1. Where there is no `/proc`, it gives what `default()` does, until there is
-  a measurement for those systems. It reads files, with no `unsafe` code and no crate. The count
+  a measurement for those systems; MPEG-2 and MPEG-4 Part 2, which have one
+  (`docs/benchmarks/2026-12-28-stills-threads.md`), decode on what the processor offers up to 8 there. It reads files, with no `unsafe` code and no crate. The count
   is decided once, at the start: the workers a job starts stay for the job. H.264 decoded on the
   processor doesn't use `free()`: it takes what ffmpeg's H.264 decoder takes, one worker more
   than the processors `available_parallelism` offers, at most 16, and 1 on one processor,
@@ -105,6 +106,8 @@ it always has. A host picks one of two counts, or its own:
   `docs/observations/h264-threads.md`): in `decode`, and in `gpu-decode`, `transcode`,
   `trickplay` and `black-frames` wherever they decode it on the processor (`--api cpu`, or
   `auto` on a machine with no GPU interface); with `--threads` it takes the count given.
+  `trickplay`, which decodes keyframes alone, takes at most 3 of them and `black-frames` at most 11, as
+  more held memory for little time (`docs/benchmarks/2026-12-28-stills-threads.md`).
   `pieria_hevc::default_threads` gives the same count for HEVC, which ffmpeg's HEVC decoder
   takes too (`docs/observations/hevc-threads.md`), wherever those commands but `decode` decode
   it on the processor (`hevc-cpu-path.md`).
