@@ -297,10 +297,10 @@ Pieria already has, with no codec of its own:
     It needs `--encoder cpu` and `--codec h265`: no other encoder here has such a mode, and `auto`
     would take a GPU's. It takes more time than a rate does for the same pictures.
   - `--speed live` (Decided 2026-12-30) has H.265 made as fast as it is played on a slow processor,
-    for a fifth to a third more bits at the same quality (`hevc-cpu-encoder.md`). It needs
-    `--encoder cpu`, `--codec h265` and `--bitrate`. Without it, or with `--speed usual`, streams
-    are what they were: a host that knows somebody waits for the pictures asks for it, as the
-    command can't tell.
+    for about a tenth more bits at the same VMAF, and twice that at 1920x1080
+    (`hevc-cpu-encoder.md`). It needs `--encoder cpu`, `--codec h265` and `--bitrate`. Without it,
+    or with `--speed usual`, streams are what they were: a host that knows somebody waits for the
+    pictures asks for it, as the command can't tell.
   - **A whole file's key pictures are at most six seconds apart, counted from the last one** (Decided
     2026-12-28, for H.265). Its encoder starts a new scene with a key picture, except at a constant
     quantiser. Asking for one every six seconds on the clock besides gave a film clip 13 where 10

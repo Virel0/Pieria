@@ -337,6 +337,39 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   as often as at a constant quality: 3.6 and 3.0 % fewer for 13 %. Levels chosen only once a
   block's way is: half the gain by VMAF for 40 % of the time. Stricter limits on the intra modes
   coded in full: 1 % of the instructions for 0.3 to 0.8 % more bits by SSIM.
+- **A stream can be made as fast as it is played, where that is asked for** (Decided 2026-12-30).
+  Decision: `Speed::Live`, `--speed live` in `pieria transcode`, for a stream held to a bit rate.
+  Why: on four slow cores the usual speed takes about three times the playing time at 1920x1080,
+  and all four were already 99 % busy, so only less work would do. Its streams have to beat libx265
+  `ultrafast` at the same bits by VMAF and by SSIM, which is what a host would run there. What it
+  does otherwise:
+  - The first two merge candidates and at most one vector a list, or both lists' mean, are weighed
+    by what they leave after a Hadamard transform. The best of these alone is coded in full.
+  - A vector is looked for from a few starts, the look ahead's among them, by steps of one sample.
+    The sums of differences around the best place say which quarter sample to take, and with time
+    to spare a few around that are tried.
+  - A block may be intra only where the look ahead has the picture before leave at least 60 % of
+    what the samples around it do. One mode is coded in full.
+  - Predicted pictures have units of 16 and up, and of 32 and up where the picture before predicts
+    much of the picture badly: such pictures take the longest and gain the least by small units.
+  - B pictures have no sample adaptive offsets. That gains 3 % by VMAF at 1920x1080 and costs 3 %
+    by SSIM.
+  - Past a picture's bits blocks are coded as usual. A prediction is all they get, and one block of
+    64 in a picture after a scene cut was wrong by a mean square of 2,204 without that.
+- **How much a live stream leaves out goes by what there is to do a second:** its luma samples,
+  and ten for each bit. From 13 million up to 110 million it goes from most care to least. One set
+  of limits for all sizes was right at 1920x1080 and 6 Mbit/s, but left an excerpt of fast motion at
+  1280x544 behind `ultrafast` by 4 % with time to spare. Five for each bit, from 30 million up, had
+  a job to 1280x720 take 0.96 of the playing time, more than one at 1920x1080. From 10 million up
+  it left time unused at 1920x1080 and 3 to 4 Mbit/s, where two excerpts were behind by SSIM, by up
+  to 2.5 %. The rule knows nothing of the machine, so the stream stays the same everywhere.
+- **Tried for live streams and left out,** in bits by VMAF and SSIM over three excerpts at
+  1920x1080, 3 to 9 Mbit/s, beside a mode that is 28.0 and 26.8 % ahead of `ultrafast`. Dead zones
+  in place of chosen levels: 11 % fewer instructions, but only 5.4 and 20.6 % ahead, and 12 %
+  behind on one. Units of 16 in every picture: 31.3 and 32.4 % ahead for a third more
+  instructions, more than there is time for. Three merge candidates: 0.1 and 0.8 points for 4 %.
+  Intra tried everywhere: 0.6 and 1.8 points for 4 %. Two intra modes in full in key pictures:
+  nothing by VMAF and 0.2 points by SSIM for 3 %.
 - **Not there yet, of what a rate needs:** runs of B pictures chosen by content. A fade to black
   ends 7 to 9 % under its rate, as black takes no bits at any quantiser. With a buffer of one
   second the hardest clips run it empty, as they did, and as libx265's do. Clips that
@@ -388,7 +421,12 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   wall time to a rate, and as long as it at 1920x816 and 8 Mbit/s, so the speed rule is met with
   no room there. At a constant quantiser and 1280x544 it takes 0.68 to 0.81 times
   (`docs/benchmarks/2026-12-28-hevc-cpu-encoder-speed-two.md`). The whole job through
-  `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`.
+  `pieria transcode` is in `docs/benchmarks/2026-12-28-hevc-transcode.md`. A live stream
+  (`docs/benchmarks/2026-12-30-hevc-cpu-encoder-live.md`) takes 26.5 and 32.6 % fewer bits than
+  libx265 `ultrafast` by VMAF and SSIM on the twelve excerpts it was tuned on, 28.9 and 32.9 % on
+  twelve others, and is ahead by both on every one. On six more at 1920x1080 it is 0.8 % behind on
+  one, by SSIM. The whole job at 1920x1080 takes 0.62 to 0.77
+  of the playing time on the low-power machine at 3 to 6 Mbit/s and 8 bits, and 0.80 to 0.91 at 10.
 - **The excerpt from 700 seconds is 14 % worse than libx265 because of a scene cut** at its
   eighth picture. libx265 codes a key picture there and this encoder a P picture three steps
   coarser, which every picture after is predicted from. On that excerpt libx265 itself takes
