@@ -15,7 +15,7 @@ use pieria_scale::Turn;
 use pieria_gpu::decode::Codec;
 
 use super::audio::{self, Become, Copying, Queue, Run};
-use super::encoders::{MOST_PICTURES, VideoCodec};
+use super::encoders::{Choice, MOST_PICTURES, VideoCodec};
 use super::options::{Format, Options};
 use super::unsupported;
 use crate::cut::Cut;
@@ -361,11 +361,12 @@ impl Plan {
 /// whatever the file says of its length, but for what an MP4's edit list leaves out
 /// ([`super::video::shown`]).
 ///
-/// An AV1 call takes at most 128 pictures (`pieria_gpu::encode::av1::MOST_FRAMES`), each within
-/// 127 of its key frame: a longer segment gets another key frame part way, as one past
+/// An AV1 call of Vulkan Video's takes at most 128 pictures (`pieria_gpu::encode::av1::MOST_FRAMES`),
+/// each within 127 of its key frame: a longer segment gets another key frame part way, as one past
 /// [`MOST_PICTURES`] does.
 pub(crate) fn plan(o: &Options, frame_rate: [u32; 2]) -> Plan {
-    let most = if o.encoder.codec == VideoCodec::Av1 {
+    let vulkan = (VideoCodec::Av1, Choice::Vulkan);
+    let most = if (o.encoder.codec, o.encoder.choice) == vulkan {
         pieria_gpu::encode::av1::MOST_FRAMES
     } else {
         MOST_PICTURES

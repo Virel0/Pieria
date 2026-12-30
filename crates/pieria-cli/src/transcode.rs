@@ -75,12 +75,13 @@
 //! decoding on the processor on the GPU `--device` numbers, or else the first that lists
 //! encoding of the codec and opens for the settings, settled before decoding starts; `vaapi`,
 //! `vulkan` and `nvenc` one alone (NVENC's preset is
-//! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits and H.265 at 8 or 10
+//! `--preset`, P4 by default). `cpu` is the processor's, for H.264 at 8 bits and H.265 and AV1 at 8 or 10
 //! ([`encode::processor`]), which `auto` takes where no GPU's is usable. What decodes on the
 //! processor for it is scaled, changed from 10 bits to 8, given another matrix and burned into there
 //! too, and tone-mapped there where no Vulkan GPU is. `--bitrate` (bits per second, or with `k` or `M`) is VBR unless
-//! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) only through Vulkan
-//! Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp` the quantizer index;
+//! `--rate-control cbr`; without it, QP 23 or `--qp`. AV1 (`--codec av1`) goes to the
+//! processor, or through Vulkan Video with `--encoder vulkan`, in fMP4, MP4 or Matroska, its `--qp`
+//! the quantizer index (from 1 on the processor);
 //! without `--qp` or `--bitrate`, VBR at a quarter of the bitrate the level of its picture's size
 //! and rate allows (3 Mbit/s at 1080p30, level 4.0).
 //!

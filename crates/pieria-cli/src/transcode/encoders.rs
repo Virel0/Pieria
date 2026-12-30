@@ -31,8 +31,8 @@ pub(crate) const MOST_PICTURES: u32 = 1 << 15;
 pub(crate) enum VideoCodec {
     H264,
     H265,
-    /// AV1, through Vulkan Video only, and only when `--encoder vulkan` asks: `auto` doesn't
-    /// choose it until it has been proven in use (`docs/decisions/vulkan-av1-encode.md`).
+    /// AV1, on the processor, or through Vulkan Video only when `--encoder vulkan` asks: `auto`
+    /// doesn't choose that until it has been proven in use (`docs/decisions/vulkan-av1-encode.md`).
     Av1,
 }
 
@@ -54,7 +54,7 @@ pub(crate) enum Choice {
     Vulkan,
     Vaapi,
     Nvenc,
-    /// The processor, for H.264 at 8 bits and H.265 at 8 or 10.
+    /// The processor, for H.264 at 8 bits and H.265 and AV1 at 8 or 10.
     Cpu,
 }
 
@@ -215,8 +215,8 @@ fn nvenc_codec(codec: VideoCodec, depth: u8) -> Option<pieria_nvenc::Codec> {
     }
 }
 
-/// Vulkan Video's encoder, on `gpu` once opened: H.264 at 8 bits, or AV1 at 8 or 10 bits (which
-/// the options take only with `--encoder vulkan`).
+/// Vulkan Video's encoder, on `gpu` once opened: H.264 at 8 bits, or AV1 at 8 or 10 bits
+/// where `--encoder vulkan` names it.
 fn open_vulkan<'g>(
     gpu: &'g mut Option<Gpu>,
     wanted: &Wanted,
@@ -224,6 +224,11 @@ fn open_vulkan<'g>(
     device: Option<usize>,
 ) -> Result<Box<dyn VideoEncoder + 'g>, Failure> {
     let codec = vulkan_codec(wanted.codec, shape.depth)?;
+    if (wanted.codec, wanted.choice) == (VideoCodec::Av1, Choice::Auto) {
+        return Err(unsupported(
+            "AV1 through Vulkan Video takes --encoder vulkan",
+        ));
+    }
     let limits = Limits::default();
     let gpu = match gpu {
         Some(gpu) => gpu,

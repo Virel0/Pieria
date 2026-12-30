@@ -267,10 +267,11 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
     if o.depth == Some(10) && o.encoder.codec == VideoCodec::H264 {
         return None;
     }
-    // AV1 only through Vulkan Video, named: `auto` doesn't choose it until it has been proven
-    // in use. MPEG-TS segments carry H.264 and H.265 only.
+    // AV1 on the processor, which `auto` takes, or through Vulkan Video, named: `auto` doesn't
+    // choose that until it has been proven in use. MPEG-TS segments carry H.264 and H.265 only.
     let av1 = o.encoder.codec == VideoCodec::Av1;
-    if av1 && (o.encoder.choice != Choice::Vulkan || o.format() == Format::Ts) {
+    let other = matches!(o.encoder.choice, Choice::Vaapi | Choice::Nvenc);
+    if av1 && (other || o.format() == Format::Ts) {
         return None;
     }
     // Fonts and a subtitle stream are for subtitles only.

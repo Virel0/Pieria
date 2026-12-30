@@ -118,6 +118,9 @@ it always has. A host picks one of two counts, or its own:
   most 12 (decided 2026-12-29; 8 before), and 8 in `trickplay` and `black-frames`
   (`vp9-cpu-path.md`). `pieria_vp8::default_threads` gives VP8's, always on the processor, at
   most 14 (`vp8-decoder.md`).
+  `pieria_av1enc::default_threads` is what `transcode` encodes AV1 on: the processors
+  `available_parallelism` offers, at most 12, as the H.264 and H.265 encoders take
+  (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`).
 
   **Priority is the host's to set,** as only the host knows whether someone is waiting for the
   job. A host runs background jobs (scans, loudness, conversions) at the lowest priority

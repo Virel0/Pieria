@@ -1,4 +1,4 @@
-//! Encoding H.264 and H.265 on the processor ([`codecs`]): one encoder for the whole run, which
+//! Encoding H.264, H.265 and AV1 on the processor ([`codecs`]): one encoder for the whole run, which
 //! never stops at a segment's end. A segment's first picture is asked for as a key picture, and
 //! what comes out is cut there: the encoder's pictures come in coding order, B pictures after the
 //! one shown after them, and none is predicted across a key picture, so all of a segment's come
@@ -20,8 +20,9 @@ use crate::transcode::encoders::{Choice, Shape, Wanted};
 use crate::transcode::setup::WHOLE_KEYFRAMES_NS;
 use crate::{Failure, failure};
 pub(crate) use codecs::encodes;
-use codecs::{Coded, Codes, REORDERED, Settings};
+use codecs::{Coded, Codes, Settings};
 
+mod av1;
 mod codecs;
 
 /// Whether `--encoder auto` may take the processor where no GPU's encoder is usable: for what it
@@ -68,7 +69,8 @@ pub(super) fn encode_all<'a>(
     settings.describe(described);
     let by = ("cpu", "processor".to_owned());
     let whole = encoding.last.is_none();
-    let writing = Writing::new(encoding, by, (shape, REORDERED)).describing(described, None);
+    let writing =
+        Writing::new(encoding, by, (shape, settings.reordered())).describing(described, None);
     written(writing, first.ns, |last, parts| {
         let mut cut = Cut::new(parts, shape.gop, whole);
         // The run's own failure comes inside: the encoder's are all it can end with itself.
@@ -244,8 +246,11 @@ impl<'a> Cut<'a> {
         }
     }
 
-    /// Takes what `encoder` has done, and hands on the parts that are whole.
+    /// Takes what `encoder` has done, and hands on the parts that are whole: first one whose last
+    /// picture was coded before it was known to be the last, as a picture of the next one's may be
+    /// coded already.
     fn take(&mut self, encoder: &mut dyn Codes) -> Result<(), Failure> {
+        self.hand_on();
         while let Some(coded) = encoder.take() {
             self.picture(coded)?;
             self.hand_on();
