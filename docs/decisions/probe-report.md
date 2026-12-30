@@ -72,7 +72,10 @@ video's come from the same header, which has no extension after it (`docs/observ
 from H.264's VUI where its bitstream restriction gives it, from HEVC's sequence parameter set,
 and from MPEG-2's low delay flag as observed. H.264 without the restriction has none where the
 profile is all-intra (E.2.1) or the order count follows decoding (type 2, 8.2.1.3); else it's
-unknown, where ffprobe gives a count ffmpeg works out by decoding.
+unknown, where ffprobe gives a count ffmpeg works out by decoding. H.264 is interlaced where its
+sequence may hold fields and its first picture is shown as fields: by the picture's timing message, or
+without one by what clause D.2.3 infers from it. A sequence coded as frames or fields by the macroblock
+pair that says nothing is taken as interlaced, as ffprobe takes it.
 A video stream's parameter sets are in the stream only where its configuration record holds
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the

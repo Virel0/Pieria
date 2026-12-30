@@ -149,6 +149,11 @@ def later(kind):
         wrong = []
         for name in whole:
             one, two = late.get(name, []), whole[name]
+            # What was stored after the keyframe but is shown well before it, ahead of a gap, is only
+            # in the run from the start.
+            if one:
+                first = shown(one)[0] - 0.5
+                two = [p for p in two if (media.seconds(p, "pts_time") or 0) > first]
             if len(one) != len(two):
                 wrong.append(f"{name}: {len(one)} packets, from the start {len(two)}")
             off = [abs(a - b) for a, b in zip(shown(one), shown(two))]

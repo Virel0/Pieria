@@ -205,9 +205,7 @@ pub(crate) fn parameter_set(
     let mut units = units.iter().flat_map(|data| nal::annex_b(data));
     match codec {
         // NAL unit types 7 and 33: H.264's and HEVC's sequence parameter sets.
-        Codec::H264 => units
-            .find(|u| u.first().is_some_and(|h| h & 0x1F == 7))
-            .and_then(video::h264_sps),
+        Codec::H264 => video::h264_units(units),
         Codec::Hevc => units
             .find(|u| u.first().is_some_and(|h| (h >> 1) & 0x3F == 33))
             .and_then(video::hevc_sps),

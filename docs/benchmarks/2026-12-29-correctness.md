@@ -51,6 +51,10 @@ Since then:
   the end, which no file here has, was shown too.
 - H.264 from the processor's encoder didn't say what its colours are, so full-range video and BT.709
   at small sizes were shown wrong from a transport stream (SSIM 0.948 against 0.991).
+- Film in H.264 coded as a sequence that may hold fields was reported interlaced, and so might be
+  deinterlaced for nothing. The first picture tells now: of 160 H.264 conformance streams whose first
+  picture ffprobe shows, 157 agree, and the other three give a frame's two fields different times,
+  which makes them fields (H.264, D.2.3).
 
 ## Open
 
@@ -59,24 +63,13 @@ By how much a viewer would notice:
 1. **Rotated video is transcoded unturned.** The probe doesn't report a display matrix and the
    transcoder ignores it, so a phone's upright video comes out on its side. ffmpeg turns it.
    Variants `h264-rotated-90.mp4`, `h264-rotated-180.mp4`, `h264-rotated-90.mkv`, `h264-flipped.mov`.
-2. **Copies of an MP4 cut at its start** place the pictures by the edit's exact time and keep the
-   sound before it; ffmpeg starts at the nearest picture, 33 ms apart in the test file, and drops
-   that sound. Variants `film-h264.mp4`, `film-hevc.mp4`, `h264-edit-cut.mp4`, `h264-negative.mp4`.
-3. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
+2. **Damaged H.264 looks worse than from ffmpeg:** each macroblock lost is copied from the same place
    in the last reference picture, which shows where things move. 47 of 96 pictures differ, at a PSNR
    of 25 dB. Variant `h264-damaged.mkv`; H.264 and MPEG-2 in the other damaged files differ less.
-4. **Sound copied from a point after a gap in a Matroska file** is 4 packets short and up to 1.09 s
-   off the copy from the start, as its times are counted on across the gap. Variant `h264-gap.mkv`,
-   job `copy after a seek`.
-5. **HE-AACv2 is mono after a seek** until the next parametric stereo header, up to about a second in
-   the test file. Variant `heaacv2.m4a`, job `sound from 1.7 s`.
-6. **Interlacing is told from the sequence header alone:** progressive film in H.264 coded as
-   interlaced is reported interlaced, and may be deinterlaced for nothing. ffprobe looks at the
-   pictures. Variant `h264-fake-interlaced.mkv`.
-7. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
+3. **Files cut short** lose their last, partial frame of MP3, AC-3 or MPEG-4 Part 2, which ffmpeg
    decodes in part: 26 to 40 ms. A cut fragmented MP4 is reported as long as what it holds, 2.7 s,
    where ffprobe gives the length its header states, 4.1 s.
-8. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
+4. **Small ones:** copying an M4A file into Matroska leaves its cover out; the probe doesn't give an
    AVI file's title; sound from a program stream cut midway starts one AC-3 frame earlier; damaged MP3
    decodes the same, but its loud errors are clipped otherwise by the encoders.
 
@@ -102,6 +95,18 @@ ffmpeg is the odd one in these:
 
 Neither is wrong in these:
 
+- **Copies of an MP4 cut at its start without encoding** hold the pictures from the keyframe before the
+  cut, in both, as the pictures after it need them. Pieria keeps the sound that goes with those
+  pictures; ffmpeg keeps its last second and leaves the first 2.6 s of a film clip silent. Pieria
+  places pictures by the time the file's edit gives them; ffmpeg moves the first one after the cut to
+  0, and in the test file every picture 33 ms ahead of its sound. Variants `film-h264.mp4`,
+  `film-hevc.mp4` and `h264-edit-cut.mp4`.
+- **HE-AACv2 is mono after a seek** until the next parametric stereo header, in both: over seven
+  starting points in one file for 0 to 0.84 s from Pieria, and 0.84 to over 1.6 s from ffmpeg. The
+  comparison finds them apart in between. Variant `heaacv2.m4a`, job `sound from 1.7 s`.
+- **Sound stored after a keyframe but from before a gap in the file** is in that keyframe's segment in
+  a copy from the start, as in ffmpeg's, and not in one that starts there: it's over a second before
+  what is shown. Variant `h264-gap.mkv`.
 - **HE-AAC after a seek** matches to 35 dB: where its noise sequence is depends on the frame decoding
   started at.
 - **MP3 cut from the middle of a stream:** its first two or three frames need bits from frames that
