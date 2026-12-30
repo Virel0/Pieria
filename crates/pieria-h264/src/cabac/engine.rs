@@ -27,6 +27,9 @@ struct Tables {
     /// picking one of the two picks the state to keep and the bin decoded together. The rows
     /// past 127 are there as `lps`'s are.
     next: [[u16; 2]; 256],
+    /// How far up a `codIRange` moves to be 256 or more ([`shift_of`]).
+    #[cfg(target_arch = "x86_64")]
+    shift: [u8; 512],
 }
 
 /// The tables.
@@ -51,8 +54,42 @@ static TABLES: Tables = {
         ];
         s += 1;
     }
-    Tables { lps, next }
+    #[cfg(target_arch = "x86_64")]
+    let shift = {
+        let mut shift = [0; 512];
+        let mut range = 0;
+        while range < 512 {
+            shift[range] = shift_worked_out(range as u32) as u8;
+            range += 1;
+        }
+        shift
+    };
+    Tables {
+        lps,
+        next,
+        #[cfg(target_arch = "x86_64")]
+        shift,
+    }
 };
+
+/// The shift that takes `range`, from 2 to 510, to 256 or more: 0 to 7.
+#[inline(always)]
+const fn shift_worked_out(range: u32) -> u32 {
+    range.leading_zeros().wrapping_sub(23) & 7
+}
+
+/// [`shift_worked_out`] from a table where counting zeros takes three instructions more, as on
+/// x86-64 without an instruction for it, and every bin waits for the shift of the one before.
+#[inline(always)]
+fn shift_of(range: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    return TABLES
+        .shift
+        .get(range as usize & 511)
+        .map_or(0, |&s| u32::from(s));
+    #[cfg(not(target_arch = "x86_64"))]
+    shift_worked_out(range)
+}
 
 /// Where `codIOffset` sits in `offset`: below it are at most `LEAST_HELD - 1 + WORD` bits read
 /// ahead, and above it at most 9.
@@ -86,7 +123,7 @@ impl Engine<'_> {
     /// bits into `codIOffset`. `codIRange` is from 2 to 510, so the shift is 0 to 7.
     #[inline(always)]
     pub(super) fn renorm(&mut self) {
-        let shift = self.range.leading_zeros().wrapping_sub(23) & 7;
+        let shift = shift_of(self.range);
         self.range <<= shift;
         self.offset <<= shift;
         self.held = self.held.wrapping_sub(shift);
@@ -149,5 +186,19 @@ impl Engine<'_> {
             v += u32::from(self.bypass()) << k;
         }
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_range_moves_up_to_256_or_more() {
+        for range in 2..=510u32 {
+            let want = (0..8).find(|s| range << s >= 256);
+            assert_eq!(Some(shift_of(range)), want, "{range}");
+            assert_eq!(Some(shift_worked_out(range)), want, "{range}");
+        }
     }
 }
