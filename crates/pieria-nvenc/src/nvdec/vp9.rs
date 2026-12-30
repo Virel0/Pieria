@@ -224,6 +224,7 @@ impl Session {
         self.nvdec.decode(&Submission {
             slot: job.slot,
             macroblocks: p.macroblocks,
+            field: None,
             reference: p.reference,
             intra: p.intra,
             bitstream: &job.bitstream,

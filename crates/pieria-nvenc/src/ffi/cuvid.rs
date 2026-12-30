@@ -38,13 +38,16 @@ use std::mem::{align_of, offset_of, size_of};
 
 mod h264;
 mod hevc;
+mod mpeg2;
 mod vp9;
 
 pub(crate) use h264::{H264_DPB, H264DpbEntry, H264PicParams};
 pub(crate) use hevc::{HEVC_CURRENT, HEVC_REFERENCES, HEVC_TILES, HevcPicParams};
+pub(crate) use mpeg2::Mpeg2PicParams;
 pub(crate) use vp9::{VP9_FRAME_BITS, VP9_SEGMENT_BITS, Vp9PicParams};
 
 // cudaVideoCodec.
+pub(crate) const CODEC_MPEG2: u32 = 1;
 pub(crate) const CODEC_VC1: u32 = 3;
 pub(crate) const CODEC_H264: u32 = 4;
 pub(crate) const CODEC_HEVC: u32 = 8;
@@ -251,6 +254,7 @@ pub(crate) union CodecSpecific {
     pub vp9: Vp9PicParams,
     pub h264: H264PicParams,
     pub hevc: HevcPicParams,
+    pub mpeg2: Mpeg2PicParams,
     pub reserved: [u32; 1024],
 }
 
@@ -428,6 +432,8 @@ const _: () = {
     assert!(offset_of!(Vc1PicParams, panscan_flag) == 72);
     assert!(offset_of!(Vc1PicParams, rangeredfrm) == 128);
     assert!(size_of::<PicParams>() == 4280 && align_of::<PicParams>() == 8);
+    assert!(offset_of!(PicParams, field_pic_flag) == 12);
+    assert!(offset_of!(PicParams, second_field) == 20);
     assert!(offset_of!(PicParams, bitstream_data) == 32);
     assert!(offset_of!(PicParams, slice_data_offsets) == 48);
     assert!(offset_of!(PicParams, ref_pic_flag) == 56);

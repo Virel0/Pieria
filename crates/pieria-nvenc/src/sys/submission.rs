@@ -1,7 +1,8 @@
 //! What a picture is handed to NVDEC with.
 
 use crate::ffi::cuvid::{
-    Av1PicParams, CodecSpecific, H264PicParams, HevcPicParams, Vc1PicParams, Vp9PicParams,
+    Av1PicParams, CodecSpecific, H264PicParams, HevcPicParams, Mpeg2PicParams, Vc1PicParams,
+    Vp9PicParams,
 };
 use crate::nvdec::{starts_inside, tiles_inside};
 
@@ -11,6 +12,8 @@ pub(crate) struct Submission<'a> {
     pub(crate) slot: u8,
     /// The frame's width and height in macroblocks (`PicWidthInMbs`, `FrameHeightInMbs`).
     pub(crate) macroblocks: [u32; 2],
+    /// Which field of the frame it is, or none for a whole one.
+    pub(crate) field: Option<Field>,
     /// Whether it is kept as a reference, and whether it is intra coded.
     pub(crate) reference: bool,
     pub(crate) intra: bool,
@@ -23,6 +26,15 @@ pub(crate) struct Submission<'a> {
     pub(crate) codec: Params,
 }
 
+/// A field picture's place in its frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Field {
+    /// Whether it is the bottom field.
+    pub(crate) bottom: bool,
+    /// Whether the frame's other field was decoded before it.
+    pub(crate) second: bool,
+}
+
 /// The codec's picture parameters.
 pub(crate) enum Params {
     Av1(Box<Av1PicParams>),
@@ -30,6 +42,7 @@ pub(crate) enum Params {
     Vp9(Box<Vp9PicParams>),
     H264(Box<H264PicParams>),
     Hevc(Box<HevcPicParams>),
+    Mpeg2(Box<Mpeg2PicParams>),
 }
 
 impl Submission<'_> {
@@ -38,9 +51,11 @@ impl Submission<'_> {
         let length = self.bitstream.len();
         match self.codec {
             Params::Av1(_) => tiles_inside(self.offsets, self.slices, length),
-            Params::Vc1(_) | Params::Vp9(_) | Params::H264(_) | Params::Hevc(_) => {
-                starts_inside(self.offsets, self.slices, length)
-            }
+            Params::Vc1(_)
+            | Params::Vp9(_)
+            | Params::H264(_)
+            | Params::Hevc(_)
+            | Params::Mpeg2(_) => starts_inside(self.offsets, self.slices, length),
         }
     }
 }
@@ -57,6 +72,7 @@ impl Params {
             Self::Vp9(vp9) => codec.vp9 = **vp9,
             Self::H264(h264) => codec.h264 = **h264,
             Self::Hevc(hevc) => codec.hevc = **hevc,
+            Self::Mpeg2(mpeg2) => codec.mpeg2 = **mpeg2,
         }
         codec
     }

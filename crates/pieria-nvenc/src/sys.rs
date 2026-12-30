@@ -33,7 +33,7 @@ pub(crate) use encode::Session;
 pub(crate) use nvdec::{Nvdec, Target, libraries_load};
 pub use picture::GpuPicture;
 pub(crate) use picture::changed;
-pub(crate) use submission::{Params, Submission};
+pub(crate) use submission::{Field, Params, Submission};
 
 const CUDA_LIBRARY: &str = "libcuda.so.1";
 const NVENC_LIBRARY: &str = "libnvidia-encode.so.1";

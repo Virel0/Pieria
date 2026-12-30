@@ -64,3 +64,10 @@ python3 fill-gap.py ../../../pieria-vaapi/tests/files/h264-gaps-176x144.h264 fil
 ffmpeg -hide_banner -loglevel error -i filled.h264 -fps_mode passthrough -pix_fmt nv12 \
   -f framehash -hash crc32 - | awk -F', *' '!/^#/ { print $NF }' | sed 5,7d > h264-gaps-filled-176x144.crc
 rm filled.h264
+
+# `pieria-cli`'s MPEG-2 test streams, taken out of Matroska: open groups of pictures, and interlaced
+# frames.
+for name in open-gop interlaced; do
+  ffmpeg -hide_banner -loglevel error -y -bitexact -i "../../../pieria-cli/tests/files/mpeg2-$name-176x144.mkv" \
+    -c copy -f mpeg2video "mpeg2-$name-176x144.m2v"
+done

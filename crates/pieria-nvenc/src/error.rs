@@ -47,6 +47,8 @@ pub enum Error {
     },
     /// A size went past the [`Limits`](pieria_core::Limits).
     Limit(pieria_core::Error),
+    /// The stream breaks a rule its headers must keep, and can't be gone on with (MPEG-2's).
+    Stream(pieria_core::Error),
     /// Decoding stopped: the stream isn't one NVDEC decodes here, the driver reported a frame it
     /// failed to decode, or as `pieria-gpu`'s decoders stop.
     Decode(DecodeError),
@@ -91,6 +93,7 @@ impl fmt::Display for Error {
                 found: [width, height],
             } => write!(f, "pictures of {width}x{height}, not {w}x{h} as said"),
             Self::Limit(e) => write!(f, "past Pieria's limits: {e}"),
+            Self::Stream(e) => e.fmt(f),
             Self::Decode(e) => e.fmt(f),
         }
     }
