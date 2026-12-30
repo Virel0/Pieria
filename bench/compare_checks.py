@@ -265,7 +265,9 @@ def encoded(scored):
             note += f"; the file holds {held}"
             same = same and one["nb_read_packets"] == held
         if scored:
-            ours.scores, theirs.scores = (scores(tools, file, p, one) for p in (mine, other))
+            # Once for a run of ours, however many of ffmpeg's variants it's checked against.
+            ours.scores = ours.scores or scores(tools, file, mine, one)
+            theirs.scores = scores(tools, file, other, one)
             for key, form in (("ssim", ".4f"), ("vmaf", ".2f")):
                 if key in ours.scores and key in theirs.scores:
                     note += (f"; {key.upper()} {ours.scores[key]:{form}}, "
