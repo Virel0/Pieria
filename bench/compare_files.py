@@ -73,6 +73,8 @@ def recipes(film, out):
                       "96", "-svtav1-params", "film-grain=0", *ac3]
     yield "vp9.webm", [*video, *wide, "-c:v", "libvpx-vp9", "-b:v", "5M", "-deadline", "realtime",
                        "-cpu-used", "6", "-row-mt", "1", "-g", "96", "-ac", "2", "-c:a", "libopus"]
+    yield "vp8.webm", [*video, *wide, "-c:v", "libvpx", "-b:v", "8M", "-deadline", "realtime",
+                       "-cpu-used", "4", "-g", "96", "-ac", "2", "-c:a", "libopus"]
     yield "mpeg2.mpg", [*video, "-vf", "scale=720:480,setdar=16/9,format=yuv420p", "-r",
                         "30000/1001", "-c:v", "mpeg2video", "-b:v", "6M", "-maxrate", "8M",
                         "-bufsize", "1835k", "-g", "15", "-bf", "2", *ac3, "-f", "vob"]
