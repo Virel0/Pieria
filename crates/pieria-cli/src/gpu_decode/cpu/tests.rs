@@ -16,6 +16,7 @@ use crate::testing::h264::refused_part_way;
 
 mod av1;
 mod hevc;
+mod mpeg4;
 mod ten_bits;
 mod vp8;
 mod vp9;

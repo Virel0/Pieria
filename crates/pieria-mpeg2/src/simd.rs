@@ -5,7 +5,8 @@
 //!
 //! The only `unsafe` here and in the modules for each processor is calling a function compiled
 //! for some instructions, right after checking at run time that the processor has them (SSE4.1
-//! on x86-64, NEON on aarch64), loading from an array of the length loaded, and in [`rows`],
+//! on x86-64, NEON on aarch64), loading from an array of the length loaded and storing past the
+//! caches to one, asking for a sample ahead of time, and in [`rows`],
 //! the one checked type that reads and writes lines of a plane where they lie. The functions
 //! take arrays, slices and integers, never pointers.
 //!
@@ -22,12 +23,15 @@
 //!   twin, `crate::predict::width`.
 //! - **Quarter-sample predictions** of MPEG-4 Part 2 ([`quarter`]): the eight taps' products and
 //!   their sum in 16 bits, which no sum of them passes, eight half samples at a time.
+//! - **Samples past the caches** ([`stream`]): whole cache lines of a block put together elsewhere,
+//!   with stores the caches don't keep, and a fence after the block.
+//! - **Samples asked for ahead of time** ([`fetch`]): a hint, which has no twin.
 //! - **Rounding a sum** to an integer, halves to even, by the processor's rounding instruction,
 //!   which gives the integer the twin's adding and taking away 1.5 × 2^23 gives.
 
 use crate::block::Block;
 use crate::idct;
-use crate::predict::{Target, View};
+use crate::predict::{Halves, Planes, PlanesMut, Target, View};
 use crate::quarter::Quarter;
 
 #[cfg(target_arch = "aarch64")]
@@ -182,6 +186,20 @@ pub(crate) fn lines_pair<const DOWN: bool>(
     crate::predict::width::<8, DOWN>(src[1], x, y, flags, cr);
 }
 
+/// The prediction of a whole macroblock's three blocks, where its planes hold every sample it may
+/// read, and whether they do: [`crate::predict::macroblock`], with wider instructions where this
+/// processor has them.
+#[inline]
+pub fn macroblock(src: &Planes<'_>, by: Halves, to: &mut PlanesMut<'_>) -> bool {
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: `has_sse41` just said this processor has SSE4.1, all `macroblock` is compiled
+        // for.
+        return unsafe { x86::macroblock(src, by, to) };
+    }
+    crate::predict::macroblock(src, by, to)
+}
+
 /// The prediction of a block `W` samples wide (8 or 16) and 8 or 16 lines high from `src` at (x, y)
 /// moved by quarters of a sample: [`crate::quarter::predict`], with wider instructions where this
 /// processor has them.
@@ -205,6 +223,51 @@ pub(crate) fn quarter<const W: usize>(
         return;
     }
     crate::quarter::predict::<W>(src, at, by, t);
+}
+
+/// Has the processor fetch the first `across` samples of each line of `lines`, `stride` apart, for
+/// code to come. Nothing is read that a program sees.
+#[inline]
+pub fn fetch(lines: &[u8], stride: usize, across: usize) {
+    #[cfg(target_arch = "x86_64")]
+    x86::fetch(lines, stride, across);
+    #[cfg(not(target_arch = "x86_64"))]
+    let _ = (lines, stride, across);
+}
+
+/// Copies `from` to the start of each line of `to`, `stride` apart, as far as those hold `W`
+/// samples: past the processor's caches, for samples not read soon, where it can and `W` samples
+/// from the line's start are whole lines of the caches.
+#[inline]
+pub fn stream<const W: usize>(from: &[[u8; W]], to: &mut [u8], stride: usize) {
+    const { assert!(W.is_multiple_of(64)) };
+    #[cfg(target_arch = "x86_64")]
+    if x86::has_sse41() {
+        // SAFETY: `has_sse41` just said this processor has SSE4.1, all `stream` is compiled for.
+        unsafe { x86::stream(from, to, stride) };
+        return;
+    }
+    stream_twin(from, to, stride);
+}
+
+/// [`stream`]'s twin.
+pub(crate) fn stream_twin<const W: usize>(from: &[[u8; W]], to: &mut [u8], stride: usize) {
+    for (from, to) in rows_of(from, to, stride) {
+        *to = *from;
+    }
+}
+
+/// The lines of `from` beside those of `to`, `stride` apart, they are for.
+#[inline(always)]
+fn rows_of<'a, const W: usize>(
+    from: &'a [[u8; W]],
+    to: &'a mut [u8],
+    stride: usize,
+) -> impl Iterator<Item = (&'a [u8; W], &'a mut [u8; W])> {
+    let to = to
+        .chunks_mut(stride.max(1))
+        .map_while(<[u8]>::first_chunk_mut);
+    from.iter().zip(to)
 }
 
 #[cfg(test)]

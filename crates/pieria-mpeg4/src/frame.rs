@@ -11,6 +11,24 @@ use crate::headers::Sequence;
 use crate::parse::Mb;
 use crate::predict::View;
 
+/// Bytes in a line of the processor's caches.
+const CACHE_LINE: usize = 64;
+
+/// Whether a frame of `luma` luma samples is large: with those it is predicted from, more than the
+/// last cache of a small processor holds. Only x86-64 has stores past the caches here, so elsewhere
+/// none is; in the tests, some of their streams' frames are, everywhere.
+fn is_large(luma: usize) -> bool {
+    if cfg!(test) {
+        luma >= 80 * 64
+    } else {
+        cfg!(target_arch = "x86_64") && luma >= 1 << 20
+    }
+}
+
+/// How many macroblocks of a large frame are put together at a time: two cache lines across of
+/// luma, one of each chroma plane.
+pub(crate) const BATCH: usize = 8;
+
 /// Buffers of frames done with, for later ones of the same stream.
 #[derive(Debug, Default)]
 pub(crate) struct Spare {
@@ -42,8 +60,13 @@ pub(crate) struct Lost {
 #[derive(Debug)]
 pub(crate) struct Frame {
     planes: [Plane; 3],
+    /// Where each plane's samples start in what `planes` hold: at the start of a line of the
+    /// processor's caches.
+    before: [usize; 3],
     /// Luma samples in a line; chroma has half.
     pub(crate) width: usize,
+    /// How far apart luma's lines are; chroma's, half of that.
+    pub(crate) stride: usize,
     pub(crate) height: usize,
     mbs: OnceLock<(Vec<Mb>, Lost)>,
     /// Macroblock rows finished, read without the lock when there are enough.
@@ -70,19 +93,35 @@ impl Frame {
         let (width, height) = (s.coded_width() as usize, s.coded_height() as usize);
         let luma = width.saturating_mul(height);
         limits.allocation(luma as u64, 0)?;
+        // Every batch of a large frame's macroblocks fills whole cache lines.
+        let (stride, more) = if is_large(luma) {
+            (width.next_multiple_of(BATCH * 16), CACHE_LINE)
+        } else {
+            (width, 0)
+        };
         let [y, cb, cr] = spare(pool, |p| p.planes.pop()).unwrap_or_default();
         let fit = |buffer: Vec<u8>, size: usize| {
-            split(if buffer.len() == size {
+            let size = size + more;
+            let buffer = if buffer.len() == size {
                 buffer
             } else {
                 vec![0; size]
-            })
+            };
+            // Where a cache line's start can't be told, or doesn't matter, the buffer's does.
+            let before = buffer.as_ptr().align_offset(CACHE_LINE);
+            let before = if before < more { before } else { 0 };
+            let (plane, mut rest) = split(buffer);
+            rest.hand_on(before);
+            (plane, rest, before)
         };
-        let ((y, to_y), (cb, to_cb)) = (fit(y, luma), fit(cb, luma / 4));
-        let (cr, to_cr) = fit(cr, luma / 4);
+        let samples = stride * height;
+        let ((y, to_y, a), (cb, to_cb, b)) = (fit(y, samples), fit(cb, samples / 4));
+        let (cr, to_cr, c) = fit(cr, samples / 4);
         let frame = Self {
             planes: [y, cb, cr],
+            before: [a, b, c],
             width,
+            stride,
             height,
             mbs: OnceLock::new(),
             rows: AtomicUsize::new(0),
@@ -100,16 +139,18 @@ impl Frame {
     pub(crate) fn view(&self, i: usize) -> View<'_> {
         let part = if i == 0 { 1 } else { 2 };
         let data = self.planes.get(i).map(Plane::done).unwrap_or_default();
+        let before = self.before.get(i).copied().unwrap_or(0);
+        let data = data.get(before..).unwrap_or_default();
         // The tests see no more than was waited for, whatever else is finished by luck.
         #[cfg(test)]
         let data = {
             let lines = self.waited.load(Ordering::Relaxed).min(self.height) / part;
-            data.get(..lines * self.width / part).unwrap_or(data)
+            data.get(..lines * self.stride / part).unwrap_or(data)
         };
         View {
             data,
             start: 0,
-            stride: self.width / part,
+            stride: self.stride / part,
             width: self.width / part,
             height: self.height / part,
             step: 1,
@@ -127,6 +168,11 @@ impl Frame {
         &self.mbs.wait().0
     }
 
+    /// Whether the frame is large ([`is_large`]).
+    pub(crate) fn large(&self) -> bool {
+        is_large(self.width * self.height)
+    }
+
     /// What couldn't be read, waiting until everything was.
     pub(crate) fn lost(&self) -> Lost {
         self.mbs.wait().1
@@ -135,7 +181,7 @@ impl Frame {
     /// Hands on the next macroblock row of `rest`, this frame's, its samples final.
     pub(crate) fn hand_on(&self, rest: &mut Unfinished) {
         for (r, size) in rest.iter_mut().zip([16, 4, 4]) {
-            r.hand_on(size * self.width);
+            r.hand_on(size * self.stride);
         }
         self.publish(1);
     }

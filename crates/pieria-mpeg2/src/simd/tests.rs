@@ -1,4 +1,4 @@
-use crate::twins::{self, Prediction, Quarter};
+use crate::twins::{self, Halves, Planes, Prediction, Quarter};
 
 /// A small linear congruential generator, so the tests need no crate.
 struct Lcg(u64);
@@ -230,4 +230,62 @@ fn quarter_sample_predictions_match_their_twin() {
         let (wide, twin) = twins::quarter(&p, by);
         assert_eq!(wide, twin, "{i} {by:?} {} lines", p.lines);
     }
+}
+
+/// Checks lines of `W` samples, on a cache line's place or not, short of the last one or not.
+fn check_stream<const W: usize>(rng: &mut Lcg) {
+    for i in 0..if cfg!(miri) { 100 } else { 2_000 } {
+        let stride = W + [0, 64, 1, 16][i % 4];
+        let lines = rng.range(1, 16) as usize;
+        let from: Vec<[u8; W]> = (0..lines)
+            .map(|_| rng.bytes(W).try_into().unwrap())
+            .collect();
+        let short = i / 4 % 2;
+        let out = rng.bytes(stride * (lines - 1) + W - short);
+        let [wide, twin] = twins::stream(&from, &out, stride, [0, 16, 3][i % 3]);
+        assert_eq!(wide, twin, "{i}");
+        let after = twin.chunks(stride).zip(out.chunks(stride));
+        for (j, (from, (to, before))) in from.iter().zip(after).enumerate() {
+            let written = if j + short < lines { from } else { before };
+            assert!(to.starts_with(written), "{i} {j}");
+            assert_eq!(to.get(W..), before.get(W..), "{i} {j}");
+        }
+    }
+}
+
+#[test]
+fn samples_written_past_the_caches_match_their_twin() {
+    let mut rng = Lcg(7);
+    check_stream::<64>(&mut rng);
+    check_stream::<128>(&mut rng);
+}
+
+#[test]
+fn whole_macroblocks_match_their_twin() {
+    let mut rng = Lcg(8);
+    let planes = [40 * 40, 20 * 20, 20 * 20].map(|n| rng.bytes(n));
+    let mut formed = 0_u32;
+    let count = if cfg!(miri) { 40 } else { 20_000 };
+    for i in 0..count {
+        let src = Planes {
+            planes: planes.each_ref().map(Vec::as_slice),
+            // Now and then past the planes' ends.
+            at: [40 * 24, 20 * 12].map(|most| rng.range(0, most) as usize),
+            stride: [40, 20],
+        };
+        let by = Halves {
+            luma: (i % 5 != 0).then_some((i & 1 != 0, i & 2 != 0)),
+            chroma: (i & 4 != 0, i & 8 != 0),
+            down: i & 16 != 0,
+            average: i & 32 != 0,
+        };
+        let stride = [16 + i as usize % 3, 8 + i as usize % 2];
+        let short = usize::from(i % 50 == 0);
+        let out = [stride[0] * 16, stride[1] * 8, stride[1] * 8 - short].map(|n| rng.bytes(n));
+        let [wide, twin] = twins::macroblock(&src, by, &out, stride);
+        assert_eq!(wide, twin, "{i}");
+        assert!(twin.0 || twin.1 == out);
+        formed += u32::from(twin.0);
+    }
+    assert!((count / 2..count * 49 / 50).contains(&formed), "{formed}");
 }

@@ -2,14 +2,17 @@
 //! decoders, its planar frames handed on as NV12 (docs/decisions/mpeg4-part2-decoder.md).
 
 use std::io;
+use std::rc::Rc;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::decode::{Codec, Format, Stats};
+use pieria_h264enc::Chroma;
 use pieria_mpeg4::{Decoder, Picture, Sequence};
 
 use super::mpeg2::interleave;
-use super::{frame, stopped, unwritten};
+use super::{CpuDecoder, Engine, frame, stopped, unwritten};
 use crate::gpu_decode::Sink;
+use crate::gpu_decode::hosted::{Buffers, hand_on};
 use crate::gpu_decode::run::Stopped;
 
 /// Pieria's MPEG-4 Part 2 decoder.
@@ -31,6 +34,8 @@ struct Out {
     stopped: Option<Stopped>,
     /// Asked before each frame whether its samples are wanted.
     wanted: Option<Box<dyn FnMut() -> bool>>,
+    /// Where `nv12` itself is handed over, if frames aren't to be copied from it.
+    buffers: Option<Rc<Buffers>>,
 }
 
 impl<'a> Mpeg4<'a> {
@@ -106,6 +111,16 @@ impl<'a> Mpeg4<'a> {
     }
 }
 
+impl CpuDecoder<'_> {
+    /// Has MPEG-4 Part 2's frames handed over through `buffers` rather than copied; the other codecs'
+    /// are copied all the same.
+    pub(crate) fn set_buffers(&mut self, buffers: Rc<Buffers>) {
+        if let Engine::Mpeg4(d) = &mut self.engine {
+            d.out.buffers = Some(buffers);
+        }
+    }
+}
+
 impl Out {
     fn picture(&mut self, p: &Picture<'_>, limits: &Limits, sink: &mut Sink<'_>) {
         if self.stopped.is_some() {
@@ -120,7 +135,11 @@ impl Out {
         }
         let size = [p.sequence.width, p.sequence.height];
         self.format.get_or_insert_with(|| format(p.sequence));
-        let handed = sink(&frame(size, &self.nv12, self.shown, p.tag));
+        let handed = hand_on(
+            &frame(size, &[], self.shown, p.tag),
+            (&mut self.nv12, Chroma::Pairs),
+            (self.buffers.as_deref(), sink),
+        );
         self.shown = self.shown.saturating_add(1);
         self.stopped = handed.err().map(|e: io::Error| unwritten(e.kind()));
     }

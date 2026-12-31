@@ -40,6 +40,7 @@ pub(super) const WHOLE: [[u8; 8]; 8] = [
 
 /// The places of the mirrored lines above and below a block `n` lines high whose own are the ones
 /// from the fourth on, one more than it has: each with that of the line it repeats.
+#[cfg(target_arch = "aarch64")]
 #[inline(always)]
 pub(super) fn mirrored(n: usize) -> [(usize, usize); 6] {
     [

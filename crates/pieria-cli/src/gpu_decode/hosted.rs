@@ -94,7 +94,7 @@ impl Buffers {
 
 /// Hands on `frame`, whose samples are `data`, through `buffers` if there are any; `data` is then
 /// the next one's room. Only there may `chroma` be other than pairs.
-fn hand_on(
+pub(super) fn hand_on(
     frame: &Frame<'_>,
     (data, chroma): (&mut Vec<u8>, Chroma),
     (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),

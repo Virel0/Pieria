@@ -82,16 +82,23 @@ impl<const W: usize, P: Deref<Target = [u8]>> Rows<'_, W, P> {
     /// Row `i`; zeros where there is no such row.
     #[inline(always)]
     pub(super) fn row(&self, i: usize) -> [u8; W] {
-        if i >= self.count {
-            return [0; W];
+        self.part(i, 0)
+    }
+
+    /// The `M` samples of row `i` from its `at`th on; zeros where it hasn't them or there is no
+    /// such row.
+    #[inline(always)]
+    pub(super) fn part<const M: usize>(&self, i: usize, at: usize) -> [u8; M] {
+        if i >= self.count || M > W || at > W - M {
+            return [0; M];
         }
         // SAFETY: the rows were made only after checking that `first + (count - 1) * stride + W`
-        // doesn't overflow and is at most the plane's length, and `i` is at most `count - 1`, so
-        // the `W` samples from `first + i * stride` are within the slice the rows borrow. An
-        // array of bytes may lie anywhere.
+        // doesn't overflow and is at most the plane's length; `i` is at most `count - 1` and
+        // `at + M` at most `W`, so the `M` samples from `first + i * stride + at` are within the
+        // slice the rows borrow. An array of bytes may lie anywhere.
         unsafe {
-            let at = self.plane.as_ptr().add(self.first + i * self.stride);
-            at.cast::<[u8; W]>().read()
+            let at = self.first + i * self.stride + at;
+            self.plane.as_ptr().add(at).cast::<[u8; M]>().read()
         }
     }
 }
@@ -107,6 +114,10 @@ mod tests {
         assert_eq!(rows.row(0), [3, 4, 5, 6, 7, 8, 9, 10]);
         assert_eq!(rows.row(3), [30, 31, 32, 33, 34, 35, 36, 37]);
         assert_eq!(rows.row(4), [0; 8]);
+        assert_eq!(rows.part(3, 5), [35, 36, 37]);
+        assert_eq!(rows.part(3, 6), [0; 3]);
+        assert_eq!(rows.part(4, 0), [0; 3]);
+        assert_eq!(rows.part(0, 0), [0; 9]);
         let mut rows = Rows::<8, &mut [u8]>::new(&mut plane, 5, 9, 4).unwrap();
         rows.put(3, [1; 8]);
         rows.put(4, [2; 8]);

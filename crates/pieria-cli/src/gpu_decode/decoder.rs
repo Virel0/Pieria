@@ -353,8 +353,10 @@ impl<'a> Decoder<'a> {
     /// Has pictures on the processor handed over through `buffers` rather than copied, where they
     /// can be.
     pub(crate) fn set_buffers(&mut self, buffers: std::rc::Rc<super::hosted::Buffers>) {
-        if let Self::Hosted(d) = self {
-            d.set_buffers(buffers);
+        match self {
+            Self::Hosted(d) => d.set_buffers(buffers),
+            Self::Cpu(d) => d.set_buffers(buffers),
+            _ => {}
         }
     }
 

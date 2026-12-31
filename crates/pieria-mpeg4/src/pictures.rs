@@ -58,14 +58,14 @@ pub(crate) fn decode(work: Work, levels: &mut Vec<Level>) {
         levels,
         refs: refs.each_ref().map(Option::as_deref),
     };
-    let width = frame.width;
+    let stride = frame.stride;
     for row in 0..frame.height / 16 {
         let [y, cb, cr] = &mut rest;
         let mut out = Out {
             planes: [y, cb, cr],
-            stride: [width, width / 2, width / 2],
+            stride: [stride, stride / 2, stride / 2],
         };
-        rebuild::row(&ctx, row, &mut out);
+        rebuild::row(&ctx, row, &frame, &mut out);
         frame.hand_on(&mut rest);
     }
     // The last to let go of a frame gives its buffers back, which takes both their ends.
