@@ -291,25 +291,24 @@ impl<'a> Search<'a> {
         let mut recon = pred.to_vec();
         if eob > 0 {
             let room = &mut self.scratch;
-            sized(&mut room.dequant, n, whole);
+            held(&mut room.dequant, n, whole);
+            held(&mut room.inverse, n, whole);
+            let dequant = room.dequant.get_mut(..n).unwrap_or(&mut []);
+            let inverse = room.inverse.get_mut(..n).unwrap_or(&mut []);
             // Only the rows that hold levels are read, in eights.
             let used = (rows.next_multiple_of(8) * (4 << tx)).min(n);
-            let (some, into) = (levels.get(..used), room.dequant.get_mut(..used));
-            if let (Some(some), Some(into)) = (some, into) {
+            if let (Some(some), Some(into)) = (levels.get(..used), dequant.get_mut(..used)) {
                 self.quantizer.dequantize(some, tx, into);
             }
-            sized(&mut room.inverse, n, whole);
             let depth = self.frame.bit_depth;
             // A block of one level, the first, takes two transforms of one row.
-            let inverted = match (eob, kind, room.dequant.first()) {
-                (1, DCT_DCT, Some(&first)) if whole => {
-                    inverse_2d_alone(first, tx, depth, &mut room.inverse)
-                }
-                _ => inverse_2d_first(&room.dequant, (tx, rows), kind, depth, &mut room.inverse),
+            let inverted = match (eob, kind, dequant.first()) {
+                (1, DCT_DCT, Some(&first)) if whole => inverse_2d_alone(first, tx, depth, inverse),
+                _ => inverse_2d_first(dequant, (tx, rows), kind, depth, inverse),
             };
             if inverted {
                 let max = (1i32 << self.frame.bit_depth) - 1;
-                for (r, d) in recon.iter_mut().zip(&room.inverse) {
+                for (r, d) in recon.iter_mut().zip(&*inverse) {
                     *r = (i32::from(*r) + d).clamp(0, max) as u16;
                 }
             } else {
@@ -464,6 +463,18 @@ fn block_into(plane: &Plane, x: usize, y: usize, w: usize, out: &mut Vec<u16>) {
         out.extend_from_slice(plane.row(x, y + i, w));
     }
     out.resize(w * w, 0);
+}
+
+/// `v` with `n` values or more: the first `n` zeros, or if `kept` whatever they held, with
+/// zeros in those it didn't have. It is never made smaller, so that a block of another size
+/// doesn't have it filled again.
+fn held<T: Clone + Default>(v: &mut Vec<T>, n: usize, kept: bool) {
+    if !kept {
+        v.clear();
+    }
+    if v.len() < n {
+        v.resize(n, T::default());
+    }
 }
 
 /// `v` with `n` values: zeros, or if `kept` whatever it held in those it already had.

@@ -105,9 +105,17 @@ impl Quick {
         if into.len() != N || source.len() != N * N || pred.len() != N * N {
             return Made::default();
         }
+        // The room is never made smaller: a block of another size would only have it
+        // filled with zeros again, and every value read is written first.
         let [x, spare] = &mut room.narrow;
-        x.resize(N * N, 0.0);
-        spare.resize(N * N, 0.0);
+        for v in [&mut *x, &mut *spare] {
+            if v.len() < N * N {
+                v.resize(N * N, 0.0);
+            }
+        }
+        let (Some(x), Some(spare)) = (x.get_mut(..N * N), spare.get_mut(..N * N)) else {
+            return Made::default();
+        };
         let (rows, _) = x.as_chunks_mut::<N>();
         let samples = source
             .as_chunks::<N>()
@@ -173,12 +181,17 @@ impl Quick {
         room: &mut Room,
     ) -> usize {
         let [x, spare] = &mut room.narrow;
-        room.turned.resize(N * W, 0);
-        let (Some(x), Some(spare)) = (x.get_mut(..N * N), spare.get_mut(..N * W)) else {
+        if room.turned.len() < N * W {
+            room.turned.resize(N * W, 0);
+        }
+        let turned = room.turned.get_mut(..N * W);
+        let (Some(x), Some(spare), Some(turned)) =
+            (x.get_mut(..N * N), spare.get_mut(..N * W), turned)
+        else {
             return 0;
         };
         let (spare, _) = spare.as_chunks_mut::<W>();
-        let (turned, _) = room.turned.as_chunks_mut::<W>();
+        let (turned, _) = turned.as_chunks_mut::<W>();
         turn(x.as_chunks::<N>().0, spare);
         let Some(x) = x.get_mut(..N * W) else {
             return 0;

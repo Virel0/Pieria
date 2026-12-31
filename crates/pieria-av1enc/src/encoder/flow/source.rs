@@ -27,20 +27,18 @@ impl Source<'_> {
     /// The `w` × `h` samples of `plane` at column `x` of row `y`, inside it: past its right
     /// and bottom edges, its last column and row again.
     fn window(&self, plane: usize, (x, y): (usize, usize), (w, h): (usize, usize)) -> Plane {
-        let mut out = Plane::window(x, y, w, h);
         let (Some(samples), Some(&(pw, ph))) = (self.planes.get(plane), self.sizes.get(plane))
         else {
-            return out;
+            return Plane::window(x, y, w, h);
         };
-        for row in y..y + h {
+        Plane::gathered((x, y), (w, h), |row, out| {
             let start = row.min(ph.saturating_sub(1)) * pw;
             let line = samples.get(start + x..start + pw).unwrap_or(&[]);
-            let into = out.row_mut(x, row, w);
-            let (inside, past) = into.split_at_mut(line.len().min(w));
-            inside.copy_from_slice(line.get(..inside.len()).unwrap_or(&[]));
-            past.fill(line.last().copied().unwrap_or(0));
-        }
-        out
+            let inside = line.get(..line.len().min(w)).unwrap_or(&[]);
+            out.extend_from_slice(inside);
+            let last = line.last().copied().unwrap_or(0);
+            out.extend(std::iter::repeat_n(last, w - inside.len()));
+        })
     }
 
     /// The samples of the superblock at 4 × 4 block `r`, `c`.
