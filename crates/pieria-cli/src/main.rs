@@ -90,6 +90,7 @@ mod convert;
 mod cut;
 mod decode;
 mod encode;
+mod ending;
 mod fonts;
 mod gpu;
 mod gpu_decode;
@@ -235,16 +236,19 @@ fn main() -> ExitCode {
         [flag, rest @ ..] if flag == "--require-lock" => (true, rest),
         rest => (false, rest),
     };
+    ending::own_process();
     let ran = locked::enter(args, required).and_then(|()| run(args));
     locked::leave();
-    match ran {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(failure) => {
+    let status = ran.map_or_else(
+        |failure| {
             // Nothing more can be done if standard error can't be written either.
             let _ = writeln!(io::stderr().lock(), "pieria: {}", failure.message);
-            ExitCode::from(failure.code)
-        }
-    }
+            failure.code
+        },
+        |()| 0,
+    );
+    ending::end(status);
+    ExitCode::from(status)
 }
 
 /// Why the command stopped: its exit status and a message for standard error.

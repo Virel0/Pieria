@@ -58,13 +58,13 @@ use std::path::PathBuf;
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 )))]
-pub use elsewhere::{Helper, enter, files_can_be_locked, keep_no_driver_caches};
+pub use elsewhere::{Helper, end, enter, files_can_be_locked, keep_no_driver_caches};
 #[cfg(all(
     target_os = "linux",
     target_pointer_width = "64",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
-pub use linux::{Helper, enter, files_can_be_locked, keep_no_driver_caches};
+pub use linux::{Helper, end, enter, files_can_be_locked, keep_no_driver_caches};
 
 /// The files a locked process may still open, by path. A path that isn't there is passed over; a
 /// folder stands for everything in it.

@@ -18,7 +18,7 @@ use super::hosted::Hosted;
 use super::run::{Handover, Stopped};
 use super::vp9_choice::{self, Route};
 use super::{Decoder, failure as decode_failure, no_gpu, vaapi};
-use crate::Failure;
+use crate::{Failure, ending};
 
 /// The interface a stream is decoded through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,9 +95,11 @@ pub(crate) fn with_mpeg2<R>(
 ) -> Result<R, Stopped> {
     let gpu = OnceCell::new();
     let nvdec = decoder(Codec::Mpeg2, device, limits)?;
-    body(&mut Decoder::Hosted(Box::new(Hosted::new(
-        nvdec, &gpu, limits,
-    ))))
+    let mut decoder = Decoder::Hosted(Box::new(Hosted::new(nvdec, &gpu, limits)));
+    let ran = body(&mut decoder);
+    ending::leave(decoder);
+    ending::leave(gpu);
+    ran
 }
 
 /// Runs `body` with a decoder of `codec` through `api` on `device`: Pieria's own on the
@@ -116,7 +118,13 @@ pub(crate) fn with_decoder<R>(
     }
     let (gpu, mut va) = (OnceCell::new(), None);
     let mut decoder = open_decoder(&gpu, &mut va, api, codec, device, limits)?;
-    body(&mut decoder)
+    let nvidia = matches!(decoder, Decoder::Hosted(_));
+    let ran = body(&mut decoder);
+    if nvidia {
+        ending::leave(decoder);
+        ending::leave(gpu);
+    }
+    ran
 }
 
 /// A decoder of `codec` through `api`, opening Vulkan into `gpu` or VA-API into `va` where it
