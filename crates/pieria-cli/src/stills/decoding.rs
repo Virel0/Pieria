@@ -252,6 +252,7 @@ pub(crate) fn decode(
         Codec::Vp8 => GpuCodec::Vp8,
         Codec::Vp9 => GpuCodec::Vp9,
         Codec::Mpeg4 => GpuCodec::Mpeg4,
+        Codec::Vc1 => GpuCodec::Vc1,
     };
     let threads = threads.or_else(|| fewer(codec, plan));
     let api = deep::settled(api, codec, None, opened.deep);
@@ -323,7 +324,7 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
                     .iter()
                     .all(|&(kind, layer)| matches!(kind, 0 | 2 | 4 | 6 | 8) && layer == Some(top))
         }
-        Codec::Av1 | Codec::Vp8 | Codec::Vp9 => false,
+        Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::Vc1 => false,
     }
 }
 

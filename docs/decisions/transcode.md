@@ -21,7 +21,9 @@ Pieria already has, with no codec of its own:
   stream tried exactly, so on a machine whose only video GPU is NVIDIA's it is the one way to
   a VC-1 picture. The Simple and Main profiles stay refused under `auto` (status 4, before
   anything is written), as NVDEC decodes their P pictures otherwise than a software decoder
-  (`gpu-vc1-decode.md`); `--api nvdec` still takes them. The other codecs keep their order
+  (`gpu-vc1-decode.md`); `--api nvdec` still takes them. Decided 2026-12-30: the processor
+  decodes VC-1 (`vc1-cpu-decoder.md`), so `auto` sends the Simple and Main profiles there
+  instead of refusing them, and the Advanced profile too wherever NVDEC isn't used. The other codecs keep their order
   under `auto` but beside NVENC (below): Vulkan Video first, and no NVDEC taking over part way,
   which `gpu-decode` does for AV1 and segments already written don't allow.
   Each picture's time is its frame's presentation time in the file: the decoders tag the units

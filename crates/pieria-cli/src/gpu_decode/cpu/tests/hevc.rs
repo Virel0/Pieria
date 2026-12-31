@@ -71,8 +71,9 @@ fn sends_h265_where_h264_goes_and_no_other_codec() {
                 // Under `auto`, which GPU decodes VP9 is asked elsewhere (`vp9_choice`).
                 let taken = api == Api::Cpu;
                 assert_eq!(went(api, Codec::Vp9, device, found), Ok(taken), "{api:?}");
-                // VC-1 is refused where a decoder is opened, naming the interfaces it has.
-                assert_eq!(went(api, Codec::Vc1, device, found), Ok(false), "{api:?}");
+                // The GPUs' VC-1 has to be named, so `auto` takes the processor whatever is there.
+                let taken = matches!(api, Api::Auto | Api::Cpu);
+                assert_eq!(went(api, Codec::Vc1, device, found), Ok(taken), "{api:?}");
             }
         }
     }

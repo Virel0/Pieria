@@ -6,18 +6,21 @@ use pieria_ts::ps::ProgramStream;
 use super::{Codec, TS_TYPES, scaled_ns};
 use crate::Failure;
 
-/// A transport stream's video stream `id`: its PID and first presentation time in 90 kHz
-/// ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265 video.
-pub(super) fn ts_video(ts: &TransportStream, id: u64) -> Result<(u16, u64), Failure> {
+/// A transport stream's video stream `id` of `codec`: its PID and first presentation time in
+/// 90 kHz ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265
+/// video, unless the probe named it VC-1, which has no stream type of its own to go by
+/// (`docs/decisions/vc1-headers.md`).
+pub(super) fn ts_video(ts: &TransportStream, codec: Codec, id: u64) -> Result<(u16, u64), Failure> {
     let pid = u16::try_from(id).map_err(|_| Failure::new(5, "a PID out of range"))?;
+    let typed = |stream_type: u8| TS_TYPES.iter().any(|t| t.0 == stream_type);
     let first = ts
         .programs
         .iter()
         .flat_map(|p| &p.streams)
-        .find(|s| s.pid == pid && TS_TYPES.iter().any(|t| t.0 == s.stream_type))
+        .find(|s| s.pid == pid && (codec == Codec::Vc1 || typed(s.stream_type)))
         .ok_or(Failure::new(
             4,
-            "stills come from MPEG-1, MPEG-2, H.264 and H.265 in a transport stream",
+            "stills come from MPEG-1, MPEG-2, H.264, H.265 and VC-1 in a transport stream",
         ))?
         .first_pts
         .unwrap_or(0);

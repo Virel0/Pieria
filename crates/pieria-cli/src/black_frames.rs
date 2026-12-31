@@ -172,7 +172,7 @@ fn measure(o: &Options) -> Result<Report, Failure> {
         // the processors busy, each taking its own count, so it is counted here only for a GPU's
         // (on Linux it can watch the processors for 50 ms).
         threads: match opened.codec {
-            Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 => 1,
+            Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 | Codec::Vc1 => 1,
             Codec::H264 if on_processor(h264, GpuCodec::H264, &limits) => 1,
             Codec::H265 if on_processor(o.api, GpuCodec::H265, &limits) => 1,
             Codec::Av1 if on_processor(o.api, GpuCodec::Av1, &limits) => 1,

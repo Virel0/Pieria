@@ -142,7 +142,9 @@ pub(crate) fn open_decoder<'g>(
     if codec == Codec::Vc1 {
         // Vulkan Video has no VC-1, and the interfaces that have aren't chosen for it
         // (docs/decisions/gpu-vc1-decode.md).
-        return Err(Failure::new(4, "VC-1 is decoded only with --api vaapi or --api nvdec").into());
+        let why =
+            "VC-1 is decoded only with --api vaapi or --api nvdec on a GPU, or with --api cpu";
+        return Err(Failure::new(4, why).into());
     }
     let device = match (api, codec) {
         // Only a driver VP9 was seen to decode exactly through (docs/decisions/gpu-vp9-decode.md).

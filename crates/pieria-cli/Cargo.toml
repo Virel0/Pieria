@@ -54,6 +54,7 @@ pieria-resample = { path = "../pieria-resample" }
 pieria-subs = { path = "../pieria-subs" }
 pieria-ts = { path = "../pieria-ts" }
 pieria-vaapi = { path = "../pieria-vaapi", features = ["serde"] }
+pieria-vc1 = { path = "../pieria-vc1" }
 pieria-vp8 = { path = "../pieria-vp8" }
 pieria-vp9 = { path = "../pieria-vp9" }
 serde = "=1.0.230"

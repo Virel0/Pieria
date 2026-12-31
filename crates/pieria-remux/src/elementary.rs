@@ -303,8 +303,14 @@ fn in_transport(codec: &Codec, dropped: &'static [u8]) -> Result<Split, Error> {
             dropped,
         }),
         Codec::Mpeg1Video | Codec::Mpeg2Video => Ok(Split::Av1),
+        // The Advanced profile's units, its sequence and entry-point headers among them, each
+        // after its start code (SMPTE ST 421:2013, annex E).
+        Codec::Vc1 => Ok(Split::StartCodes {
+            hevc: false,
+            dropped: &[],
+        }),
         _ => Err(unsupported(
-            "decoding video other than H.264, HEVC, MPEG-1 or MPEG-2 from a transport stream",
+            "decoding video other than H.264, HEVC, MPEG-1, MPEG-2 or VC-1 from a transport stream",
         )),
     }
 }

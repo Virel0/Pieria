@@ -828,38 +828,48 @@ fn prints_nmr_snr_and_each_band() {
     );
 }
 
+/// Runs `gpu-decode INPUT -o OUT --api API` on `crate_name`'s test file, and gives what it wrote.
+fn decode_vc1(crate_name: &str, input: &str, api: &str) -> (Output, Vec<u8>) {
+    let path = file(crate_name, input);
+    let dir = scratch("vc1-decode");
+    std::fs::create_dir_all(&dir).unwrap();
+    let output = dir.join("out.yuv");
+    let out = pieria(&[
+        "gpu-decode".as_ref(),
+        path.as_os_str(),
+        "-o".as_ref(),
+        output.as_os_str(),
+        "--api".as_ref(),
+        api.as_ref(),
+    ]);
+    let frames = std::fs::read(&output).unwrap_or_default();
+    let _ = std::fs::remove_dir_all(&dir);
+    (out, frames)
+}
+
 #[test]
-fn decodes_vc1_only_through_an_interface_named_for_it() {
-    // Neither `auto` nor Vulkan Video decodes VC-1; neither needs a GPU to say so.
-    for (input, api) in [
-        ("vc1-advanced.mkv", "auto"),
-        ("vc1-main.mkv", "auto"),
-        ("vc1-advanced.vc1", "vulkan"),
+fn decodes_vc1_on_the_processor_and_never_through_vulkan_video() {
+    // `auto` takes the processor whatever GPU there is. The sums (FNV-1a) are of ffmpeg's frames.
+    for (input, sum) in [
+        ("advanced-all.vc1", 0x156b_14b5_4997_6cca_u64),
+        ("interlaced-all.vc1", 0x939b_4791_2592_af2d),
     ] {
-        let path = file("pieria-probe", input);
-        let dir = scratch("vc1-refused");
-        std::fs::create_dir_all(&dir).unwrap();
-        let output = dir.join("out.yuv");
-        let out = pieria(&[
-            "gpu-decode".as_ref(),
-            path.as_os_str(),
-            "-o".as_ref(),
-            output.as_os_str(),
-            "--api".as_ref(),
-            api.as_ref(),
-        ]);
+        for api in ["auto", "cpu"] {
+            let (out, frames) = decode_vc1("pieria-vc1", input, api);
+            assert!(out.status.success(), "{input} through {api}: {out:?}");
+            let got = frames.iter().fold(0xcbf2_9ce4_8422_2325, |h: u64, &b| {
+                (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+            });
+            assert_eq!((frames.len(), got), (101_376, sum), "{input} through {api}");
+        }
+    }
+    // Vulkan Video has no VC-1, and needs no GPU to say so.
+    for input in ["vc1-advanced.mkv", "vc1-main.mkv", "vc1-advanced.vc1"] {
+        let (out, _) = decode_vc1("pieria-probe", input, "vulkan");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(
-            out.status.code(),
-            Some(4),
-            "{input} through {api}: {stderr}"
-        );
+        assert_eq!(out.status.code(), Some(4), "{input}: {stderr}");
         // The gating's own refusal, not the container's of a codec it doesn't recognise.
-        assert!(
-            stderr.contains(VC1_GATED),
-            "{input} through {api}: {stderr}"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stderr.contains(VC1_GATED), "{input}: {stderr}");
     }
 }
 
@@ -923,8 +933,7 @@ fn transcodes_vp9_through_the_interface_gpu_decode_would_choose() {
     }
 }
 
-/// What `gpu-decode` and `transcode` say where VC-1 isn't decoded through an interface named
-/// for it.
+/// What `gpu-decode` and `transcode` say where the interface named has no VC-1.
 const VC1_GATED: &str = "VC-1 is decoded only with --api vaapi or --api nvdec";
 
 #[test]
@@ -964,18 +973,20 @@ fn transcode_to_h264(name: &str, (crate_name, input): (&str, &str), extra: &[&st
 }
 
 #[test]
-fn auto_transcodes_no_vc1_it_wasnt_seen_to_decode_exactly() {
-    // Whatever the machine has: the Main profile is refused where NVDEC is and where it
-    // isn't, and `--device` under `auto` numbers Vulkan's devices, which have no VC-1.
-    for (input, extra) in [
-        ("vc1-main.mkv", &["--api", "auto"][..]),
-        ("vc1-main.mkv", &[][..]),
-        ("vc1-advanced.mkv", &["--api", "auto", "--device", "0"][..]),
+fn auto_transcodes_vc1_no_gpu_was_seen_to_decode_exactly_on_the_processor() {
+    // Whatever the machine has: the Main profile goes to the processor where NVDEC is and where
+    // it isn't, and `--device` under `auto` numbers Vulkan's devices, which have no VC-1.
+    for extra in [
+        &["--api", "auto"][..],
+        &[][..],
+        &["--api", "auto", "--device", "0"][..],
     ] {
-        let out = transcode_to_h264("vc1-auto", ("pieria-probe", input), extra);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(4), "{input} {extra:?}: {stderr}");
-        assert!(stderr.contains(VC1_GATED), "{input} {extra:?}: {stderr}");
+        let flags = [extra, &["--encoder", "cpu"]].concat();
+        let out = transcode_to_h264("vc1-auto", ("pieria-probe", "vc1-main.mkv"), &flags);
+        assert!(out.status.success(), "{extra:?}: {out:?}");
+        let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(json["decode_api"], "cpu", "{extra:?}: {json}");
+        assert_eq!(json["pictures"], 2, "{extra:?}: {json}");
     }
 }
 

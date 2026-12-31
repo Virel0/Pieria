@@ -61,6 +61,9 @@ pub struct SimpleMain {
     pub quantizer: u8,
     /// `FINTERPFLAG`.
     pub frame_interpolation: bool,
+    /// `Reserved6`, which annex J.2 has be 1. Streams made before the standard have 0 here
+    /// and differ in their block layer (`docs/observations/vc1-early-streams.md`).
+    pub reserved6: bool,
 }
 
 /// Annex L's sequence layer (table 265): the 36 bytes before the frames of a serialized
@@ -121,6 +124,7 @@ pub fn parse_struct_c(data: &[u8]) -> Result<StructC, Error> {
     let max_b_frames = take(3)?;
     let quantizer = take(2)?;
     let frame_interpolation = take(1)? == 1;
+    let reserved6 = take(1)? == 1;
     Ok(StructC::SimpleMain(SimpleMain {
         profile,
         postproc,
@@ -136,6 +140,7 @@ pub fn parse_struct_c(data: &[u8]) -> Result<StructC, Error> {
         max_b_frames,
         quantizer,
         frame_interpolation,
+        reserved6,
     }))
 }
 
