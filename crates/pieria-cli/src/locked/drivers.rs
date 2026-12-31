@@ -8,7 +8,7 @@ use pieria_lock::Files;
 
 /// Where the loaders and drivers look: shared libraries, then what lists and describes them, then
 /// their settings.
-const READ: [&str; 21] = [
+const READ: [&str; 23] = [
     "/usr/lib",
     "/usr/lib64",
     "/usr/local/lib",
@@ -27,6 +27,9 @@ const READ: [&str; 21] = [
     "/etc/libva.conf",
     "/usr/share/nvidia",
     "/etc/nvidia",
+    // The EGL drivers there are, which NVIDIA's Vulkan driver loads its own through.
+    "/etc/glvnd",
+    "/usr/share/glvnd",
     // What GPUs the machine has.
     "/sys/bus/pci",
     "/sys/class/drm",
