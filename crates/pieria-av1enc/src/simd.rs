@@ -104,6 +104,31 @@ pub(crate) fn narrowly<R>(f: impl FnOnce() -> R) -> R {
     f()
 }
 
+/// [`Quick::levels_of`] with its steps compiled for AVX2, on an x86-64 processor that
+/// has it; none elsewhere, with nothing done. The steps are the plain ones', value for
+/// value (`crate::forward::quick`).
+///
+/// [`Quick::levels_of`]: crate::forward::Quick::levels_of
+#[inline]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(unused_variables, reason = "the wider steps are x86-64's")
+)]
+pub(crate) fn quick_levels(
+    quick: &crate::forward::Quick,
+    block: &impl crate::forward::Differences,
+    tx: usize,
+    steps: &crate::forward::Steps,
+    levels: &mut [i32],
+    room: &mut crate::forward::Room,
+) -> Option<crate::forward::Made> {
+    #[cfg(target_arch = "x86_64")]
+    if level().0 == Kind::Sse41 {
+        return x86::quick_levels(quick, block, tx, steps, levels, room);
+    }
+    None
+}
+
 /// The best instruction set the processor has of those the module has code for.
 fn detect() -> Kind {
     #[cfg(target_arch = "aarch64")]

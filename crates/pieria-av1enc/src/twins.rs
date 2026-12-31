@@ -124,6 +124,37 @@ pub fn levels_of(
     (each, twin)
 }
 
+/// The levels of the block `source` predicted as `pred`, `4 << tx` wide (`tx` 0 to 3), at
+/// `bit_depth` and quantizer index `qindex`, straight from the samples: with the steps
+/// compiled for the widest registers the processor has, then with the plain ones. Each is
+/// the levels by rows, then the block's end and the rows written.
+pub fn quick_levels(
+    source: &[u16],
+    pred: &[u16],
+    tx: usize,
+    (bit_depth, qindex): (u8, u8),
+) -> (Vec<i32>, Vec<i32>) {
+    use crate::forward::{Forward, Room, Steps};
+    let forward = Forward::quick();
+    let n = 4usize << tx.min(3);
+    let Some(quick) = forward.quicker() else {
+        return (Vec::new(), Vec::new());
+    };
+    let quantizer = crate::quant::Quantizer::new(bit_depth, qindex.max(1));
+    let steps = Steps::new(|tx| quantizer.rules(tx, 30.0));
+    let block = (source, pred);
+    let run = |wide: bool| {
+        let (mut levels, mut room) = (vec![0; n * n], Room::default());
+        let made = match wide {
+            true => quick.levels_of(&block, tx.min(3), &steps, &mut levels, &mut room),
+            false => quick.levels_plainly(&block, tx.min(3), &steps, &mut levels, &mut room),
+        };
+        levels.extend([made.end as i32, made.rows as i32]);
+        levels
+    };
+    (run(true), run(false))
+}
+
 /// The 2D inverse transform of `dequant` (a square `4 << tx` wide by rows, `tx` 0 to 3) of
 /// type `kind` at `bit_depth`, several rows or columns at a time and then one at a time: for
 /// each, whether every value stayed in range, and the residual.

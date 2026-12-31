@@ -5,7 +5,8 @@
 //! across the eight lines of an edge, at the sizes and in the ranges the encoder uses.
 //! Likewise the inverse transform on several rows or columns at once and on one at a time,
 //! which must agree on whether the coefficients stay in range and, when they do, on the
-//! residual.
+//! residual; and a block's levels from its samples with the forward transform's steps
+//! compiled for AVX2 and plainly.
 
 #![no_main]
 
@@ -21,7 +22,7 @@ fuzz_target!(|data: &[u8]| {
         let pair = [bytes.next().unwrap_or(0), bytes.next().unwrap_or(0)];
         i16::from_le_bytes(pair)
     };
-    match kind % 6 {
+    match kind % 7 {
         0 => {
             // A transform's residuals (at most 17 bits) times its bases, then the bases times
             // the result: any finite values of those sizes.
@@ -202,6 +203,26 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(out, twin);
                 }
             }
+        }
+        6 => {
+            // A block's levels straight from its samples, with the forward transform's steps
+            // compiled for the widest registers and plainly: samples of either depth, near
+            // their prediction or anywhere.
+            let tx = usize::from(size % 4);
+            let n = 4usize << tx;
+            let (depth, top) = if extra & 1 == 0 { (8, 255) } else { (10, 1023) };
+            let near = i32::from(extra >> 4) + 1;
+            let pred: Vec<u16> = (0..n * n).map(|_| next16() as u16 & top).collect();
+            let source: Vec<u16> = pred
+                .iter()
+                .map(|&p| match extra & 2 {
+                    0 => (i32::from(p) + i32::from(next16()) % near).clamp(0, i32::from(top)) as u16,
+                    _ => next16() as u16 & top,
+                })
+                .collect();
+            let qindex = (next16() as u8).max(1);
+            let (wide, plain) = twins::quick_levels(&source, &pred, tx, (depth, qindex));
+            assert_eq!(wide, plain);
         }
         _ => {
             // Rows of samples of 8 or 10 bits for blocks up to 64 × 64, more often of the

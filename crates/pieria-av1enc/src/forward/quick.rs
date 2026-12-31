@@ -18,7 +18,7 @@
 
 mod levels;
 
-pub(crate) use levels::{Differences, Steps};
+pub(crate) use levels::{Differences, Made, Steps};
 
 /// The cosines of every size's differences, and what brings a coefficient to the scale of
 /// [`super::Forward`]'s.
@@ -69,59 +69,10 @@ impl Quick {
         }
     }
 
-    /// The DCT along the first axis of `x`, whose rows hold a value for each column, in
-    /// place and without its scale; `spare` is as long and left with what the steps made.
+    /// The DCT along the first axis of `x` ([`levels::kernels::plain::columns`]).
+    #[cfg(test)]
     fn columns<const N: usize>(&self, x: &mut [[f32; N]], spare: &mut [[f32; N]]) {
-        let half = x.len() / 2;
-        if half == 0 || spare.len() != x.len() {
-            return;
-        }
-        if let [a, b, c, d] = x {
-            return self.four([a, b, c, d]);
-        }
-        let twice = self.twice.get(half.ilog2() as usize);
-        let twice = twice.map_or(&[][..], Vec::as_slice);
-        let (sums, differences) = spare.split_at_mut(half);
-        let (low, high) = x.split_at_mut(half);
-        let pairs = low.iter().zip(high.iter().rev());
-        for (((a, b), &c), (s, d)) in pairs.zip(twice).zip(sums.iter_mut().zip(&mut *differences)) {
-            for (((s, d), &a), &b) in s.iter_mut().zip(d).zip(a).zip(b) {
-                (*s, *d) = (a + b, (a - b) * c);
-            }
-        }
-        self.columns(sums, low);
-        self.columns(differences, high);
-        // Coefficient 1 is its own mirror at -1, so half the first sum; each later odd one
-        // is its sum less the odd one before.
-        let mut before = [0f32; N];
-        let halves = sums.iter().zip(&*differences);
-        let pairs = x.as_chunks_mut::<2>().0.iter_mut();
-        for (k, ([into_even, into_odd], (even, odd))) in pairs.zip(halves).enumerate() {
-            *into_even = *even;
-            for ((o, &d), b) in into_odd.iter_mut().zip(odd).zip(&mut before) {
-                *o = if k == 0 { d * 0.5 } else { d - *b };
-                *b = *o;
-            }
-        }
-    }
-
-    /// [`Quick::columns`] of four rows, its steps written out: the same sums and products
-    /// in the same order, without a step that calls the next.
-    #[inline(always)]
-    fn four<const N: usize>(&self, [x0, x1, x2, x3]: [&mut [f32; N]; 4]) {
-        let [Some(&[c2]), Some(&[c40, c41])] = [0, 1].map(|n| self.twice.get(n).map(Vec::as_slice))
-        else {
-            return;
-        };
-        let lanes = x0.iter_mut().zip(x1).zip(x2.iter_mut().zip(x3));
-        for ((x0, x1), (x2, x3)) in lanes {
-            let (s0, d0) = (*x0 + *x3, (*x0 - *x3) * c40);
-            let (s1, d1) = (*x1 + *x2, (*x1 - *x2) * c41);
-            let (even, odd) = (s0 + s1, (s0 - s1) * c2 * 0.5);
-            let (sum, rest) = (d0 + d1, (d0 - d1) * c2 * 0.5);
-            let first = sum * 0.5;
-            (*x0, *x1, *x2, *x3) = (even, first, odd, rest - first);
-        }
+        levels::kernels::plain::columns(self, x, spare);
     }
 
     /// The coefficients of `residual`, a block `4 << tx` wide, into `out`, as
@@ -156,29 +107,10 @@ impl Quick {
 }
 
 /// `into[j][i] = from[i][j]` for as many rows of `from` as `into` is wide and as many of
-/// `into` as `from` is wide: a block turned about its diagonal, four rows and columns at a
-/// time, which the compiler makes of four registers shuffled. Both widths are multiples of 4.
+/// `into` as `from` is wide: a block turned about its diagonal ([`levels::kernels`]).
+#[inline]
 pub(crate) fn turn<T: Copy, const N: usize, const W: usize>(from: &[[T; N]], into: &mut [[T; W]]) {
-    let (bands, _) = into.as_chunks_mut::<4>();
-    for (i, rows) in from.as_chunks::<4>().0.iter().enumerate().take(W / 4) {
-        let [a, b, c, d] = rows.each_ref().map(|row| row.as_chunks::<4>().0);
-        let tiles = a.iter().zip(b).zip(c.iter().zip(d));
-        for (((a, b), (c, d)), band) in tiles.zip(bands.iter_mut()) {
-            for (k, row) in band.iter_mut().enumerate() {
-                let tile = row.as_chunks_mut::<4>().0.get_mut(i);
-                let (Some(tile), Some(lanes)) = (tile, lanes(a, b, c, d, k)) else {
-                    return;
-                };
-                *tile = lanes;
-            }
-        }
-    }
-}
-
-/// Value `k` of each of four rows of four.
-#[inline(always)]
-fn lanes<T: Copy>(a: &[T; 4], b: &[T; 4], c: &[T; 4], d: &[T; 4], k: usize) -> Option<[T; 4]> {
-    Some([*a.get(k)?, *b.get(k)?, *c.get(k)?, *d.get(k)?])
+    levels::kernels::plain::turn(from, into);
 }
 
 #[cfg(test)]

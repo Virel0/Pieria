@@ -48,6 +48,19 @@ macro_rules! checked_wide {
     };
 }
 
+/// [`super::quick_levels`] on a processor with AVX2; none on one without.
+#[inline]
+pub(super) fn quick_levels(
+    quick: &crate::forward::Quick,
+    block: &impl crate::forward::Differences,
+    tx: usize,
+    steps: &crate::forward::Steps,
+    levels: &mut [i32],
+    room: &mut crate::forward::Room,
+) -> Option<crate::forward::Made> {
+    wide().then(|| checked_wide!(quick.levels_widely(block, tx, steps, levels, room)))
+}
+
 mod blocks;
 mod bytes;
 mod cdef;

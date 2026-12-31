@@ -1,7 +1,7 @@
 //! A block's levels from its samples and its prediction in one go: the differences, the DCT
 //! both ways, and each coefficient's level with the end of the block.
 
-use super::{Quick, turn};
+use super::Quick;
 use crate::forward::Room;
 use crate::simd::quant::Rule;
 
@@ -95,6 +95,8 @@ impl Differences for (&[u16], &[u16]) {
     }
 }
 
+pub(in crate::forward) mod kernels;
+
 impl Quick {
     /// The levels of the block `source` predicted as `pred`, `4 << tx` wide, into `levels`
     /// by rows, which must hold zeros; nothing, and an end of 0, unless each holds the
@@ -119,17 +121,15 @@ impl Quick {
         levels: &mut [i32],
         room: &mut Room,
     ) -> Made {
-        match tx {
-            0 => self.made::<4>(block, tx, steps, levels, room),
-            1 => self.made::<8>(block, tx, steps, levels, room),
-            2 => self.made::<16>(block, tx, steps, levels, room),
-            _ => self.made::<32>(block, tx, steps, levels, room),
+        // The same steps compiled for wider registers, where the processor has them.
+        if let Some(made) = crate::simd::quick_levels(self, block, tx, steps, levels, room) {
+            return made;
         }
+        self.levels_plainly(block, tx, steps, levels, room)
     }
 
-    /// [`Quick::levels`] for a block `N` wide: the DCT down its columns, then along the
-    /// rows that can still hold a level, four, eight, sixteen or all of them.
-    fn made<const N: usize>(
+    /// [`Quick::levels_of`] with the instructions every processor has.
+    pub(crate) fn levels_plainly(
         &self,
         block: &impl Differences,
         tx: usize,
@@ -137,157 +137,40 @@ impl Quick {
         levels: &mut [i32],
         room: &mut Room,
     ) -> Made {
-        let (into, []) = levels.as_chunks_mut::<N>() else {
-            return Made::default();
-        };
-        if into.len() != N {
-            return Made::default();
-        }
-        // The room is never made smaller: a block of another size would only have it
-        // filled with zeros again, and every value read is written first.
-        let [x, spare] = &mut room.narrow;
-        for v in [&mut *x, &mut *spare] {
-            if v.len() < N * N {
-                v.resize(N * N, 0.0);
-            }
-        }
-        let (Some(x), Some(spare)) = (x.get_mut(..N * N), spare.get_mut(..N * N)) else {
-            return Made::default();
-        };
-        let (rows, _) = x.as_chunks_mut::<N>();
-        if !block.fill(rows) {
-            return Made::default();
-        }
-        self.columns(rows, spare.as_chunks_mut::<N>().0);
-        let live = self.live(rows, tx, steps);
-        let end = match live {
-            ..=4 => self.across::<N, 4>(tx, steps, levels, room),
-            5..=8 => self.across::<N, 8>(tx, steps, levels, room),
-            9..=16 => self.across::<N, 16>(tx, steps, levels, room),
-            _ => self.across::<N, 32>(tx, steps, levels, room),
-        };
-        Made {
-            end,
-            rows: if end > 0 {
-                live.next_power_of_two().clamp(4, N)
-            } else {
-                0
-            },
+        use kernels::plain::made;
+        match tx {
+            0 => made::<4>(self, block, tx, steps, levels, room),
+            1 => made::<8>(self, block, tx, steps, levels, room),
+            2 => made::<16>(self, block, tx, steps, levels, room),
+            _ => made::<32>(self, block, tx, steps, levels, room),
         }
     }
 
-    /// How many of `rows`, the block after the DCT down its columns, can still hold a
-    /// level, from the first: one more than the last whose values, added up without their
-    /// signs, reach what a level takes. A coefficient is at most that sum, since the DCT
-    /// along the row adds its values times cosines.
-    fn live<const N: usize>(&self, rows: &[[f32; N]], tx: usize, steps: &Steps) -> usize {
-        let scale = self.scale.get(tx).map_or(&[][..], Vec::as_slice);
-        let most = scale.iter().fold(0f32, |most, &s| most.max(s));
-        let by = steps.by.get(tx).copied().unwrap_or(0.0);
-        // A hundredth more than the arithmetic gives, for its rounding.
-        let none = steps.none_below(tx) / (most * by * 1.01);
-        // Four sums a row, so that an addition doesn't wait for the one before.
-        let reaches = |(row, &down): (&[f32; N], &f32)| {
-            let mut sums = [0f32; 4];
-            for four in row.as_chunks::<4>().0 {
-                for (sum, v) in sums.iter_mut().zip(four) {
-                    *sum += v.abs();
-                }
-            }
-            let [a, b, c, d] = sums;
-            ((a + b) + (c + d)) * down >= none
-        };
-        let last = rows.iter().zip(scale).rposition(reaches);
-        last.map_or(1, |last| last + 1)
-    }
-
-    /// The second half of [`Quick::made`] for a block `N` wide whose first `W` rows after
-    /// the DCT down its columns, in the room's first vector, may hold levels: the end of
-    /// the block, and its levels in those rows of `levels`.
-    fn across<const N: usize, const W: usize>(
+    /// [`Quick::levels_of`] compiled for AVX2: for `crate::simd` to call on a processor
+    /// that has it.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    pub(crate) fn levels_widely(
         &self,
+        block: &impl Differences,
         tx: usize,
         steps: &Steps,
         levels: &mut [i32],
         room: &mut Room,
-    ) -> usize {
-        let [x, spare] = &mut room.narrow;
-        if room.turned.len() < N * W {
-            room.turned.resize(N * W, 0);
+    ) -> Made {
+        use kernels::wide::made;
+        match tx {
+            0 => made::<4>(self, block, tx, steps, levels, room),
+            1 => made::<8>(self, block, tx, steps, levels, room),
+            2 => made::<16>(self, block, tx, steps, levels, room),
+            _ => made::<32>(self, block, tx, steps, levels, room),
         }
-        let turned = room.turned.get_mut(..N * W);
-        let (Some(x), Some(spare), Some(turned)) =
-            (x.get_mut(..N * N), spare.get_mut(..N * W), turned)
-        else {
-            return 0;
-        };
-        let (spare, _) = spare.as_chunks_mut::<W>();
-        let (turned, _) = turned.as_chunks_mut::<W>();
-        turn(x.as_chunks::<N>().0, spare);
-        let Some(x) = x.get_mut(..N * W) else {
-            return 0;
-        };
-        let (x, _) = x.as_chunks_mut::<W>();
-        self.columns(spare, x);
-        // The coefficients are in `spare`, turned about; `x` takes their sizes in steps.
-        let end = self.sized(spare, tx, steps, (x, turned));
-        let first = spare.as_flattened().first().copied().unwrap_or(0.0);
-        let end = self.ended(tx, steps, first, (x, turned), end);
-        if end > 0 {
-            turn(turned, levels.as_chunks_mut::<N>().0);
-        }
-        end
-    }
-
-    /// The level of each of `coefficients`, rows of the first `W` of each `N`, into
-    /// `levels` with its size in steps into `sizes`, all turned about, the first
-    /// coefficient's but a guess; and one more than the last place in the scan of a level
-    /// that isn't 0, the first left out.
-    fn sized<const W: usize>(
-        &self,
-        coefficients: &[[f32; W]],
-        tx: usize,
-        steps: &Steps,
-        (sizes, levels): (&mut [[f32; W]], &mut [[i32; W]]),
-    ) -> i32 {
-        let n = coefficients.len();
-        let (Some(scale), Some(places)) = (self.scale.get(tx), self.places.get(tx)) else {
-            return 0;
-        };
-        let (Some(down), [round, _]) = (scale.first_chunk::<W>(), steps.round) else {
-            return 0;
-        };
-        let by = steps.by.get(tx).copied().unwrap_or(0.0);
-        let kept = steps.kept.get(tx).copied().unwrap_or(0.0);
-        let [most, _] = steps.most.get(tx).copied().unwrap_or([0; 2]);
-        let mut ends = [0i32; W];
-        let rows = coefficients.iter().zip(scale).zip(places.chunks(n.max(1)));
-        let into = sizes.iter_mut().zip(levels.iter_mut());
-        for (((c, &across), places), (sizes, levels)) in rows.zip(into) {
-            let Some(places) = places.first_chunk::<W>() else {
-                return 0;
-            };
-            let across = across * by;
-            let lanes = c.iter().zip(down).zip(places).zip(sizes.iter_mut());
-            for ((((&c, &down), &place), size), (level, end)) in
-                lanes.zip(levels.iter_mut().zip(&mut ends))
-            {
-                *size = c.abs() * (down * across);
-                // Never below zero, so the conversion's rounding toward zero is its floor.
-                let magnitude = ((*size + round) as i32).min(most);
-                let magnitude = if *size < kept { 0 } else { magnitude };
-                let sign = (c.to_bits() as i32) >> 31;
-                *level = (magnitude ^ sign) - sign;
-                *end = (*end).max(if magnitude != 0 { place } else { 0 });
-            }
-        }
-        ends.iter().fold(0, |most, &end| most.max(end))
     }
 
     /// Sets the level of the first coefficient, `first`, by its own step, and takes away
     /// the last levels of ±1 that aren't worth what a last level costs; the end of the
-    /// block, `end` being [`Quick::sized`]'s.
-    fn ended<const W: usize>(
+    /// block, `end` being [`kernels::plain::sized`]'s.
+    pub(in crate::forward) fn ended<const W: usize>(
         &self,
         tx: usize,
         steps: &Steps,
@@ -411,5 +294,45 @@ mod tests {
         let made = quick.levels((&pred, &pred), 1, &steps, &mut levels[..60], &mut room);
         assert_eq!(made, none);
         assert_eq!(levels, [7; 64]);
+    }
+
+    #[test]
+    fn levels_are_the_same_with_the_steps_compiled_for_wider_registers() {
+        // On a processor with AVX2, `levels` goes through the steps compiled for it; the
+        // plain ones must give the same levels, end, rows, and levels turned about.
+        let forward = Forward::quick();
+        let quick = forward.quicker().unwrap();
+        let mut state = 4242u32;
+        let mut next = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below
+        };
+        let mut with_levels = 0;
+        for (depth, qindex, lambda) in [(8, 20, 3.0), (8, 110, 40.0), (10, 200, 250.0)] {
+            let quantizer = Quantizer::new(depth, qindex);
+            let steps = Steps::new(|tx| quantizer.rules(tx, lambda));
+            let (mut room, mut plain_room) = (Room::default(), Room::default());
+            for round in 0..60 {
+                let tx = round % 4;
+                let n = 4usize << tx;
+                let spread = [2, 9, 60, 1 << depth][(round / 4) % 4];
+                let pred: Vec<u16> = (0..n * n).map(|_| next(1 << depth) as u16).collect();
+                let source: Vec<u16> = pred
+                    .iter()
+                    .map(|&p| (u32::from(p) + next(spread)).saturating_sub(spread / 2) as u16)
+                    .map(|s| s.min((1 << depth) - 1))
+                    .collect();
+                let block = (&source[..], &pred[..]);
+                let (mut got, mut plain) = (vec![0; n * n], vec![0; n * n]);
+                let made = quick.levels(block, tx, &steps, &mut got, &mut room);
+                let plainly = quick.levels_plainly(&block, tx, &steps, &mut plain, &mut plain_room);
+                assert_eq!(made, plainly, "{depth} {qindex} {tx} {spread}");
+                assert_eq!(got, plain, "{depth} {qindex} {tx} {spread}");
+                let turned = made.rows * n;
+                assert_eq!(room.turned()[..turned], plain_room.turned()[..turned]);
+                with_levels += usize::from(made.end > 1);
+            }
+        }
+        assert!(with_levels > 60, "{with_levels}");
     }
 }
