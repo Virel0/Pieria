@@ -34,7 +34,9 @@
 //!
 //! Every path here measured faster than its twin, but AVX2's, which no processor at hand
 //! has: that code is checked against the twins under emulation, and asked for by the
-//! functions that have it, each time, of a processor with SSE4.1.
+//! functions that have it, each time, of a processor with SSE4.1. AVX2 has the sums of
+//! bytes, the two passes of the eight taps on bytes sixteen outputs at a time, and the
+//! CDEF filter of bytes four rows of a block at a time.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -84,6 +86,22 @@ pub(crate) fn levels() -> Vec<Level> {
         out.push(best);
     }
     out
+}
+
+/// Runs `f` with the x86-64 functions that have code for AVX2 held to SSE4.1's, on this
+/// thread: for the tests and the fuzz target, which compare that code with the twins on a
+/// processor that has AVX2 as well. Elsewhere it only runs `f`.
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn narrowly<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let before = x86::NARROW.replace(true);
+        let made = f();
+        x86::NARROW.set(before);
+        made
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    f()
 }
 
 /// The best instruction set the processor has of those the module has code for.

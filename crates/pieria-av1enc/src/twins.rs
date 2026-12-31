@@ -79,15 +79,15 @@ pub fn taps_bytes(
         first.chain(second.into_iter().map(i32::from)).collect()
     };
     let from = (samples, stride);
-    let each = simd::levels()
-        .into_iter()
-        .map(|at| {
-            run(
-                &|o| bytes::along(at, from, (w, rows), across, o),
-                &|i, o| bytes::down(at, i, (w, h), along, o),
-            )
-        })
-        .collect();
+    let at_level = |at| {
+        run(
+            &|o| bytes::along(at, from, (w, rows), across, o),
+            &|i, o| bytes::down(at, i, (w, h), along, o),
+        )
+    };
+    // Each level, and the best one again without the wider instructions it may reach.
+    let mut each: Vec<Vec<i32>> = simd::levels().into_iter().map(at_level).collect();
+    each.push(simd::narrowly(|| at_level(simd::level())));
     let twin = run(
         &|o| bytes::along_twin(from, (w, rows), across, o),
         &|i, o| bytes::down_twin(i, (w, h), along, o),
@@ -268,9 +268,16 @@ pub fn cdef_bytes(
         own: 2 * stride + 2,
     };
     let mut each = Vec::new();
-    for at in simd::levels() {
+    // Each level, and the best one again without the wider instructions it may reach.
+    let narrow = [(simd::level(), true)];
+    let wide = simd::levels().into_iter().map(|at| (at, false));
+    for (at, held) in wide.chain(narrow) {
         let mut out = [[0u8; 8]; 8];
-        if !bytes::filter_block(at, &block, taps, &mut out) {
+        let filtered = match held {
+            true => simd::narrowly(|| bytes::filter_block(at, &block, taps, &mut out)),
+            false => bytes::filter_block(at, &block, taps, &mut out),
+        };
+        if !filtered {
             return None;
         }
         each.push(out.as_flattened().to_vec());

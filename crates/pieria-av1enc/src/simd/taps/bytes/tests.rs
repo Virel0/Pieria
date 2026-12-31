@@ -1,6 +1,6 @@
 use super::{along, along_twin, down, down_twin};
-use crate::simd::levels;
 use crate::simd::taps::plain;
+use crate::simd::{levels, narrowly};
 use crate::tables::SUBPEL_FILTERS;
 
 /// Numbers from a fixed seed, 0 to `below - 1`.
@@ -137,5 +137,33 @@ fn blocks_of_bytes_the_slices_do_not_hold_are_left_alone() {
         down(at, &[9; 8 * 15 - 1], (8, 8), &taps, &mut out);
         down(at, &[9; 8 * 16], (8, 9), &taps, &mut out);
         assert!(out.iter().all(|&v| v == 5));
+    }
+}
+
+#[test]
+fn blocks_of_bytes_equal_the_twins_with_the_wider_instructions_left_alone() {
+    // On a processor with AVX2 the levels reach its code for widths of 16 and more; held
+    // to SSE4.1, the same blocks go through that code too. Widths that take both, rows
+    // that end with the window and rows with more after it.
+    let mut rng = Lcg(77);
+    let blocks: &[(usize, usize)] = match cfg!(miri) {
+        true => &[(16, 4)],
+        false => &[(8, 8), (16, 4), (16, 16), (32, 8), (48, 5), (64, 64)],
+    };
+    for &(w, h) in blocks {
+        for phase in (1..16).step_by(if cfg!(miri) { 9 } else { 2 }) {
+            let taps = (&taps_of(4, phase), &taps_of(0, 16 - phase));
+            for ends in [false, true] {
+                let stride = w + 7 + rng.next(9) as usize * rng.next(2) as usize;
+                let s: Vec<u8> = (0..stride * (h + 7))
+                    .map(|_| match ends {
+                        false => rng.next(256) as u8,
+                        true => 255 * rng.next(2) as u8,
+                    })
+                    .collect();
+                both_passes_agree(&s, stride, (w, h), taps);
+                narrowly(|| both_passes_agree(&s, stride, (w, h), taps));
+            }
+        }
     }
 }

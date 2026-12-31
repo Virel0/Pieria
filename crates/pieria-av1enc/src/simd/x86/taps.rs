@@ -267,4 +267,5 @@ fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], max: u16, 
 }
 
 mod bytes;
+mod wide;
 pub(in crate::simd) use bytes::{along_bytes_sse41, down_bytes_sse41};

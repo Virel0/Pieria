@@ -1,5 +1,5 @@
-//! x86-64: SSE4.1, checked for at run time. AVX2 versions come back once timed on a processor
-//! that has it (`docs/decisions/av1-encoder.md`).
+//! x86-64: SSE4.1, checked for at run time, and AVX2 where a function has code for it and
+//! the processor has it ([`wide`]).
 
 mod deblock;
 pub(super) use deblock::deblock_eight;
@@ -16,6 +16,34 @@ macro_rules! checked {
         // SAFETY: `super` calls this only when matching a `Level` of SSE4.1, which only
         // `super::level` and `super::levels` make, after `is_x86_feature_detected!("sse4.1")`
         // said the processor has it; the function called needs nothing else.
+        unsafe { $call }
+    };
+}
+
+#[cfg(any(test, feature = "twins"))]
+thread_local! {
+    /// Whether this thread's calls leave AVX2 alone ([`super::narrowly`]).
+    pub(super) static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the processor has AVX2, for the functions with code for it, which a level of
+/// SSE4.1 reaches.
+#[inline]
+fn wide() -> bool {
+    #[cfg(any(test, feature = "twins"))]
+    if NARROW.get() {
+        return false;
+    }
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+/// Calls a function compiled for AVX2.
+macro_rules! checked_wide {
+    ($call:expr) => {
+        // SAFETY: this is reached only after `wide` said so, which is after
+        // `is_x86_feature_detected!("avx2")` said the processor has it, and from a
+        // function `super` calls for a level of SSE4.1; the function called needs nothing
+        // else.
         unsafe { $call }
     };
 }
@@ -193,11 +221,15 @@ pub(super) fn cdef_block_edged_sse41(
     checked!(cdef::block::<true>(block, taps, out));
 }
 
-/// [`super::cdef::bytes::filter_block`] with SSE4.1, for taps its vector code takes.
+/// [`super::cdef::bytes::filter_block`] with SSE4.1, or with AVX2 where the processor has
+/// it, for taps its vector code takes.
 pub(super) fn cdef_bytes_sse41(
     block: &super::cdef::bytes::Block<'_>,
     taps: &[super::cdef::Tap],
     out: &mut [[u8; 8]; 8],
 ) {
+    if wide() {
+        return checked_wide!(cdef_bytes::wide::block(block, taps, out));
+    }
     checked!(cdef_bytes::block(block, taps, out));
 }
