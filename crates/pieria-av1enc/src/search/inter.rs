@@ -15,7 +15,7 @@ use crate::mvstack::{self, Stack};
 use crate::tables::{inter_chroma_tx_type, tx_type};
 
 /// A guess at the bits of `is_inter` and the reference frame of an inter block.
-const INTER_BITS: f64 = 1.0;
+pub(crate) const INTER_BITS: f64 = 1.0;
 /// A guess at the bits of `is_inter` for an intra block, which inter frames rarely hold.
 pub(super) const INTRA_BITS: f64 = 3.0;
 
@@ -30,9 +30,9 @@ pub(super) struct Choice {
 }
 
 /// What a candidate is predicted from and costs before its residual.
-pub(super) struct Candidate {
-    pub(super) inter: Inter,
-    pub(super) bits: f64,
+pub(crate) struct Candidate {
+    pub(crate) inter: Inter,
+    pub(crate) bits: f64,
 }
 
 impl Search<'_> {
@@ -266,9 +266,17 @@ impl Search<'_> {
         let Some((kind, luma)) = luma else {
             return skipped(preds);
         };
+        // No trial costs less than nothing, so once those made cost what going without
+        // residual does, the rest can't change that it wins.
+        if luma.cost + mode_cost >= skip_cost {
+            return skipped(preds);
+        }
         let coded = luma.levels.iter().any(|&l| l != 0);
         let chroma_kind = inter_chroma_tx_type(kind, tx - 1, coded);
         let u = self.trial(1, x / 2, y / 2, tx - 1, chroma_kind, &preds[1], &sources[1]);
+        if luma.cost + u.cost + mode_cost >= skip_cost {
+            return skipped(preds);
+        }
         let v = self.trial(2, x / 2, y / 2, tx - 1, chroma_kind, &preds[2], &sources[2]);
         let cost = luma.cost + u.cost + v.cost + mode_cost;
         if cost >= skip_cost {

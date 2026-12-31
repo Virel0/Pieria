@@ -87,6 +87,8 @@ impl Search<'_> {
         starts.extend([stack.mv(1), [0, 0]]);
         let work = (self.lambda.sqrt(), area * step / 16);
         let from = (starts.as_slice(), origin);
+        let bytes = self.bytes(r, c);
+        let source = (source, bytes.as_ref());
         let (mv, sad) = motion::search_within(reference, source, &spot, from, work, APART_LIMIT);
         if bsl > 1 && self.splits(reference, &spot, mv, sad, step) {
             return self.fast_split(r, c, bsl, reference, &[mv], retries);
@@ -97,7 +99,11 @@ impl Search<'_> {
             block_into(from, x >> sub, y >> sub, n >> sub, out);
         }
         // The refinement leaves its prediction for the vector it settles on: the block's luma.
-        let (mv, luma) = if sad > work.1 {
+        let refined = match self.effort.live {
+            true => sad * LIVE_REFINE > area * step,
+            false => sad > work.1,
+        };
+        let (mv, luma) = if refined {
             let target = motion::Target {
                 source: &sources[0],
                 x,
@@ -149,9 +155,15 @@ impl Search<'_> {
         let whole = (i64::from(mv[1] >> 3), i64::from(mv[0] >> 3));
         let part = (mv[1] & 4 != 0, mv[0] & 4 != 0);
         let [source, ..] = self.frame.source;
+        let bytes = self.bytes(spot.y / 4, spot.x / 4);
+        let measure = |block| {
+            bytes
+                .and_then(|bytes| reference.sad_bytes(&bytes, block, (whole, part), u64::MAX))
+                .unwrap_or_else(|| reference.sad(source, block, whole, part))
+        };
         let worst = [(0, 0), (half, 0), (0, half), (half, half)]
             .into_iter()
-            .map(|(ox, oy)| reference.sad(source, (spot.x + ox, spot.y + oy, half), whole, part))
+            .map(|(ox, oy)| measure((spot.x + ox, spot.y + oy, half)))
             .max()
             .unwrap_or(0);
         spot.n == 32 || worst * 8 > sad * 3
@@ -206,11 +218,18 @@ impl Search<'_> {
 /// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
 /// absolute difference a sample must stay within to go without residual, its transform not
 /// tried: past it the block is coded both ways and the cheaper kept. Its blocks are tried
-/// again as intra blocks past one step a sample.
-const LIVE_WELL: u64 = 32;
+/// again as intra blocks past one step a sample. A thirty-second of the step at first; a
+/// twenty-fourth measured as many bytes at the same VMAF and 0.3 points more at the same
+/// SSIM for 1.8 % fewer instructions (`docs/decisions/av1-encoder.md`).
+pub(crate) const LIVE_WELL: u64 = 24;
+
+/// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
+/// absolute difference a sample must pass for its vector to be refined to quarter samples:
+/// a twelfth, where the search stops at a sixteenth.
+pub(crate) const LIVE_REFINE: u64 = 12;
 
 /// The vector of the first inter block of `node`, if it has one.
-fn vector(node: &Node) -> Option<Mv> {
+pub(crate) fn vector(node: &Node) -> Option<Mv> {
     match node {
         Node::Block(b) => b.inter.map(|i| i.mv),
         Node::Split(quarters) => quarters.iter().find_map(vector),
@@ -238,7 +257,7 @@ fn predicted_badly(sad: u64, area: u64, step: u64) -> bool {
 /// bits from `stack`, the stack the superblock's own blocks give, and `origin`, the vector
 /// it is taken to be coded against: the bits of the mode that predicts it exactly where one
 /// does, else those of `NEWMV` and the difference.
-fn candidate(stack: &Stack, origin: Mv, mv: Mv) -> Candidate {
+pub(crate) fn candidate(stack: &Stack, origin: Mv, mv: Mv) -> Candidate {
     let diff = [mv[0] - origin[0], mv[1] - origin[1]];
     let found = stack.found > 0;
     let bits = if mv == origin || (found && mv == stack.pred(inter_mode::NEARESTMV, 0)) {

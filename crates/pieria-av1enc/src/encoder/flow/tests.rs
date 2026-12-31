@@ -71,3 +71,25 @@ fn a_row_whose_blocks_cannot_be_gathered_lets_the_row_after_go() {
     // Another thread may have the second row in hand, waiting for the first.
     assert!(hand.tiles[0].abandoned(0));
 }
+
+#[test]
+fn work_runs_on_as_many_threads_as_asked_each_waited_for() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for count in [0, 1, 2, 3, 7, 16] {
+        let (ran, threads) = (AtomicUsize::new(0), std::sync::Mutex::new(Vec::new()));
+        let work = || {
+            ran.fetch_add(1, Ordering::Relaxed);
+            threads.lock().ok()?.push(std::thread::current().id());
+            // One that stops short stops only itself.
+            (ran.load(Ordering::Relaxed) % 2 == 0).then_some(())
+        };
+        std::thread::scope(|scope| super::start(scope, &work, count));
+        // All have ended by now, each on a thread of its own, this one among them.
+        let mut threads = threads.into_inner().unwrap();
+        assert_eq!((ran.into_inner(), threads.len()), (count, count));
+        assert_eq!(threads.contains(&std::thread::current().id()), count > 0);
+        threads.sort_by_key(|id| format!("{id:?}"));
+        threads.dedup();
+        assert_eq!(threads.len(), count);
+    }
+}

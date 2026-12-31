@@ -1,6 +1,7 @@
 //! The two passes of 7.11.3.4's eight-tap filter on samples of 16 bits, as the planes hold
 //! them: along the rows straight from a plane into 16-bit results, then down their columns
-//! into samples again.
+//! into samples again. SSE4.1 for both; on aarch64 NEON for the second, and the compiler's
+//! own NEON code for the first.
 //!
 //! Everything stays in 16 bits but the sums. The taps of `Subpel_Filters` the frames here
 //! use have nothing at either end, are all even and 254 at most, so that half of one is a
@@ -14,6 +15,8 @@
 //! bits is rounding the whole of it by 3.
 
 use super::Level;
+
+pub(crate) mod bytes;
 
 /// `InterRound0` (7.11.3.2) at 8 and 10 bits.
 const ROUND0: u32 = 3;
@@ -121,6 +124,10 @@ pub(crate) fn down(
         #[cfg(target_arch = "x86_64")]
         super::Kind::Sse41 if plain(taps) && (w == 4 || w % 8 == 0) => {
             super::x86::down_sse41(input, (w, h), taps, max, out);
+        }
+        #[cfg(target_arch = "aarch64")]
+        super::Kind::Neon if plain(taps) && w % 8 == 0 => {
+            super::aarch64::taps_down(input, (w, h), taps, max, out);
         }
         _ => down_twin(input, (w, h), taps, max, out),
     }

@@ -145,3 +145,28 @@ fn coefficients_past_the_clamp_go_through_the_single_transform() {
         assert_eq!(a, b);
     }
 }
+
+#[test]
+fn only_the_first_rows_are_read_where_the_rest_are_said_to_be_zero() {
+    use crate::transform::inverse_2d_first;
+    let mut random = Random(41);
+    for bit_depth in [8u8, 10] {
+        for tx in 0..4usize {
+            let w = 4usize << tx;
+            for rows in [1, 4, 5, 8, 12, 16, 32] {
+                let rows = rows.min(w);
+                // Zeros from the next multiple of 8 on are all the transform needs: what
+                // lies past them is never read, so anything may.
+                let held = rows.next_multiple_of(8).min(w);
+                let mut dequant: Vec<i32> = (0..w * w).map(|_| random.within(300)).collect();
+                dequant[rows * w..held * w].fill(0);
+                let mut zeros = dequant.clone();
+                zeros[held * w..].fill(0);
+                let (mut some, mut all) = (vec![7; w * w], vec![9; w * w]);
+                let ok = inverse_2d_first(&dequant, (tx, rows), 0, bit_depth, &mut some);
+                assert_eq!(ok, inverse_2d(&zeros, tx, 0, bit_depth, &mut all));
+                assert!(ok && some == all, "{bit_depth} {tx} {rows}");
+            }
+        }
+    }
+}

@@ -4,8 +4,10 @@
 //! for bit.
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
-//! checking at run time that the processor has them, and loads and stores within slices whose
-//! lengths were just checked. The functions take slices and integers, never pointers.
+//! checking at run time that the processor has them, loads and stores within slices whose
+//! lengths were just checked, and a block's rows read where they lie through one type that
+//! checks once that the slice holds them ([`held`]). The functions take slices and integers,
+//! never pointers.
 //!
 //! - **Matrix products of `f64`** ([`matmul`]), the two passes of the forward transform: each
 //!   lane holds one output and adds the products in the twin's order, one rounding for the
@@ -14,12 +16,15 @@
 //!   loops are laid out for it, was as fast as hand-written NEON.
 //! - **The eight-tap filters of inter prediction** ([`taps`]) on 16-bit samples, the first
 //!   pass straight from the reference plane: 16-bit lanes but for the sums, and in 16 bits
-//!   throughout for samples of 8 bits. SSE4.1, and on aarch64 the compiler's NEON code for
-//!   plain loops.
+//!   throughout for samples of 8 bits. SSE4.1; on aarch64 NEON for the second pass and the
+//!   compiler's NEON code for the first's plain loops.
 //! - **Sums of absolute and squared differences over rows of samples** ([`rows`]),
 //!   which the motion search takes straight from the planes and every trial's distortion
 //!   from its blocks: differences in 16 bits, sums in 32-bit lanes. SSE4.1 (its SSE2 part)
 //!   for the absolute ones; the compiler's own code for the squared.
+//! - **Sums of absolute differences of blocks of bytes** ([`bytes`]), for the search of a
+//!   picture of 8 bits on copies that hold a sample in a byte. NEON, SSE4.1 (its SSE2 part),
+//!   and AVX2 for blocks 32 bytes wide or more.
 //! - **Levels from coefficients** ([`quant`]), small ones dropped: four guessed at a time in
 //!   `f32`, and those too near an edge to tell worked out as the twin does. SSE4.1.
 //! - **The CDEF filter** ([`cdef`]) over a block inside the frame, in 16-bit lanes. NEON
@@ -27,13 +32,16 @@
 //! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
 //!   side, in 16-bit lanes. NEON and SSE4.1 (its SSE2 part).
 //!
-//! Every path here measured faster than its twin. There is no AVX2 code until one can be timed
-//! on a processor that has it (`docs/decisions/av1-encoder.md`).
+//! Every path here measured faster than its twin, but AVX2's, which no processor at hand
+//! has: that code is checked against the twins under emulation, and asked for by the
+//! functions that have it, each time, of a processor with SSE4.1.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
+pub(crate) mod bytes;
 pub(crate) mod cdef;
 pub(crate) mod deblock;
+mod held;
 pub(crate) mod quant;
 pub(crate) mod rows;
 pub(crate) mod taps;

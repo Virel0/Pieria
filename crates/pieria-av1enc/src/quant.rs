@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use crate::simd::{self, quant::Rule};
-use crate::tables::{ac_q, dc_q, scan};
+use crate::tables::{ac_q, dc_q, places, scan};
 
 /// How far below a half a coefficient may be and still round up: a dead zone, which trades a
 /// little distortion for many fewer small levels.
@@ -35,6 +35,11 @@ impl Quantizer {
             ac: ac_q(bit_depth, qindex),
             bit_depth,
         }
+    }
+
+    /// The DC step, in the units of the coefficients.
+    pub(crate) fn dc(&self) -> i32 {
+        self.dc
     }
 
     /// The AC step, in the units of the coefficients.
@@ -118,6 +123,33 @@ impl Quantizer {
         self.quantize_some(coefficients, (tx, coefficients.len()), lambda, levels)
     }
 
+    /// How a coefficient of the transform `4 << tx` wide other than the first becomes a
+    /// level with `lambda`.
+    fn rule(&self, tx: usize, lambda: f64) -> Rule {
+        let denominator = denominator(tx);
+        Rule {
+            step: f64::from(self.ac) / f64::from(denominator),
+            round: ROUND_AC,
+            most: self.most(1, denominator),
+            gain: gain(tx),
+            worth: lambda * BITS_ONE,
+        }
+    }
+
+    /// [`Quantizer::rule`], the rule of the first coefficient, whose level is kept whatever
+    /// it is worth, and what a level of ±1 must save to be kept as a block's last.
+    pub(crate) fn rules(&self, tx: usize, lambda: f64) -> (Rule, Rule, f64) {
+        let denominator = denominator(tx);
+        let first = Rule {
+            step: f64::from(self.dc) / f64::from(denominator),
+            round: ROUND_DC,
+            most: self.most(0, denominator),
+            gain: gain(tx),
+            worth: 0.0,
+        };
+        (self.rule(tx, lambda), first, lambda * BITS_LAST)
+    }
+
     /// [`Quantizer::quantize_trimmed`] over the first `used` coefficients, the rest left as
     /// `levels` has them.
     fn quantize_some(
@@ -127,15 +159,7 @@ impl Quantizer {
         lambda: f64,
         levels: &mut [i32],
     ) -> usize {
-        let denominator = denominator(tx);
-        let step = f64::from(self.ac) / f64::from(denominator);
-        let rule = Rule {
-            step,
-            round: ROUND_AC,
-            most: self.most(1, denominator),
-            gain: gain(tx),
-            worth: lambda * BITS_ONE,
-        };
+        let rule = self.rule(tx, lambda);
         let used = used.min(coefficients.len()).min(levels.len());
         if let (Some(from), Some(into)) = (coefficients.get(..used), levels.get_mut(..used)) {
             simd::quant::levels(simd::level(), from, &rule, into);
@@ -237,11 +261,13 @@ fn denominator(tx: usize) -> i32 {
 
 /// The end of block: one past the last coefficient in scan order that isn't zero.
 pub(crate) fn end_of_block(levels: &[i32], tx: usize) -> usize {
-    let order = scan(tx);
-    order
-        .iter()
-        .rposition(|&p| levels.get(usize::from(p)).is_some_and(|&l| l != 0))
-        .map_or(0, |c| c + 1)
+    // The largest place of a level that isn't zero: no walk back along the scan, and the
+    // compiler takes several levels at a time.
+    let placed = levels.iter().zip(places(tx));
+    let end = placed.fold(0, |end, (&level, &place)| {
+        end.max(if level != 0 { place } else { 0 })
+    });
+    end as usize
 }
 
 /// What [`estimate_bits`] counts for a level of magnitude `level`.

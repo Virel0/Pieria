@@ -1,0 +1,206 @@
+//! A block of the fast search coded: predicted as the decoder will, then the cheaper of
+//! without residual and with it.
+
+use super::Search;
+use crate::frame::{Block, Inter, Node};
+use crate::lean::predict::predict;
+use crate::lean::sample::Sample;
+use crate::lean::trial::{Tried, error, trial};
+use crate::search::INTER_BITS;
+use crate::search::inter::Candidate;
+use crate::tables::tx_type;
+
+/// An inter block, coded one way: its samples are the work's predictions if it is
+/// `skipped`, else its reconstructions with their residuals, and its levels the work's.
+pub(super) struct Choice {
+    inter: Inter,
+    /// Whether it goes without residual, none having been kept.
+    skipped: bool,
+    /// `skip`: no plane has a level.
+    pub(super) skip: bool,
+    pub(super) cost: f64,
+}
+
+impl<T: Sample> Search<'_, '_, T> {
+    /// How many columns and rows of the block `side` wide at `x`, `y` of `plane` lie in
+    /// the frame.
+    fn shown(&self, plane: usize, (x, y): (usize, usize), side: usize) -> (usize, usize) {
+        let dims = self.cell.dims;
+        let (w, h) = match plane {
+            0 => (dims.width, dims.height),
+            _ => (dims.width.div_ceil(2), dims.height.div_ceil(2)),
+        };
+        (w.saturating_sub(x).min(side), h.saturating_sub(y).min(side))
+    }
+
+    /// Predicts the block at luma sample `x`, `y` moved by `inter`'s vector into the
+    /// work's predictions, the luma one being the one a refinement kept if `luma`; and the
+    /// squared error of the three.
+    fn predicted(&mut self, inter: &Inter, (x, y, bsl): (usize, usize, u32), luma: bool) -> f64 {
+        let n = 4usize << bsl;
+        let mut error_of = 0.0;
+        for plane in 0..3 {
+            let sub = plane.min(1);
+            let (side, at) = (n >> sub, (x >> sub, y >> sub));
+            let shown = self.shown(plane, at, side);
+            let cell = &mut *self.cell;
+            let (Some(reference), Some(pred)) = (
+                cell.reference.planes.get(plane),
+                cell.work.preds.get_mut(plane),
+            ) else {
+                continue;
+            };
+            if plane == 0 && luma {
+                std::mem::swap(pred, &mut cell.work.tried.kept);
+            } else if let Some(pred) = pred.get_mut(..side * side) {
+                let at = (plane, at.0, at.1);
+                predict(
+                    reference,
+                    at,
+                    (side, side),
+                    inter.mv,
+                    pred,
+                    &mut cell.work.passes,
+                );
+            }
+            let pred = pred.get(..side * side).unwrap_or(&[]);
+            let source = cell.source.from(plane, at.0, at.1);
+            error_of += error(pred, side, source, shown) as f64;
+        }
+        error_of
+    }
+
+    /// Codes the luma block at sample `x`, `y`, and its chroma, predicted as `candidate`
+    /// says: without residual, or if `coded` the cheaper of that and with it. If `luma`,
+    /// the luma prediction is the one a refinement kept.
+    pub(super) fn evaluate(
+        &mut self,
+        candidate: &Candidate,
+        (x, y, bsl): (usize, usize, u32),
+        (coded, luma): (bool, bool),
+    ) -> Choice {
+        let mode_cost = self.cell.tools.lambda * (INTER_BITS + candidate.bits);
+        let skip_cost = self.predicted(&candidate.inter, (x, y, bsl), luma) + mode_cost;
+        let skipped = Choice {
+            inter: candidate.inter,
+            skipped: true,
+            skip: true,
+            cost: skip_cost,
+        };
+        if bsl == 4 || !self.cell.coefficients || !coded {
+            return skipped;
+        }
+        // No trial costs less than nothing, so once those made cost what going without
+        // residual does, the rest can't change that it wins.
+        let mut trials = [Tried::default(); 3];
+        let [a, b, c] = &mut trials;
+        *a = self.trial(0, (x, y, bsl));
+        let mut kept = a.cost + mode_cost < skip_cost;
+        if kept {
+            *b = self.trial(1, (x, y, bsl));
+            kept = a.cost + b.cost + mode_cost < skip_cost;
+        }
+        if kept {
+            *c = self.trial(2, (x, y, bsl));
+        }
+        let cost = a.cost + b.cost + c.cost + mode_cost;
+        if !kept || cost >= skip_cost {
+            self.clear(&trials, bsl);
+            return skipped;
+        }
+        Choice {
+            inter: candidate.inter,
+            skipped: false,
+            skip: trials.iter().all(|t| t.end == 0),
+            cost,
+        }
+    }
+
+    /// The trial of `plane`'s transform block of the block at luma sample `x`, `y`.
+    fn trial(&mut self, plane: usize, (x, y, bsl): (usize, usize, u32)) -> Tried {
+        let sub = plane.min(1);
+        let (tx, at) = (bsl as usize - sub, (x >> sub, y >> sub));
+        let side = 4usize << tx;
+        let shown = self.shown(plane, at, side);
+        let cell = &mut *self.cell;
+        let source = cell.source.from(plane, at.0, at.1);
+        let work = &mut *cell.work;
+        let (Some(pred), Some(levels), Some(recon)) = (
+            work.preds.get(plane).and_then(|p| p.get(..side * side)),
+            work.levels
+                .get_mut(plane)
+                .and_then(|l| l.get_mut(..side * side)),
+            work.coded
+                .get_mut(plane)
+                .and_then(|r| r.get_mut(..side * side)),
+        ) else {
+            return Tried::default();
+        };
+        let block = (source, pred);
+        trial(
+            &cell.tools,
+            block,
+            (tx, shown),
+            (levels, recon),
+            &mut work.room,
+        )
+    }
+
+    /// Puts zeros back where `trials` of a block left levels.
+    fn clear(&mut self, trials: &[Tried; 3], bsl: u32) {
+        let made = trials.iter().zip(&mut self.cell.work.levels);
+        for (plane, (tried, levels)) in made.enumerate() {
+            let side = (4usize << bsl) >> plane.min(1);
+            let used = (tried.rows * side).min(levels.len());
+            levels.get_mut(..used).unwrap_or(&mut []).fill(0);
+        }
+    }
+
+    /// Puts `choice` for the square at `r`, `c` into the superblock's samples and the
+    /// grid.
+    pub(super) fn apply(&mut self, r: usize, c: usize, bsl: u32, choice: &Choice) -> Node {
+        let n = 4usize << bsl;
+        let mut levels: [Vec<i32>; 3] = Default::default();
+        let work = &mut *self.cell.work;
+        for plane in 0..3 {
+            let sub = plane.min(1);
+            let (side, wide) = (n >> sub, 64 >> sub);
+            let from = match choice.skipped {
+                true => work.preds.get(plane),
+                false => work.coded.get(plane),
+            };
+            let (Some(from), Some(into)) = (from, work.samples.get_mut(plane)) else {
+                continue;
+            };
+            let first = (((r * 4) % 64) >> sub) * wide + (((c * 4) % 64) >> sub);
+            let rows = into.get_mut(first..).unwrap_or(&mut []).chunks_mut(wide);
+            for (line, row) in from.chunks(side).take(side).zip(rows) {
+                if let Some(row) = row.get_mut(..side) {
+                    row.copy_from_slice(line);
+                }
+            }
+            if let (false, Some(made), Some(kept)) = (
+                choice.skipped,
+                work.levels.get_mut(plane),
+                levels.get_mut(plane),
+            ) {
+                let made = made.get_mut(..side * side).unwrap_or(&mut []);
+                kept.extend_from_slice(made);
+                made.fill(0);
+            }
+        }
+        let block = Block {
+            r,
+            c,
+            bsl,
+            y_mode: choice.inter.mode,
+            uv_mode: 0,
+            tx_type: tx_type::DCT_DCT,
+            skip: choice.skip,
+            levels,
+            inter: Some(choice.inter),
+        };
+        self.grid.store(&block);
+        Node::Block(Box::new(block))
+    }
+}

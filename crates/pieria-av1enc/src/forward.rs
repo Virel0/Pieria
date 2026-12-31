@@ -12,20 +12,32 @@ use crate::simd;
 use crate::tables::{TRANSFORM_ROW_SHIFT, tx_type};
 use crate::transform::{Row, inverse_1d};
 
-/// How large the single coefficients are that the bases are measured with: large enough that
-/// the inverse's rounding is lost in it.
 mod quick;
 
+pub(crate) use quick::{Differences, Quick, Steps, turn};
+
+/// How large the single coefficients are that the bases are measured with: large enough that
+/// the inverse's rounding is lost in it.
 const PROBE: i32 = 1 << 16;
 
-/// The 1D forward bases of every size and kind.
 /// Vectors the transforms work in, kept from one block to the next.
 #[derive(Debug, Default)]
 pub(crate) struct Room {
     wide: [Vec<f64>; 2],
-    narrow: [Vec<f32>; 3],
+    narrow: [Vec<f32>; 2],
+    /// Levels turned about.
+    turned: Vec<i32>,
 }
 
+impl Room {
+    /// The levels of the last block [`Quick::levels_of`] made, turned about: the level of
+    /// row `k`, column `x` at `x * rows + k`, for the rows it wrote.
+    pub(crate) fn turned(&self) -> &[i32] {
+        &self.turned
+    }
+}
+
+/// The 1D forward bases of every size and kind.
 #[derive(Debug, Clone)]
 pub(crate) struct Forward {
     /// `[size][kind]` (size 0 to 3 for 4 to 32 points, kind 0 DCT and 1 ADST): `N × N`
@@ -34,7 +46,7 @@ pub(crate) struct Forward {
     /// The same, transposed: row `x` holds each vector's value at sample `x`.
     transposed: [[Vec<f64>; 2]; 4],
     /// The DCT worked out in fewer steps, for presets that take it.
-    quick: Option<quick::Quick>,
+    quick: Option<Quick>,
 }
 
 impl Forward {
@@ -63,13 +75,18 @@ impl Forward {
         }
     }
 
-    /// The transforms with the DCT worked out in fewer steps ([`quick`]): its coefficients
-    /// differ in their last bits from [`Forward::new`]'s, so the streams do.
+    /// The transforms with the DCT worked out in fewer steps too ([`quick`]), for whoever
+    /// asks for it: its coefficients differ in their last bits from the others'.
     pub(crate) fn quick() -> Self {
         Self {
-            quick: Some(quick::Quick::new()),
+            quick: Some(Quick::new()),
             ..Self::new()
         }
+    }
+
+    /// The DCT in fewer steps, if these transforms have it.
+    pub(crate) fn quicker(&self) -> Option<&Quick> {
+        self.quick.as_ref()
     }
 
     /// The 2D forward transform of `residual` (by rows, `4 << tx` square) for transform type
@@ -90,9 +107,6 @@ impl Forward {
         room: &mut Room,
     ) {
         let w = 4usize << tx;
-        if let (Some(quick), tx_type::DCT_DCT) = (&self.quick, kind) {
-            return quick.transform(residual, tx, out, room);
-        }
         let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
         let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
         let rows = self

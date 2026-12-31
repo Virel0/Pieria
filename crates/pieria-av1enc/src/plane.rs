@@ -32,6 +32,34 @@ impl Plane {
         }
     }
 
+    /// The window of `width` × `rows` samples from column `x0` and row `y0` of a plane, each
+    /// row what `row` adds for its number to the samples so far: `width` samples, or it is
+    /// cut or filled with zeros to them. No sample is set twice.
+    pub(crate) fn gathered(
+        (x0, y0): (usize, usize),
+        (width, rows): (usize, usize),
+        mut row: impl FnMut(usize, &mut Vec<u16>),
+    ) -> Self {
+        let mut samples = Vec::with_capacity(width * rows);
+        for i in 0..rows {
+            row(y0 + i, &mut samples);
+            samples.resize((i + 1) * width, 0);
+        }
+        Self {
+            samples,
+            stride: width,
+            x0,
+            y0,
+        }
+    }
+
+    /// Makes this the window of `width` × `rows` samples from column `x0` and row `y0` of
+    /// a plane, its samples whatever the vector held, zeros where it held none.
+    pub(crate) fn reset(&mut self, (x0, y0): (usize, usize), width: usize, rows: usize) {
+        self.samples.resize(width * rows, 0);
+        (self.stride, self.x0, self.y0) = (width, x0, y0);
+    }
+
     /// Makes this an empty window whose rows start at column 0, the first at row `y0`, with
     /// room for `samples` samples and no more than it had or they take.
     pub(crate) fn start(&mut self, y0: usize, samples: usize) {

@@ -1,7 +1,7 @@
 //! Runs pieria-av1enc's vector code with every instruction set the processor has and its
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
 //! forward transform, the eight-tap filters of inter prediction, the motion search's sums of
-//! absolute differences over blocks, the CDEF filter over a block, and the deblocking filter
+//! absolute differences over blocks of samples and of bytes, the CDEF filter over a block, and the deblocking filter
 //! across the eight lines of an edge, at the sizes and in the ranges the encoder uses.
 //! Likewise the inverse transform on several rows or columns at once and on one at a time,
 //! which must agree on whether the coefficients stay in range and, when they do, on the
@@ -96,6 +96,13 @@ fuzz_target!(|data: &[u8]| {
             for out in each {
                 assert_eq!(out, twin);
             }
+            // And the same blocks of the samples' low bytes, as the search of a picture of
+            // 8 bits sums them.
+            let low = |v: &[u16]| v.iter().map(|&s| s as u8).collect::<Vec<u8>>();
+            let (each, twin) = twins::bytes(&low(&a), &low(&b), (stride, n, after), stop / 256);
+            for out in each {
+                assert_eq!(out, twin);
+            }
         }
         3 => {
             // A window of 12 rows of samples of at most 10 bits around a block of 4 × 4 or
@@ -118,6 +125,39 @@ fuzz_target!(|data: &[u8]| {
                 .collect();
             let window: Vec<u16> = (0..12 * stride).map(|_| next16() as u16 & max).collect();
             if let Some((each, twin)) = twins::cdef(&window, (stride, 2 * stride + 2, n), &taps) {
+                for out in each {
+                    assert_eq!(out, twin);
+                }
+            }
+            // Samples of 8 bits also as bytes, with strengths a byte's filter has and any:
+            // the block of 8 × 8 as the 16-bit twin makes it.
+            if n == 8 && max == 255 {
+                let bytes: Vec<u8> = window.iter().map(|&s| s as u8).collect();
+                let small: Vec<(usize, i16, i16, u32)> = taps
+                    .iter()
+                    .map(|&(at, weight, strength, shift)| match extra & 1 {
+                        0 => (at, weight, 1 + strength % 15, shift),
+                        _ => (at, weight + (strength & 2), strength * 3, shift),
+                    })
+                    .collect();
+                if let Some((each, twin)) = twins::cdef_bytes(&bytes, stride, &small) {
+                    for out in each {
+                        assert_eq!(out, twin);
+                    }
+                    let block = (stride, 2 * stride + 2, 8);
+                    if let Some((_, wide)) = twins::cdef(&window, block, &small) {
+                        let wide: Vec<u8> = wide.as_flattened().iter().map(|&s| s as u8).collect();
+                        assert_eq!(wide, twin);
+                    }
+                }
+            }
+            // The same block at a frame's edge: some samples around it stand for neighbours
+            // outside the frame.
+            let gone: Vec<usize> = (0..usize::from(extra % 40))
+                .map(|_| usize::from(next16() as u16) % (12 * stride))
+                .collect();
+            let block = (stride, 2 * stride + 2, n);
+            if let Some((each, twin)) = twins::cdef_edged(&window, block, &taps, &gone) {
                 for out in each {
                     assert_eq!(out, twin);
                 }
@@ -195,6 +235,15 @@ fuzz_target!(|data: &[u8]| {
             let (each, twin) = twins::taps(&samples, stride, (w, h), &taps, max);
             for out in each {
                 assert_eq!(out, twin);
+            }
+            // Samples of 8 bits also as bytes, which give the passes' results in 16 bits.
+            if max == 255 {
+                let bytes: Vec<u8> = samples.iter().map(|&s| s as u8).collect();
+                let (each, held) = twins::taps_bytes(&bytes, stride, (w, h), &taps);
+                assert_eq!(held, twin);
+                for out in each {
+                    assert_eq!(out, held);
+                }
             }
         }
     }

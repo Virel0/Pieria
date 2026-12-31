@@ -3,11 +3,13 @@
 //! shifts and clamps. The decoder runs exactly these on the coefficients the encoder sends,
 //! so the encoder's reconstruction runs them too.
 
-mod lanes;
+pub(crate) mod lanes;
 
 use crate::tables::{COS128, TRANSFORM_ROW_SHIFT, tx_type};
 
+#[cfg(any(test, feature = "twins"))]
 pub(crate) use lanes::inverse_2d;
+pub(crate) use lanes::inverse_2d_first;
 
 /// The working array `T` of the 1D transforms, 32 entries for the sizes used here.
 pub(crate) type Row = [i32; 32];
@@ -433,6 +435,48 @@ pub(crate) fn inverse_2d_single(
         }
     }
     ok
+}
+
+/// [`inverse_2d_single`] with the DCT both ways of coefficients that are all zero but the
+/// first, `first`: its row once, then one column for each value the row gives, which is one
+/// value for the whole row, so two transforms of one row stand for the block's.
+#[must_use]
+pub(crate) fn inverse_2d_alone(first: i32, tx: usize, bit_depth: u8, residual: &mut [i32]) -> bool {
+    let mut ok = true;
+    let n = tx as u32 + 2;
+    let w = 1usize << n;
+    let row_shift = u32::from(TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0));
+    let row_clamp = u32::from(bit_depth) + 8;
+    let col_clamp = (u32::from(bit_depth) + 6).max(16);
+    let (lo, hi) = (-(1i32 << (col_clamp - 1)), (1i32 << (col_clamp - 1)) - 1);
+    let mut row: Row = [0; 32];
+    if let Some(t) = row.first_mut() {
+        *t = first;
+    }
+    inverse_1d(&mut row, n, false, row_clamp, &mut ok);
+    let row = row.map(|v| round2(v, row_shift).clamp(lo, hi));
+    // The column of the value before, kept while the values stay the same.
+    let mut made: Option<(i32, Row)> = None;
+    for (j, &top) in row.iter().enumerate().take(w) {
+        let column = match made {
+            Some((value, column)) if value == top => column,
+            _ => {
+                let mut t: Row = [0; 32];
+                if let Some(t) = t.first_mut() {
+                    *t = top;
+                }
+                inverse_1d(&mut t, n, false, col_clamp, &mut ok);
+                t.map(|v| round2(v, 4))
+            }
+        };
+        made = Some((top, column));
+        for (line, v) in residual.chunks_mut(w).zip(column).take(w) {
+            if let Some(o) = line.get_mut(j) {
+                *o = v;
+            }
+        }
+    }
+    ok && residual.len() >= w * w
 }
 
 /// `Round2( x, n )` (4.7).

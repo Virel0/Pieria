@@ -251,3 +251,83 @@ fn the_chosen_strengths_never_add_error() {
         assert!(after <= before, "case {case}: {after} vs {before}");
     }
 }
+
+#[test]
+fn a_row_at_a_time_finds_the_direction_a_sample_at_a_time_does() {
+    let mut state = 3u32;
+    for bit_depth in [8u8, 10] {
+        for spread in [1u32, 4, 40, 1 << bit_depth] {
+            // 24 columns of 20 rows: blocks inside, and past the right and bottom edges.
+            let mut p = Plane::new(24, 20, 0);
+            for y in 0..20 {
+                for x in 0..24 {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let wave = (x as u32 * 3 + y as u32 * 5) % spread;
+                    let s = (wave + (state >> 9) % spread).min((1 << bit_depth) - 1);
+                    p.set(x, y, s as u16);
+                }
+            }
+            for (x0, y0) in [(0, 0), (8, 8), (13, 5), (16, 12), (20, 8), (8, 16), (24, 0)] {
+                let plain = super::direction_plain(&p, x0, y0, bit_depth);
+                assert_eq!(
+                    direction(&p, x0, y0, bit_depth),
+                    plain,
+                    "{x0} {y0} {spread}"
+                );
+            }
+        }
+        // The largest sums: a block of the largest samples, and of the least.
+        let full = Plane::new(8, 8, (1 << bit_depth) - 1);
+        assert_eq!(
+            direction(&full, 0, 0, bit_depth),
+            super::direction_plain(&full, 0, 0, bit_depth)
+        );
+        let none = Plane::new(8, 8, 0);
+        assert_eq!(
+            direction(&none, 0, 0, bit_depth),
+            super::direction_plain(&none, 0, 0, bit_depth)
+        );
+    }
+}
+
+#[test]
+fn blocks_at_the_frames_edges_filter_in_registers_as_sample_by_sample() {
+    use super::filter_with;
+    use super::inside::filter_inside;
+    let mut state = 5u32;
+    let mut next = move |below: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 10) % below
+    };
+    for bit_depth in [8u8, 10] {
+        // A frame of 24 × 16 in planes extended to a superblock: every luma block of it
+        // lies at an edge but the middle one of the top and bottom rows' neighbours.
+        let a = area(24, 16, bit_depth);
+        let mut planes = [Plane::new(64, 64, 0), Plane::new(32, 32, 0)];
+        for p in &mut planes {
+            for y in 0..p.rows() {
+                for x in 0..p.width() {
+                    p.set(x, y, next(1 << bit_depth) as u16);
+                }
+            }
+        }
+        for round in 0..60 {
+            let strengths = ((next(16)) as u8, [0, 1, 2, 4][next(4) as usize]);
+            let damping = 3 + next(4) as u8;
+            for (plane, input) in planes.iter().enumerate() {
+                for (r, c) in [(0, 0), (0, 2), (0, 4), (2, 0), (2, 2), (2, 4)] {
+                    let b = direction(&planes[0], c * 4, r * 4, bit_depth);
+                    let f = match plane {
+                        0 => luma_strengths(strengths, b.dir, b.var, damping, bit_depth),
+                        _ => chroma_strengths(strengths, b.dir, damping, bit_depth),
+                    };
+                    let at = At { r, c, area: a };
+                    let (mut plain, mut quick) = (input.clone(), input.clone());
+                    filter_with(input, plane, at, f, |x, y, v| plain.set(x, y, v as u16));
+                    assert!(filter_inside(input, &mut quick, plane, at, f));
+                    assert_eq!(samples(&quick), samples(&plain), "{round} {plane} {r} {c}");
+                }
+            }
+        }
+    }
+}

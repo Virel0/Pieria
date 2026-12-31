@@ -178,42 +178,81 @@ fn interleaved(a: __m128i, b: __m128i) -> [__m128i; 2] {
     [_mm_unpacklo_epi16(a, b), _mm_unpackhi_epi16(a, b)]
 }
 
+/// The rows a second pass holds for eight columns: the pairs of rows 1 and 2, 2 and 3, and
+/// so on to 5 and 6 of an output's eight, interleaved, and the last row read.
+struct Held {
+    pairs: [[__m128i; 2]; 5],
+    before: __m128i,
+}
+
+/// Eight values of row `r` of `input`, `w` wide, from column `x` on; zeros where it has
+/// none, and after the first four for a width of 4.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn column(input: &[i16], w: usize, (x, r): (usize, usize)) -> __m128i {
+    let row = input.get(r * w + x..).unwrap_or(&[]);
+    match (w, row.first_chunk::<8>(), row.first_chunk::<4>()) {
+        (4, _, Some(&[a, b, c, d])) => load_i16(&[a, b, c, d, 0, 0, 0, 0]),
+        (_, Some(eight), _) => load_i16(eight),
+        _ => _mm_setzero_si128(),
+    }
+}
+
+impl Held {
+    /// The rows the first output of the columns from `x` on reads.
+    #[inline]
+    #[target_feature(enable = "sse4.1")]
+    fn new(input: &[i16], w: usize, x: usize) -> Self {
+        let mut before = column(input, w, (x, 1));
+        let mut pairs = [[_mm_setzero_si128(); 2]; 5];
+        for (k, pair) in pairs.iter_mut().enumerate() {
+            let row = column(input, w, (x, k + 2));
+            *pair = interleaved(before, row);
+            before = row;
+        }
+        Self { pairs, before }
+    }
+
+    /// The eight sums of output row `r`, rounded by 11 bits, in 16-bit lanes; then moves
+    /// on a row. The rows an output reads are `r + 1` to `r + 6`: the pairs held have all
+    /// of them but for the row it moves on to.
+    #[inline]
+    #[target_feature(enable = "sse4.1")]
+    fn next(
+        &mut self,
+        input: &[i16],
+        w: usize,
+        (x, r): (usize, usize),
+        taps: &[__m128i; 3],
+    ) -> __m128i {
+        let [a, b, c] = *taps;
+        let half = _mm_set1_epi32(1 << 10);
+        let [one, next, two, after, three] = self.pairs;
+        let sum = |i: usize| {
+            let of = |pair: [__m128i; 2], taps| {
+                _mm_madd_epi16(if i == 0 { pair[0] } else { pair[1] }, taps)
+            };
+            let sum = _mm_add_epi32(_mm_add_epi32(of(one, a), of(two, b)), of(three, c));
+            _mm_srai_epi32::<11>(_mm_add_epi32(sum, half))
+        };
+        let both = _mm_packs_epi32(sum(0), sum(1));
+        let row = column(input, w, (x, r + 7));
+        self.pairs = [next, two, after, three, interleaved(self.before, row)];
+        self.before = row;
+        both
+    }
+}
+
 /// [`crate::simd::taps::down`] eight columns at a time, from the top: two rows interleaved
 /// serve three outputs, two rows apart, so each new row is read and interleaved once.
 #[target_feature(enable = "sse4.1")]
 fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], max: u16, out: &mut [u16]) {
-    let [a, b, c] = pairs(taps);
+    let taps = pairs(taps);
     let (zero, top) = (_mm_setzero_si128(), _mm_set1_epi16(max as i16));
-    let half = _mm_set1_epi32(1 << 10);
-    let column = |x: usize, r: usize| -> __m128i {
-        let row = input.get(r * w + x..).unwrap_or(&[]);
-        match (w, row.first_chunk::<8>(), row.first_chunk::<4>()) {
-            (4, _, Some(&[a, b, c, d])) => load_i16(&[a, b, c, d, 0, 0, 0, 0]),
-            (_, Some(eight), _) => load_i16(eight),
-            _ => zero,
-        }
-    };
     for x in (0..w).step_by(8) {
-        let mut before = column(x, 1);
-        // The pairs of rows 1 and 2, 2 and 3, and so on to 5 and 6.
-        let mut held = [[zero; 2]; 5];
-        for (k, pair) in held.iter_mut().enumerate() {
-            let row = column(x, k + 2);
-            *pair = interleaved(before, row);
-            before = row;
-        }
+        let mut held = Held::new(input, w, x);
         for r in 0..h {
-            // The rows an output reads are r + 1 to r + 6: `held` has all its pairs but
-            // for the row it moves on to.
-            let [one, next, two, after, three] = held;
-            let sum = |i: usize| {
-                let of = |pair: [__m128i; 2], taps| {
-                    _mm_madd_epi16(if i == 0 { pair[0] } else { pair[1] }, taps)
-                };
-                let sum = _mm_add_epi32(_mm_add_epi32(of(one, a), of(two, b)), of(three, c));
-                _mm_srai_epi32::<11>(_mm_add_epi32(sum, half))
-            };
-            let both = _mm_packs_epi32(sum(0), sum(1));
+            let both = held.next(input, w, (x, r), &taps);
             let held_in = _mm_min_epi16(_mm_max_epi16(both, zero), top);
             let line = out.get_mut(r * w + x..).unwrap_or(&mut []);
             if w == 4 {
@@ -223,9 +262,9 @@ fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], max: u16, 
             } else if let Some(eight) = line.first_chunk_mut::<8>() {
                 store_u16(eight, held_in);
             }
-            let row = column(x, r + 7);
-            held = [next, two, after, three, interleaved(before, row)];
-            before = row;
         }
     }
 }
+
+mod bytes;
+pub(in crate::simd) use bytes::{along_bytes_sse41, down_bytes_sse41};

@@ -6,6 +6,8 @@
 
 use super::Level;
 
+pub(crate) mod bytes;
+
 /// A neighbour a block's samples are filtered with: how far after a sample of the block the
 /// neighbour lies in the window, counted from the window's first sample (so never before
 /// it), its tap's weight, its strength (not zero) and how far a difference is shifted
@@ -70,9 +72,52 @@ fn held(block: &Block<'_>, i: usize, taps: &[Tap]) -> bool {
     row(block, i, block.own).is_some() && taps.iter().all(|t| row(block, i, t.0).is_some())
 }
 
-/// [`filter_block`] in plain Rust, for a block the window holds: its twin.
+/// What a window holds where a neighbour lies outside the frame: no sample is as large.
+pub(crate) const GONE: u16 = u16::MAX;
+
+/// [`filter_block`] for a block at the frame's edge, in a window that holds [`GONE`] where
+/// a neighbour lies outside the frame: such a neighbour adds nothing to a sample's sum and
+/// isn't among those the result is held between, as 7.15.3 leaves it out. The block's own
+/// samples are never [`GONE`].
+#[inline]
+pub(crate) fn filter_block_edged(
+    at: Level,
+    block: &Block<'_>,
+    taps: &[Tap],
+    out: &mut [[u16; 8]; 8],
+) -> bool {
+    if block.n == 0 || block.n > 8 || !held(block, block.n - 1, taps) {
+        return false;
+    }
+    match at.0 {
+        #[cfg(target_arch = "aarch64")]
+        super::Kind::Neon if block.n == 8 || block.n == 4 => {
+            super::aarch64::cdef_block_edged(block, taps, out);
+        }
+        #[cfg(target_arch = "x86_64")]
+        super::Kind::Sse41 if block.n == 8 || block.n == 4 => {
+            super::x86::cdef_block_edged_sse41(block, taps, out);
+        }
+        _ => filter_block_edged_twin(block, taps, out),
+    }
+    true
+}
+
+/// [`filter_block`] in plain Rust: its twin.
 #[inline]
 pub(crate) fn filter_block_twin(block: &Block<'_>, taps: &[Tap], out: &mut [[u16; 8]; 8]) {
+    filter_rows::<false>(block, taps, out);
+}
+
+/// [`filter_block_edged`] in plain Rust: its twin.
+#[inline]
+pub(crate) fn filter_block_edged_twin(block: &Block<'_>, taps: &[Tap], out: &mut [[u16; 8]; 8]) {
+    filter_rows::<true>(block, taps, out);
+}
+
+/// The twins: a neighbour of [`GONE`] counts as the sample itself if `EDGED`.
+#[inline]
+fn filter_rows<const EDGED: bool>(block: &Block<'_>, taps: &[Tap], out: &mut [[u16; 8]; 8]) {
     for (i, line) in out.iter_mut().enumerate().take(block.n) {
         let mut v = [0i16; 8];
         for (v, &s) in v.iter_mut().zip(row(block, i, block.own).unwrap_or(&[])) {
@@ -83,7 +128,7 @@ pub(crate) fn filter_block_twin(block: &Block<'_>, taps: &[Tap], out: &mut [[u16
             let neighbours = row(block, i, after).unwrap_or(&[]);
             let each = sum.iter_mut().zip(&mut min).zip(&mut max).zip(&v);
             for ((((sum, min), max), &v), &s) in each.zip(neighbours) {
-                let s = s as i16;
+                let s = if EDGED && s == GONE { v } else { s as i16 };
                 let diff = s - v;
                 let magnitude = (strength - (diff.abs() >> adjust)).clamp(0, diff.abs());
                 *sum += weight * if diff < 0 { -magnitude } else { magnitude };

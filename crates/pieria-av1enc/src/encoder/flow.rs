@@ -20,16 +20,18 @@
 
 mod again;
 mod filter;
+mod jobs;
+pub(crate) mod lean;
 mod plan;
 mod source;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use pieria_core::Error;
 
-use crate::cdef::{Choices, set_by_quantizer};
+use crate::cdef::{Choices, set_for};
 use crate::cdf::Cdfs;
 use crate::deblock::{Area, LoopFilter, by_quantizer};
 use crate::ec::tokens::Tokens;
@@ -40,12 +42,13 @@ use crate::search::retry::Retry;
 use crate::tools::Filters;
 
 use super::apart::{Apart, beside};
-use super::symbols::{self, Coder};
+use super::symbols;
 use super::tiled::{Coding, Written};
 use super::{Coded, Encoder, Picture};
 use again::Passed;
 use filter::{FilterRows, Strip};
-use plan::{Plan, Step};
+use jobs::{Batch, Jobs, start, work};
+use plan::Plan;
 pub(super) use source::{INVALID, Source};
 
 /// What searching a superblock leaves.
@@ -92,23 +95,6 @@ struct Hand<'a> {
     invalid: AtomicBool,
 }
 
-/// Ends the work for every thread if this one stops before it is told to.
-struct Fail<'a> {
-    shared: &'a (Mutex<Plan>, Condvar),
-    finished: bool,
-}
-
-impl Drop for Fail<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            if let Ok(mut plan) = self.shared.0.lock() {
-                plan.fail();
-            }
-            self.shared.1.notify_all();
-        }
-    }
-}
-
 impl Flow<'_> {
     /// Codes the frame, its reconstruction with the in-loop filters into `recon`, planes
     /// whose samples may be anything. Gives the tiles as [`Coding::assemble`] takes them;
@@ -140,17 +126,8 @@ impl Flow<'_> {
         };
         let threads = self.coding.threads.min(plan.jobs());
         let shared = (Mutex::new(plan), Condvar::new());
-        let work = || hand.work(&shared);
-        thread::scope(|scope| {
-            let handles: Vec<_> = (1..threads)
-                .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
-            work();
-            for handle in handles {
-                // A thread that stopped short has said so in `shared`.
-                let _ = handle.join();
-            }
-        });
+        let work = || work(&hand, &shared);
+        thread::scope(|scope| start(scope, &work, threads));
         if hand.invalid.load(Ordering::Relaxed) {
             return Err(INVALID);
         }
@@ -159,58 +136,32 @@ impl Flow<'_> {
     }
 }
 
-/// What a thread did, to be told to the others.
-enum Done {
-    Searched(usize, usize),
-    Again(usize, usize),
-    Found(usize, usize, Tokens),
-    Coded(usize, Coder, usize),
-    Filtered,
-}
+impl Jobs for Hand<'_> {
+    fn threads(&self) -> usize {
+        self.flow.coding.threads
+    }
 
-impl Hand<'_> {
-    /// One thread's share: jobs from `shared` until none is left.
-    fn work(&self, shared: &(Mutex<Plan>, Condvar)) -> Option<()> {
-        let mut guard = Fail {
-            shared,
-            finished: false,
-        };
-        let mut done = Done::Filtered;
-        loop {
-            let mut plan = shared.0.lock().ok()?;
-            match std::mem::replace(&mut done, Done::Filtered) {
-                Done::Searched(t, k) => plan.searched(t, k)?,
-                Done::Again(t, k) => plan.tried(t, k)?,
-                Done::Found(t, k, tokens) => plan.writing.found(t, k, tokens)?,
-                Done::Coded(t, coder, symbols) => plan.writing.coded(t, coder, symbols)?,
-                Done::Filtered => {}
-            }
-            let step = next(plan, &shared.1)?;
-            done = match step {
-                Step::Search(t, k, c) => {
-                    self.search(t, k, c)?;
-                    Done::Searched(t, k)
-                }
-                Step::Again(t, k) => {
-                    self.again(t, k)?;
-                    Done::Again(t, k)
-                }
-                Step::Write(symbols::Step::Find(t, k)) => Done::Found(t, k, self.find(t, k)?),
-                Step::Write(symbols::Step::Code(t, mut coder, tokens)) => {
-                    coder.writer.replay(&tokens, &mut coder.cdfs);
-                    Done::Coded(t, coder, tokens.len())
-                }
-                Step::Filter(k) => {
-                    self.filter(k)?;
-                    Done::Filtered
-                }
-                Step::Write(_) | Step::Wait | Step::Stop => break,
-            };
+    fn searches(&self, batch: &Batch) -> Option<()> {
+        for (t, k, c) in batch.iter().flatten().copied() {
+            self.search(t, k, c)?;
         }
-        guard.finished = true;
         Some(())
     }
 
+    fn again(&self, t: usize, k: usize) -> Option<()> {
+        Hand::again(self, t, k)
+    }
+
+    fn find(&self, t: usize, k: usize) -> Option<Tokens> {
+        Hand::find(self, t, k)
+    }
+
+    fn filter(&self, k: usize) -> Option<()> {
+        Hand::filter(self, k)
+    }
+}
+
+impl Hand<'_> {
     /// The first 4 × 4 block row of tile `t`'s superblock row `k`.
     fn top(&self, t: usize, k: usize) -> Option<(TileRect, usize)> {
         let tile = self.tiles.get(t)?.rect;
@@ -308,30 +259,6 @@ impl Hand<'_> {
     }
 }
 
-/// The next step of `plan` that isn't to wait, waited for if need be.
-fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar) -> Option<Step> {
-    loop {
-        match plan.step() {
-            Step::Wait => {
-                plan.waiting += 1;
-                plan = more.wait(plan).ok()?;
-                plan.waiting -= 1;
-            }
-            Step::Stop => {
-                more.notify_all();
-                return Some(Step::Stop);
-            }
-            step => {
-                // One thread is woken for a job, and wakes the next if there is another.
-                if plan.waiting > 0 && plan.more() {
-                    more.notify_one();
-                }
-                return Some(step);
-            }
-        }
-    }
-}
-
 /// The superblock rows of `planes`, each as its strip of every plane.
 fn strips(planes: &mut [Plane; 3]) -> Vec<Vec<Strip<'_>>> {
     let mut rows: Vec<Vec<Strip<'_>>> = Vec::new();
@@ -414,7 +341,7 @@ impl Encoder {
             cols,
             idx: vec![0; cols * frame.mi_rows.div_ceil(SB4)],
         };
-        let set = || (set_by_quantizer(frame.qindex), choices());
+        let set = || (set_for(frame.qindex, self.preset.effort().live), choices());
         Filters {
             lf: match self.tools.deblock {
                 true => by_quantizer(frame.qindex),

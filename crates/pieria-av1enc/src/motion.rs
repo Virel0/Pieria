@@ -6,8 +6,9 @@
 //! one whose prediction was measured. Every candidate, refinements included, is clamped to at
 //! most 16 samples past the frame's edges and to the range is_mv_valid allows (6.10.25).
 
-mod bound;
+pub(crate) mod bound;
 
+use crate::coarse::Bytes;
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
 use crate::inter::{Column, Reference, Room, predict_in};
 use crate::mvcode;
@@ -19,7 +20,7 @@ use crate::simd;
 const MARGIN: i32 = 16;
 /// The largest whole-sample component, in eighths: is_mv_valid (6.10.25) requires every
 /// component of a vector below `1 << 14`.
-const MV_LIMIT: i32 = (1 << 14) - 8;
+pub(crate) const MV_LIMIT: i32 = (1 << 14) - 8;
 
 /// The block searched for: its luma samples and where they lie.
 pub(crate) struct Target<'a, S = u16> {
@@ -187,7 +188,7 @@ pub(crate) const APART_LIMIT: i32 = (1 << 13) - 16;
 
 /// The least and most a whole-sample vector for `t` may be, by component (row, column): at
 /// most [`MARGIN`] samples past the frame, and `limit` eighths from zero.
-fn bounds(t: &Spot, limit: i32) -> (Mv, Mv) {
+pub(crate) fn bounds(t: &Spot, limit: i32) -> (Mv, Mv) {
     let n = t.n as i32;
     let lo = [
         ((-(t.y as i32) - n - MARGIN) * 8).max(-limit),
@@ -250,13 +251,15 @@ pub(crate) fn search_fast(
     from: (&[Mv], Mv),
     work: (f64, u64),
 ) -> (Mv, u64) {
-    search_within(reference, source, t, from, work, MV_LIMIT)
+    search_within(reference, (source, None), t, from, work, MV_LIMIT)
 }
 
-/// [`search_fast`] among the vectors whose components lie at most `limit` eighths from zero.
+/// [`search_fast`] among the vectors whose components lie at most `limit` eighths from zero,
+/// the sums made from bytes where `source` comes with its samples in bytes too and the
+/// reference has them ([`Reference::sad_bytes`]).
 pub(crate) fn search_within(
     reference: &Reference<'_>,
-    source: &Plane,
+    (source, bytes): (&Plane, Option<&Bytes<'_>>),
     t: &Spot,
     (starts, origin): (&[Mv], Mv),
     (rate, enough): (f64, u64),
@@ -277,7 +280,10 @@ pub(crate) fn search_within(
         let half = (mv[1] & 4 != 0, mv[0] & 4 != 0);
         let bits = rate * mvcode::estimate_bits(diff);
         let stop = bound::losing(under, bits);
-        let sad = reference.sad_until(source, (t.x, t.y, t.n), (whole, half), stop);
+        let (block, to) = ((t.x, t.y, t.n), (whole, half));
+        let sad = bytes
+            .and_then(|bytes| reference.sad_bytes(bytes, block, to, stop))
+            .unwrap_or_else(|| reference.sad_until(source, block, to, stop));
         (sad, sad as f64 + bits)
     };
     let mut best = ([0, 0], u64::MAX, f64::MAX);

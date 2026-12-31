@@ -62,6 +62,39 @@ pub fn taps(
     (each, twin)
 }
 
+/// [`taps`] for samples held in bytes, clipped to 255.
+pub fn taps_bytes(
+    samples: &[u8],
+    stride: usize,
+    (w, h): (usize, usize),
+    taps: &[[i16; 8]; 2],
+) -> (Vec<Vec<i32>>, Vec<i32>) {
+    use simd::taps::bytes;
+    let (rows, [across, along]) = (h + 7, taps);
+    let run = |rows_pass: &dyn Fn(&mut [i16]), cols_pass: &dyn Fn(&[i16], &mut [u8])| {
+        let (mut first, mut second) = (vec![0; w * rows], vec![0; w * h]);
+        rows_pass(&mut first);
+        cols_pass(&first, &mut second);
+        let first = first.into_iter().map(i32::from);
+        first.chain(second.into_iter().map(i32::from)).collect()
+    };
+    let from = (samples, stride);
+    let each = simd::levels()
+        .into_iter()
+        .map(|at| {
+            run(
+                &|o| bytes::along(at, from, (w, rows), across, o),
+                &|i, o| bytes::down(at, i, (w, h), along, o),
+            )
+        })
+        .collect();
+    let twin = run(
+        &|o| bytes::along_twin(from, (w, rows), across, o),
+        &|i, o| bytes::down_twin(i, (w, h), along, o),
+    );
+    (each, twin)
+}
+
 /// The levels of `coefficients` at a step of `step`, with 0.42 of a step added before they are
 /// rounded down, `most` the largest, and those of ±1 dropped that don't save a squared error
 /// of `worth`: with each instruction set, then with the twin.
@@ -160,6 +193,35 @@ pub fn rows(
     (each, twin)
 }
 
+/// Sums of absolute differences over a block of `n` × `n` bytes, rows `stride` apart
+/// (`block` and `against`, each from the block's first byte on), against `against` itself
+/// and against its means with the bytes `after` on, stopping at `stop`: with each
+/// instruction set, then with the twin.
+pub fn bytes(
+    block: &[u8],
+    against: &[u8],
+    (stride, n, after): (usize, usize, usize),
+    stop: u64,
+) -> (Vec<[u64; 2]>, [u64; 2]) {
+    use simd::bytes::{Pair, sad, sad_twin};
+    let pair = |mean_with| Pair {
+        block: (block, stride),
+        against: (against, stride),
+        mean_with,
+        n,
+    };
+    let both = |sum: &dyn Fn(&Pair<'_>) -> u64| [sum(&pair(None)), sum(&pair(Some(after)))];
+    let each = simd::levels().into_iter();
+    #[cfg(target_arch = "x86_64")]
+    let narrow = each
+        .clone()
+        .map(|at| both(&|p| simd::bytes::sad_narrow(at, p, stop)));
+    let each = each.map(|at| both(&|p| sad(at, p, stop)));
+    #[cfg(target_arch = "x86_64")]
+    let each = each.chain(narrow);
+    (each.collect(), both(&|p| sad_twin(p, stop)))
+}
+
 /// The CDEF filter over the block of `n` × `n` samples (4 or 8, of at most 10 bits) that
 /// lies `own` after the first sample of `window`, a plane of `stride` samples a row, with
 /// `taps` (a neighbour's place in the window, its weight, its strength and its shift, whose
@@ -188,6 +250,76 @@ pub fn cdef(
     }
     let mut twin = [[0; 8]; 8];
     filter_block_twin(&block, taps, &mut twin);
+    Some((each, twin))
+}
+
+/// [`cdef`] for a block of 8 × 8 samples held in bytes, whose window `window` holds from
+/// two rows above and two columns left of it, `stride` to a row: with each instruction set
+/// and then with the twin; none if the window doesn't hold the rows the taps read.
+pub fn cdef_bytes(
+    window: &[u8],
+    stride: usize,
+    taps: &[(usize, i16, i16, u32)],
+) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+    use simd::cdef::bytes;
+    let block = bytes::Block {
+        window,
+        stride,
+        own: 2 * stride + 2,
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut out = [[0u8; 8]; 8];
+        if !bytes::filter_block(at, &block, taps, &mut out) {
+            return None;
+        }
+        each.push(out.as_flattened().to_vec());
+    }
+    let mut twin = [[0u8; 8]; 8];
+    bytes::filter_block_twin(&block, taps, &mut twin);
+    Some((each, twin.as_flattened().to_vec()))
+}
+
+/// [`cdef`] for a block at a frame's edge: `window` with each sample `gone` marks, counted
+/// from the window's first and outside the block, standing for a neighbour outside the
+/// frame, which the filter leaves out.
+#[allow(clippy::type_complexity, reason = "each level's block and the twin's")]
+pub fn cdef_edged(
+    window: &[u16],
+    (stride, own, n): (usize, usize, usize),
+    taps: &[(usize, i16, i16, u32)],
+    gone: &[usize],
+) -> Option<(Vec<[[u16; 8]; 8]>, [[u16; 8]; 8])> {
+    use simd::cdef::{Block, GONE, filter_block_edged, filter_block_edged_twin};
+    let mut window = window.to_vec();
+    let inside = |at: usize| {
+        let (y, x) = (
+            at.checked_sub(own)? / stride.max(1),
+            at.checked_sub(own)? % stride.max(1),
+        );
+        Some(y < n && x < n)
+    };
+    for &at in gone {
+        if let (Some(false) | None, Some(s)) = (inside(at), window.get_mut(at)) {
+            *s = GONE;
+        }
+    }
+    let block = Block {
+        window: &window,
+        stride,
+        own,
+        n,
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut out = [[0; 8]; 8];
+        if !filter_block_edged(at, &block, taps, &mut out) {
+            return None;
+        }
+        each.push(out);
+    }
+    let mut twin = [[0; 8]; 8];
+    filter_block_edged_twin(&block, taps, &mut twin);
     Some((each, twin))
 }
 

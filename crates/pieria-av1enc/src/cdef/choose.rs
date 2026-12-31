@@ -83,7 +83,8 @@ pub(crate) fn choose(frame: &FrameState) -> (Cdef, Choices) {
 /// [`by_quantizer`], which measures nothing.
 pub(crate) fn choose_on(frame: &FrameState, threads: usize, effort: &Effort) -> (Cdef, Choices) {
     if effort.fast {
-        return by_quantizer(frame);
+        let (_, choices) = by_quantizer(frame);
+        return (set_for(frame.qindex, effort.live), choices);
     }
     let cands = effort.cdef_candidates();
     let area = Area::of(frame);
@@ -186,6 +187,18 @@ pub(crate) fn set_by_quantizer(qindex: u8) -> Cdef {
     };
     if let Some(y) = cdef.y.first_mut() {
         *y = luma_by_quantizer(qindex);
+    }
+    cdef
+}
+
+/// The set a frame at `qindex` takes without a search: [`set_by_quantizer`]'s, or for
+/// [`crate::Preset::LIVE`] (`live`) that with half the primary strength, which measured
+/// fewer bytes at the same VMAF on every clip and as many at the same SSIM
+/// (`docs/decisions/av1-encoder.md`).
+pub(crate) fn set_for(qindex: u8, live: bool) -> Cdef {
+    let mut cdef = set_by_quantizer(qindex);
+    if let (true, Some(y)) = (live, cdef.y.first_mut()) {
+        y.0 /= 2;
     }
     cdef
 }

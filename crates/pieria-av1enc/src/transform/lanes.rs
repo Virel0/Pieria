@@ -12,6 +12,7 @@
 //! bits before a fifth is added). After it the values may wrap, and the result is thrown
 //! away, as the single transform's is.
 
+pub(crate) mod fused;
 mod narrow;
 
 use self::narrow::Narrow;
@@ -185,10 +186,24 @@ impl Steps for Wide {
 /// Rows, then columns, go through the 1D transform [`LANES`] at a time, or
 /// [`narrow::LANES`] where their values have 16 bits; rows of zeros, which give zeros, are left out. Coefficients beyond the bits 7.12.3 clamps them
 /// to, which the lanes don't hold, go through [`inverse_2d_single`].
+#[cfg(any(test, feature = "twins"))]
 #[must_use]
 pub(crate) fn inverse_2d(
     dequant: &[i32],
     tx: usize,
+    kind: u8,
+    bit_depth: u8,
+    residual: &mut [i32],
+) -> bool {
+    inverse_2d_first(dequant, (tx, 4 << tx), kind, bit_depth, residual)
+}
+
+/// [`inverse_2d`] of coefficients that are zero past their first `rows` rows: only those
+/// are read, and the rows after them up to a multiple of 8, which must hold zeros.
+#[must_use]
+pub(crate) fn inverse_2d_first(
+    dequant: &[i32],
+    (tx, rows): (usize, usize),
     kind: u8,
     bit_depth: u8,
     residual: &mut [i32],
@@ -200,7 +215,10 @@ pub(crate) fn inverse_2d(
     let col_clamp = (u32::from(bit_depth) + 6).max(16);
     let limit = 1i32 << (row_clamp - 1);
     let clamped = |&d: &i32| (-limit..limit).contains(&d);
-    if dequant.len() < w * w || residual.len() < w * w || !dequant.iter().all(clamped) {
+    // Whole bands of rows, whichever way they go through.
+    let used = rows.next_multiple_of(narrow::LANES).min(w) * w;
+    let read = dequant.get(..used).unwrap_or(dequant);
+    if dequant.len() < w * w || residual.len() < w * w || !read.iter().all(clamped) {
         return inverse_2d_single(dequant, tx, kind, bit_depth, residual);
     }
     let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
@@ -214,12 +232,9 @@ pub(crate) fn inverse_2d(
     } else {
         LANES
     };
-    for (input, output) in dequant
-        .chunks(band)
-        .zip(residual.chunks_mut(band))
-        .take(w * w / band)
-    {
-        if input.iter().all(|&d| d == 0) {
+    let bands = dequant.chunks(band).zip(residual.chunks_mut(band));
+    for (i, (input, output)) in bands.take(w * w / band).enumerate() {
+        if i * band >= used || input.iter().all(|&d| d == 0) {
             output.fill(0);
             continue;
         }
@@ -313,15 +328,23 @@ fn wide_columns(residual: &mut [i32], j: usize, (n, adst, bits): (u32, bool, u32
 fn narrow_columns(residual: &mut [i32], j: usize, (n, adst): (u32, bool)) -> bool {
     let w = 1usize << n;
     let mut wide = Narrow::new();
+    // Eight values of a known place a row, which the compiler narrows and widens together.
+    let eight = |row: &[i32]| {
+        row.get(j..)
+            .and_then(|row| row.first_chunk::<{ narrow::LANES }>().copied())
+    };
     for (t, row) in wide.t.iter_mut().zip(residual.chunks(w)) {
-        for (t, &v) in t.iter_mut().zip(row.iter().skip(j)) {
-            *t = v as i16;
+        if let Some(from) = eight(row) {
+            *t = from.map(|v| v as i16);
         }
     }
     let ok = wide.inverse(n, adst);
     for (t, row) in wide.rows().zip(residual.chunks_mut(w)) {
-        for (o, v) in row.iter_mut().skip(j).zip(t) {
-            *o = round2(v, 4);
+        let into = row
+            .get_mut(j..)
+            .and_then(|row| row.first_chunk_mut::<{ narrow::LANES }>());
+        if let Some(into) = into {
+            *into = t.map(|v| round2(v, 4));
         }
     }
     ok

@@ -6,6 +6,7 @@ use pieria_core::{Error, Limits, Threads};
 
 use crate::cdf::Cdfs;
 use crate::coarse::Coarse;
+use crate::encoder::flow::lean::Kept;
 use crate::encoder::{Coded, Encoded, Encoder, Picture, Previous, Settings};
 use crate::plane::Plane;
 use crate::preset::Preset;
@@ -37,6 +38,36 @@ pub struct Gop {
     coarse: Option<Coarse>,
     /// Whether it does ([`Preset::LIVE`]).
     live: bool,
+    /// The frame the next one predicts from, where inter frames are coded in planes of
+    /// their samples' own size ([`Encoder::encode_lean`]).
+    lean: Option<Lean>,
+    /// Whether `lean` holds the frame before this one.
+    fresh: bool,
+}
+
+/// A frame to predict from in planes of its samples' own size: bytes at 8 bits.
+#[derive(Debug, Clone)]
+enum Lean {
+    Eight(Box<Kept<u8>>),
+    Ten(Box<Kept<u16>>),
+}
+
+impl Lean {
+    /// Takes `planes`, a reconstruction of `shown` columns and rows at `depth` bits, as the
+    /// frame to predict from, in the buffers of `kept` if they are of that depth.
+    fn refer(kept: Option<Self>, planes: &[Plane; 3], shown: (usize, usize), depth: u8) -> Self {
+        let mut lean = match (kept, depth) {
+            (Some(Self::Eight(kept)), 8) => Self::Eight(kept),
+            (Some(Self::Ten(kept)), 10) => Self::Ten(kept),
+            (_, 8) => Self::Eight(Box::default()),
+            _ => Self::Ten(Box::default()),
+        };
+        match &mut lean {
+            Self::Eight(kept) => kept.refer(planes, shown),
+            Self::Ten(kept) => kept.refer(planes, shown),
+        }
+        lean
+    }
 }
 
 impl Gop {
@@ -73,6 +104,8 @@ impl Gop {
             rate: None,
             coarse: None,
             live: false,
+            lean: None,
+            fresh: false,
         })
     }
 
@@ -133,6 +166,9 @@ impl Gop {
     /// Encodes the next picture: a key frame at the start of each interval, else an inter
     /// frame. A picture that fails to code changes nothing, so the next one takes its place.
     pub fn encode(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        if self.fresh && self.since_key < self.key_interval {
+            return self.encode_lean(picture);
+        }
         let previous = self
             .reference
             .as_ref()
@@ -167,8 +203,18 @@ impl Gop {
         let next_inter = self.since_key < self.key_interval;
         let depth = self.encoder.settings().bit_depth;
         let [luma, ..] = &planes;
-        self.coarse = (next_inter && self.live).then(|| Coarse::of(luma, depth));
-        let old = if next_inter {
+        let visible = {
+            let s = self.encoder.settings();
+            (s.width as usize, s.height as usize)
+        };
+        // The next frame predicts from this one in planes of its samples' own size.
+        self.fresh = next_inter && self.encoder.lean();
+        if self.fresh {
+            self.lean = Some(Lean::refer(self.lean.take(), &planes, visible, depth));
+        }
+        let kept = next_inter && !self.fresh;
+        self.coarse = (kept && self.live).then(|| Coarse::of(luma, visible, depth));
+        let old = if kept {
             self.reference.replace(planes)
         } else {
             self.encoder.keep(planes);
@@ -177,6 +223,42 @@ impl Gop {
         if let Some(old) = old {
             self.encoder.keep(old);
         }
+        self.cdfs = (next_inter && self.encoder.carries_cdfs()).then(|| Box::new(cdfs));
+        Ok(coded)
+    }
+}
+
+impl Gop {
+    /// [`Gop::encode`] for an inter frame predicting from the frame `lean` holds.
+    fn encode_lean(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        let (encoder, cdfs) = (&self.encoder, self.cdfs.as_deref());
+        let mut state = self.rate.clone();
+        let quantizer = match state.as_mut() {
+            Some(state) => {
+                state.steep(encoder.fast());
+                state.quantizer(false, self.key_interval)
+            }
+            None => encoder.settings().quantizer,
+        };
+        let (coded, cdfs) = match self.lean.as_mut() {
+            Some(Lean::Eight(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
+            Some(Lean::Ten(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
+            None => {
+                return Err(Error::Invalid {
+                    at: 0,
+                    what: "AV1 encoder reference planes",
+                });
+            }
+        };
+        if let Some(mut state) = state {
+            let bits = coded.data.len() as f64 * 8.0;
+            state.learn(false, coded.quantizer, bits);
+            state.spend(false, self.key_interval, coded.quantizer, bits);
+            self.rate = Some(state);
+        }
+        self.since_key += 1;
+        let next_inter = self.since_key < self.key_interval;
+        self.fresh = next_inter;
         self.cdfs = (next_inter && self.encoder.carries_cdfs()).then(|| Box::new(cdfs));
         Ok(coded)
     }

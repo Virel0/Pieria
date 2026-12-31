@@ -5,11 +5,9 @@ mod deblock;
 pub(super) use deblock::deblock_eight;
 
 use std::arch::x86_64::{
-    __m128d, __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_pd, _mm_avg_epu16,
-    _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_pd, _mm_loadu_si128, _mm_max_epi16,
-    _mm_min_epi16, _mm_mul_pd, _mm_mullo_epi16, _mm_or_si128, _mm_set1_epi16, _mm_set1_pd,
-    _mm_setzero_si128, _mm_sign_epi16, _mm_srai_epi16, _mm_srl_epi16, _mm_storeu_pd,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_subs_epu16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    __m128d, __m128i, _mm_add_epi32, _mm_add_pd, _mm_avg_epu16, _mm_loadu_pd, _mm_loadu_si128,
+    _mm_mul_pd, _mm_or_si128, _mm_set1_pd, _mm_setzero_si128, _mm_storeu_pd, _mm_storeu_si128,
+    _mm_subs_epu16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
 /// Calls a function compiled for SSE4.1.
@@ -23,11 +21,15 @@ macro_rules! checked {
 }
 
 mod blocks;
+mod bytes;
+mod cdef;
+mod cdef_bytes;
 pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
+pub(super) use bytes::sad_bytes;
 mod quant;
 pub(super) use quant::levels_sse41;
 mod taps;
-pub(super) use taps::{along_sse41, down_sse41};
+pub(super) use taps::{along_bytes_sse41, along_sse41, down_bytes_sse41, down_sse41};
 
 /// [`super::matmul`] with SSE4.1.
 pub(super) fn matmul_sse41(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
@@ -171,21 +173,6 @@ fn sad_block_inner(pair: &super::rows::Pair<'_>, stop: u64) -> u64 {
     total
 }
 
-/// The first eight samples of `row` as a register, or its first four with zeros after them
-/// where it holds fewer than eight; zeros if it holds fewer than four.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn load_row(row: &[u16]) -> __m128i {
-    if let Some(eight) = row.first_chunk::<8>() {
-        load_u16(eight)
-    } else if let Some(four) = row.first_chunk::<4>() {
-        // SAFETY: the array holds the 4 values of 16 bits, 64 bits, read.
-        unsafe { _mm_loadl_epi64(four.as_ptr().cast::<__m128i>()) }
-    } else {
-        _mm_setzero_si128()
-    }
-}
-
 /// [`super::cdef::filter_block`] with SSE4.1, for blocks of 4 × 4 and 8 × 8 that the window
 /// holds.
 pub(super) fn cdef_block_sse41(
@@ -193,45 +180,24 @@ pub(super) fn cdef_block_sse41(
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
 ) {
-    checked!(cdef_block_inner(block, taps, out));
+    checked!(cdef::block::<false>(block, taps, out));
 }
 
-/// [`super::cdef::filter_block`] with SSE4.1 (`PABSW` and `PSIGNW` are SSSE3's): a row of
-/// the block in a register, each tap's neighbours in another.
-#[target_feature(enable = "sse4.1")]
-fn cdef_block_inner(
+/// [`super::cdef::filter_block_edged`] with SSE4.1, for blocks of 4 × 4 and 8 × 8 that the
+/// window holds.
+pub(super) fn cdef_block_edged_sse41(
     block: &super::cdef::Block<'_>,
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
 ) {
-    let zero = _mm_setzero_si128();
-    for (i, line) in out.iter_mut().enumerate().take(block.n) {
-        let v = load_row(super::cdef::row(block, i, block.own).unwrap_or(&[]));
-        let (mut sum, mut min, mut max) = (zero, v, v);
-        for &(after, weight, strength, adjust) in taps {
-            let s = load_row(super::cdef::row(block, i, after).unwrap_or(&[]));
-            let diff = _mm_sub_epi16(s, v);
-            let size = _mm_abs_epi16(diff);
-            let shifted = _mm_srl_epi16(size, _mm_cvtsi32_si128(adjust as i32));
-            let left = _mm_sub_epi16(_mm_set1_epi16(strength), shifted);
-            let magnitude = _mm_min_epi16(_mm_max_epi16(left, zero), size);
-            let signed = _mm_sign_epi16(magnitude, diff);
-            sum = _mm_add_epi16(sum, _mm_mullo_epi16(_mm_set1_epi16(weight), signed));
-            min = _mm_min_epi16(min, s);
-            max = _mm_max_epi16(max, s);
-        }
-        // 8 + sum - (sum < 0): the shift gives -1 in a lane below zero.
-        let rounded = _mm_add_epi16(
-            _mm_add_epi16(sum, _mm_set1_epi16(8)),
-            _mm_srai_epi16::<15>(sum),
-        );
-        let filtered = _mm_add_epi16(v, _mm_srai_epi16::<4>(rounded));
-        let held = _mm_min_epi16(_mm_max_epi16(filtered, min), max);
-        let mut lanes = [0u16; 8];
-        // SAFETY: the array holds the 8 values written.
-        unsafe { _mm_storeu_si128(lanes.as_mut_ptr().cast::<__m128i>(), held) };
-        for (d, &lane) in line.iter_mut().zip(&lanes).take(block.n) {
-            *d = lane;
-        }
-    }
+    checked!(cdef::block::<true>(block, taps, out));
+}
+
+/// [`super::cdef::bytes::filter_block`] with SSE4.1, for taps its vector code takes.
+pub(super) fn cdef_bytes_sse41(
+    block: &super::cdef::bytes::Block<'_>,
+    taps: &[super::cdef::Tap],
+    out: &mut [[u8; 8]; 8],
+) {
+    checked!(cdef_bytes::block(block, taps, out));
 }

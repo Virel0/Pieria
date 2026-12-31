@@ -2,7 +2,7 @@
 
 mod apart;
 mod buffers;
-mod flow;
+pub(crate) mod flow;
 mod symbols;
 mod tiled;
 mod wavefront;

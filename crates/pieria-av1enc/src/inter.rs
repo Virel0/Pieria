@@ -15,7 +15,7 @@ const REF_SCALE_SHIFT: u32 = 14;
 /// `SUBPEL_BITS`.
 const SUBPEL_BITS: u32 = 4;
 /// `SCALE_SUBPEL_BITS`.
-const SCALE_SUBPEL_BITS: u32 = 10;
+pub(crate) const SCALE_SUBPEL_BITS: u32 = 10;
 /// `InterRound0` at 8 and 10 bits.
 const ROUND0: u32 = 3;
 /// `InterRound1` for single prediction; `InterPostRound` is then 0.
@@ -186,122 +186,6 @@ impl<'a> Reference<'a> {
     }
 }
 
-impl Reference<'_> {
-    /// The sum of absolute differences between the `n` × `n` luma block of `source` at `x`,
-    /// `y` and the reference's block `dx`, `dy` whole samples from it, moved a further half
-    /// sample right if `half.0` and down if `half.1`, by the mean of the two samples either
-    /// side (a guess at the interpolation filter's result, for searching only).
-    pub(crate) fn sad(
-        &self,
-        source: &Plane,
-        block: (usize, usize, usize),
-        whole: (i64, i64),
-        half: (bool, bool),
-    ) -> u64 {
-        self.sad_until(source, block, (whole, half), u64::MAX)
-    }
-
-    /// [`Reference::sad`] for a search that needs the sum only if it is under `stop`: a
-    /// block wholly inside the reference may give the sum of its first rows instead, once
-    /// that is `stop` or more ([`simd::rows::sad_block`]).
-    pub(crate) fn sad_until(
-        &self,
-        source: &Plane,
-        (x, y, n): (usize, usize, usize),
-        ((dx, dy), half): ((i64, i64), (bool, bool)),
-        stop: u64,
-    ) -> u64 {
-        let [plane, ..] = self.planes;
-        let [pw, ..] = self.widths;
-        let [stride, ..] = self.strides;
-        let [ph, ..] = self.heights;
-        let (rx, ry) = (x as i64 + dx, y as i64 + dy);
-        let (ex, ey) = (usize::from(half.0), usize::from(half.1));
-        let at = simd::level();
-        if rx >= 0 && ry >= 0 && rx as usize + n + ex <= pw && ry as usize + n + ey <= ph {
-            let first = ry as usize * stride + rx as usize;
-            let pair = simd::rows::Pair {
-                block: (source.from(x, y), source.width()),
-                against: (plane.get(first..).unwrap_or(&[]), stride),
-                mean_with: (ex + ey > 0).then_some(ex + ey * stride),
-                n,
-            };
-            return if self.narrow {
-                simd::rows::sad_block_narrow(at, &pair, stop)
-            } else {
-                simd::rows::sad_block(at, &pair, stop)
-            };
-        }
-        // Rows whose columns all lie in the plane are read whole, from the plane's first or
-        // last row where they lie above or below: what the clamp gives sample by sample.
-        let across = rx >= 0 && rx as usize + n + ex <= pw;
-        let last = (ph as i64 - 1).max(0);
-        let mut total = 0u64;
-        for i in 0..n {
-            let src = source.row(x, y + i, n);
-            if across {
-                let row = ry + i as i64;
-                let start = row.clamp(0, last) as usize * stride + rx as usize;
-                let a = plane.get(start..start + n).unwrap_or(&[]);
-                if ex + ey == 0 {
-                    total += u64::from(simd::rows::sad(at, src, a));
-                } else {
-                    let below = (row + ey as i64).clamp(0, last) as usize;
-                    let other = below * stride + rx as usize + ex;
-                    let b = plane.get(other..other + n).unwrap_or(&[]);
-                    total += u64::from(simd::rows::sad_mean(at, src, a, b));
-                }
-            } else {
-                let mut line = 0u32;
-                for (j, &s) in src.iter().enumerate() {
-                    let (cx, cy) = (rx + j as i64, ry + i as i64);
-                    let r = self.at(0, cx, cy) + self.at(0, cx + ex as i64, cy + ey as i64);
-                    line += u32::from(s).abs_diff((r as u32).div_ceil(2));
-                }
-                total += u64::from(line);
-            }
-        }
-        total
-    }
-}
-impl Reference<'_> {
-    /// [`Reference::sad`] at whole samples over one sample in sixteen of the block, every
-    /// fourth of every fourth row: a guess at the whole sum, for a coarse search.
-    pub(crate) fn sad_sparse(
-        &self,
-        source: &Plane,
-        (x, y, n): (usize, usize, usize),
-        (dx, dy): (i64, i64),
-    ) -> u64 {
-        let [plane, ..] = self.planes;
-        let [pw, ..] = self.widths;
-        let [stride, ..] = self.strides;
-        let [ph, ..] = self.heights;
-        let (rx, ry) = (x as i64 + dx, y as i64 + dy);
-        // As [`Reference::sad`] reads its rows.
-        let across = rx >= 0 && rx as usize + n <= pw;
-        let last = (ph as i64 - 1).max(0);
-        let mut total = 0u32;
-        for i in (2..n).step_by(4) {
-            let src = source.row(x, y + i, n).iter().skip(2).step_by(4);
-            if across {
-                let row = (ry + i as i64).clamp(0, last) as usize;
-                let start = row * stride + rx as usize;
-                let line = plane.get(start..start + n).unwrap_or(&[]);
-                for (&s, &r) in src.zip(line.iter().skip(2).step_by(4)) {
-                    total += u32::from(s.abs_diff(r));
-                }
-            } else {
-                for (j, &s) in src.enumerate() {
-                    let r = self.at(0, rx + 2 + 4 * j as i64, ry + i as i64);
-                    total += u32::from(s).abs_diff(r as u32);
-                }
-            }
-        }
-        u64::from(total)
-    }
-}
-
 /// `Round2Signed( x, n )`.
 fn round2_signed(x: i64, n: u32) -> i64 {
     let round = |x: i64| (x + (1 << (n - 1))) >> n;
@@ -310,7 +194,7 @@ fn round2_signed(x: i64, n: u32) -> i64 {
 
 /// The motion vector scaling process (7.11.3.3) at equal frame sizes: `startX` (or `startY`)
 /// for a block at sample `pos` of a plane subsampled by `sub`, moved by the component `mv`.
-fn start(pos: usize, mv: i32, sub: u32) -> i64 {
+pub(crate) fn start(pos: usize, mv: i32, sub: u32) -> i64 {
     let scale: i64 = 1 << REF_SCALE_SHIFT;
     let half: i64 = 1 << (SUBPEL_BITS - 1);
     let orig = ((pos as i64) << SUBPEL_BITS) + (i64::from(2 * mv) >> sub) + half;
@@ -320,7 +204,7 @@ fn start(pos: usize, mv: i32, sub: u32) -> i64 {
 }
 
 /// The taps of `Subpel_Filters[ filter ][ phase ]`.
-fn taps_16(filter: usize, phase: usize) -> [i16; 8] {
+pub(crate) fn taps_16(filter: usize, phase: usize) -> [i16; 8] {
     let from = (filter * 16 + phase) * 8;
     let taps = SUBPEL_FILTERS.get(from..).and_then(|t| t.first_chunk());
     taps.copied().unwrap_or([0; 8])
@@ -462,6 +346,7 @@ fn second_pass(
 }
 
 mod column;
+mod sums;
 pub(crate) use column::Column;
 
 #[cfg(test)]
