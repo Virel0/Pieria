@@ -56,6 +56,18 @@ smaller size (`RESPIC` other than 0).
   keeps them. Everything a stream can make large is bounded by the limits.
 - **Threads** (`threads.md`): anchors decode on the calling thread, B pictures on up to two
   workers by default; every thread count gives the same pictures.
+- **Speed:** a macroblock's prediction is written straight into the frame and its residual added
+  there. The loop filter runs by macroblock rows, one behind decoding: its result is the
+  standard's order over the whole picture (clause 8.6), as each edge is filtered before the later
+  ones whose samples it shares. Kernels for SSE4.1 and NEON do interpolation, the inverse
+  transforms and the loop filter (`simd.md`), chosen as the program runs, each with a twin in
+  plain Rust that tests and the `vc1_twins` fuzz target compare it with.
+- **Stills** (`trickplay`, `black-frames`): B pictures whose time isn't asked for aren't decoded, as
+  nothing predicts from them; the Simple and Main profiles' only where the stream doesn't
+  allow range reduction, as a B picture may bring the anchor it shares with the next picture to
+  its own range (clause 8.3.4.11). `black-frames` has only luma decoded. Some Matroska
+  files give frames their times in decoding order; there a B picture's own time is taken by
+  another picture when shown, so one whose time isn't before an earlier anchor's is decoded.
 - **Commands:** `gpu-decode --api cpu` and `--api auto` decode VC-1 on the processor from an
   elementary stream (`*.vc1`, or one that starts with a sequence header), Matroska and ASF;
   `trickplay` and `black-frames` from Matroska, ASF and transport streams; `transcode`'s
@@ -75,8 +87,8 @@ the streams at hand hold (I/P and B/B pairs) decode as ffmpeg decodes them, as d
 streams of field pictures the tests write, which have every pair of field types with each
 coding tool; on the other five ffmpeg departs from the standard, or doesn't apply range
 mapping.
-With its default three threads the decoder takes 0.73 to 0.86 of ffmpeg's wall time and a third
-to four fifths of its memory; on one thread it takes about twice ffmpeg's time, so the speed
-half of `speed-and-memory.md` isn't met there yet (`docs/benchmarks/2026-12-30-vc1-cpu.md`).
+On one thread the decoder takes ffmpeg's wall time or less, and with its default three threads
+about half of it or less where a stream has B pictures, with less memory in both, so
+`speed-and-memory.md` is met (`docs/benchmarks/2026-12-30-vc1-cpu-speed.md`).
 
 Date: 2026-12-30
