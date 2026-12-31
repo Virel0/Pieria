@@ -671,6 +671,39 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   predicts from. Where every level of a block's last rows must be zero, each coefficient
   being under its step less the rounding, those rows aren't gone through, which gives the
   same levels.
+  Its inter frames go through a path of their own (decided 2026-12-31,
+  `docs/benchmarks/2026-12-31-av1-lean.md`), `crate::lean` and `encoder/flow/lean`, where
+  a `Gop` codes them; key frames, frames with loop restoration and
+  `Encoder::encode_inter` keep the path of the other presets, and a test holds the two to
+  the same bytes and samples:
+  - the frame before is kept in planes of the samples' own size, bytes at 8 bits, with
+    borders of 96 luma samples that repeat the frame's nearest, so that a block is read
+    where it lies wherever a vector points; a superblock of the picture is copied into
+    such samples, with its means for the coarse search, by the first thread that reads
+    it;
+  - a superblock is searched in buffers its thread keeps from one frame to the next, and
+    put into the frame in one copy. Nothing here is `unsafe`: a row of the frame is
+    lent to one thread at a time, for that copy;
+  - the inverse transform reads the levels turned about, as the forward transform leaves
+    them, dequantizes as it reads, and adds its columns' results to the prediction;
+  - the eight-tap filters and CDEF have kernels for bytes (`simd::taps::bytes`,
+    `simd::cdef::bytes`), each with a twin;
+  - a superblock row's filters go in up to four parts of its columns, each a job, with
+    two 4 × 4 columns more either side as a row has two rows more: a frame's last rows
+    then keep every thread at work. The job that finishes a row makes its part of the
+    small copies and fills its borders;
+  - the blocks tried again as intra blocks and the deblocking filter work in 16 bits, in
+    windows copied from the frame.
+
+  Four of its choices changed with that (decided 2026-12-31), each measured on four clips
+  at two quantizers by the bytes that give the same VMAF and the same luma SSIM, and both
+  paths take them: CDEF's primary strength is half what the quantizer gives (4.1 points
+  fewer bytes at the same VMAF, 0.9 at the same SSIM); a block tried again as an intra
+  block takes the DCT alone; a block goes without its transform tried within a
+  twenty-fourth of the step a sample, not a thirty-second; a vector is refined to quarter
+  samples past a twelfth of the step, not a sixteenth. Together 3.7 points fewer bytes at
+  the same VMAF and 0.5 more at the same SSIM. Whatever saved more time cost SSIM, and
+  wasn't taken: the note has each.
 - **No pyramid** (decided 2026-12-30). Frames coded out of their shown order were built and
   measured, and are not in the code: groups of 2 to 16 pictures with order hints, the last
   coded first and hidden (`show_existing_frame` at its turn), the ones between predicting
@@ -694,11 +727,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
   on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
   memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses a fifth of
-  the memory. With `Preset::LIVE` its pictures score within 0.2 of SVT-AV1's or above by
-  VMAF at equal bytes in whole jobs, and 0.0004 to 0.003 below by luma SSIM; it takes 1.5 to
-  2.9 times SVT-AV1's time on a fast processor (`docs/benchmarks/2026-12-30-av1-live.md`). What is
-  still behind: the time, and low rates, where SVT-AV1's pyramid spends almost nothing on
-  most pictures.
+  the memory. With `Preset::LIVE` its pictures score 0.15 to 1.5 above SVT-AV1's by VMAF
+  at equal bytes in whole jobs, and 0.0003 to 0.003 below by luma SSIM; jobs of 10 bits
+  take SVT-AV1's time on a fast processor and jobs of 8 bits 1.4 to 1.7 times it
+  (`docs/benchmarks/2026-12-31-av1-lean.md`). What is still behind: the time at 8 bits, and
+  low rates, where SVT-AV1's pyramid spends almost nothing on most pictures.
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial
