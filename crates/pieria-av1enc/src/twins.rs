@@ -160,6 +160,35 @@ pub fn rows(
     (each, twin)
 }
 
+/// Sums of absolute differences over a block of `n` × `n` bytes, rows `stride` apart
+/// (`block` and `against`, each from the block's first byte on), against `against` itself
+/// and against its means with the bytes `after` on, stopping at `stop`: with each
+/// instruction set, then with the twin.
+pub fn bytes(
+    block: &[u8],
+    against: &[u8],
+    (stride, n, after): (usize, usize, usize),
+    stop: u64,
+) -> (Vec<[u64; 2]>, [u64; 2]) {
+    use simd::bytes::{Pair, sad, sad_twin};
+    let pair = |mean_with| Pair {
+        block: (block, stride),
+        against: (against, stride),
+        mean_with,
+        n,
+    };
+    let both = |sum: &dyn Fn(&Pair<'_>) -> u64| [sum(&pair(None)), sum(&pair(Some(after)))];
+    let each = simd::levels().into_iter();
+    #[cfg(target_arch = "x86_64")]
+    let narrow = each
+        .clone()
+        .map(|at| both(&|p| simd::bytes::sad_narrow(at, p, stop)));
+    let each = each.map(|at| both(&|p| sad(at, p, stop)));
+    #[cfg(target_arch = "x86_64")]
+    let each = each.chain(narrow);
+    (each.collect(), both(&|p| sad_twin(p, stop)))
+}
+
 /// The CDEF filter over the block of `n` × `n` samples (4 or 8, of at most 10 bits) that
 /// lies `own` after the first sample of `window`, a plane of `stride` samples a row, with
 /// `taps` (a neighbour's place in the window, its weight, its strength and its shift, whose

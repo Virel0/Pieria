@@ -1,7 +1,7 @@
 //! Runs pieria-av1enc's vector code with every instruction set the processor has and its
 //! scalar twins on any bytes and checks they agree, bit for bit: the matrix products of the
 //! forward transform, the eight-tap filters of inter prediction, the motion search's sums of
-//! absolute differences over blocks, the CDEF filter over a block, and the deblocking filter
+//! absolute differences over blocks of samples and of bytes, the CDEF filter over a block, and the deblocking filter
 //! across the eight lines of an edge, at the sizes and in the ranges the encoder uses.
 //! Likewise the inverse transform on several rows or columns at once and on one at a time,
 //! which must agree on whether the coefficients stay in range and, when they do, on the
@@ -93,6 +93,13 @@ fuzz_target!(|data: &[u8]| {
                 _ => (next16() as u16 as u64) * (n as u64) * (n as u64) / 4,
             };
             let (each, twin) = twins::rows(&a, &b, (stride, n, after), stop);
+            for out in each {
+                assert_eq!(out, twin);
+            }
+            // And the same blocks of the samples' low bytes, as the search of a picture of
+            // 8 bits sums them.
+            let low = |v: &[u16]| v.iter().map(|&s| s as u8).collect::<Vec<u8>>();
+            let (each, twin) = twins::bytes(&low(&a), &low(&b), (stride, n, after), stop / 256);
             for out in each {
                 assert_eq!(out, twin);
             }

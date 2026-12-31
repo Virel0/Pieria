@@ -265,6 +265,34 @@ impl Reference<'_> {
     }
 }
 impl Reference<'_> {
+    /// [`Reference::sad_until`] from bytes, where the reference comes with a copy of its
+    /// luma plane that holds a sample in a byte, `source` is the picture's and holds the
+    /// block, and the reference holds the block it is measured against: the same sum,
+    /// with a third of the instructions.
+    pub(crate) fn sad_bytes(
+        &self,
+        source: &crate::coarse::Bytes<'_>,
+        (x, y, n): (usize, usize, usize),
+        ((dx, dy), half): ((i64, i64), (bool, bool)),
+        stop: u64,
+    ) -> Option<u64> {
+        let against = self.coarse?.bytes()?;
+        let ([pw, ..], [ph, ..]) = (self.widths, self.heights);
+        let (rx, ry) = (x as i64 + dx, y as i64 + dy);
+        let (ex, ey) = (usize::from(half.0), usize::from(half.1));
+        let (rx, ry) = (usize::try_from(rx).ok()?, usize::try_from(ry).ok()?);
+        if rx + n + ex > pw || ry + n + ey > ph {
+            return None;
+        }
+        let pair = simd::bytes::Pair {
+            block: (source.from((x, y, n))?, source.stride),
+            against: (against.from((rx, ry, n + ex.max(ey)))?, against.stride),
+            mean_with: (ex + ey > 0).then_some(ex + ey * against.stride),
+            n,
+        };
+        Some(simd::bytes::sad(simd::level(), &pair, stop))
+    }
+
     /// [`Reference::sad`] at whole samples over one sample in sixteen of the block, every
     /// fourth of every fourth row: a guess at the whole sum, for a coarse search.
     pub(crate) fn sad_sparse(

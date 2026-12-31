@@ -87,6 +87,8 @@ impl Search<'_> {
         starts.extend([stack.mv(1), [0, 0]]);
         let work = (self.lambda.sqrt(), area * step / 16);
         let from = (starts.as_slice(), origin);
+        let bytes = self.bytes(r, c);
+        let source = (source, bytes.as_ref());
         let (mv, sad) = motion::search_within(reference, source, &spot, from, work, APART_LIMIT);
         if bsl > 1 && self.splits(reference, &spot, mv, sad, step) {
             return self.fast_split(r, c, bsl, reference, &[mv], retries);
@@ -149,9 +151,15 @@ impl Search<'_> {
         let whole = (i64::from(mv[1] >> 3), i64::from(mv[0] >> 3));
         let part = (mv[1] & 4 != 0, mv[0] & 4 != 0);
         let [source, ..] = self.frame.source;
+        let bytes = self.bytes(spot.y / 4, spot.x / 4);
+        let measure = |block| {
+            bytes
+                .and_then(|bytes| reference.sad_bytes(&bytes, block, (whole, part), u64::MAX))
+                .unwrap_or_else(|| reference.sad(source, block, whole, part))
+        };
         let worst = [(0, 0), (half, 0), (0, half), (half, half)]
             .into_iter()
-            .map(|(ox, oy)| reference.sad(source, (spot.x + ox, spot.y + oy, half), whole, part))
+            .map(|(ox, oy)| measure((spot.x + ox, spot.y + oy, half)))
             .max()
             .unwrap_or(0);
         spot.n == 32 || worst * 8 > sad * 3

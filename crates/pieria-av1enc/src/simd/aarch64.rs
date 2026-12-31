@@ -13,6 +13,8 @@ macro_rules! neon {
     };
 }
 
+mod bytes;
+pub(super) use bytes::sad_bytes;
 mod rows;
 pub(super) use rows::sad_block;
 

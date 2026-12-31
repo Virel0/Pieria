@@ -73,6 +73,9 @@ struct Scratch {
     quarters: [crate::frame::Mv; 4],
     /// Whether it gave any.
     coarse: bool,
+    /// The luma samples of the superblock in hand, each in a byte, for a picture of 8 bits
+    /// searched the fast way; empty otherwise.
+    bytes: Vec<u8>,
 }
 
 /// What a square's coding changes, to put back when another way wins.

@@ -133,15 +133,30 @@ impl Quick {
     }
 }
 
-/// `into[j][i] = from[i][j]`: a square turned about its diagonal.
+/// `into[j][i] = from[i][j]`: a square turned about its diagonal, four rows and columns at
+/// a time, which the compiler makes of four registers shuffled.
 fn turn<T: Copy, const N: usize>(from: &[[T; N]], into: &mut [[T; N]]) {
-    for (j, row) in into.iter_mut().enumerate() {
-        for (v, line) in row.iter_mut().zip(from) {
-            if let Some(&x) = line.get(j) {
-                *v = x;
+    let (bands, _) = into.as_chunks_mut::<4>();
+    for (i, rows) in from.as_chunks::<4>().0.iter().enumerate() {
+        let [a, b, c, d] = rows.each_ref().map(|row| row.as_chunks::<4>().0);
+        let tiles = a.iter().zip(b).zip(c.iter().zip(d));
+        for (((a, b), (c, d)), band) in tiles.zip(bands.iter_mut()) {
+            for (k, row) in band.iter_mut().enumerate() {
+                let (Some(tile), Some(lanes)) =
+                    (row.as_chunks_mut::<4>().0.get_mut(i), lanes(a, b, c, d, k))
+                else {
+                    return;
+                };
+                *tile = lanes;
             }
         }
     }
+}
+
+/// Value `k` of each of four rows of four.
+#[inline(always)]
+fn lanes<T: Copy>(a: &[T; 4], b: &[T; 4], c: &[T; 4], d: &[T; 4], k: usize) -> Option<[T; 4]> {
+    Some([*a.get(k)?, *b.get(k)?, *c.get(k)?, *d.get(k)?])
 }
 
 #[cfg(test)]

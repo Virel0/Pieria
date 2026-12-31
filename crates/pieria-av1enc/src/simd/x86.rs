@@ -23,7 +23,9 @@ macro_rules! checked {
 }
 
 mod blocks;
+mod bytes;
 pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
+pub(super) use bytes::sad_bytes;
 mod quant;
 pub(super) use quant::levels_sse41;
 mod taps;
