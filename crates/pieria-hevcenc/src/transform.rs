@@ -376,6 +376,7 @@ pub(crate) struct Scale {
     pub(crate) by: i32,
     /// Up to 7, after half of it is added to round.
     pub(crate) down: u32,
+    /// 0 where `down` isn't.
     pub(crate) up: u32,
 }
 

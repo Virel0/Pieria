@@ -13,7 +13,7 @@
 //!   block goes from the samples to the sums in registers ([`left_bytes`], [`left_words`]).
 //! - **A residual's levels** ([`levels`]): the transforms eight columns at a time, as sums of
 //!   products of 16-bit numbers, without the blocks, lines and columns that can't hold levels.
-//! - **The way back** ([`scale`], [`inverse`]), on x86-64, by the same sums.
+//! - **The way back** ([`scale`], [`inverse`]), by the same sums.
 //! - **Sums of absolute differences** ([`apart`]) of bytes, a line or a block ([`sad`]) at a
 //!   time, on x86-64, whose baseline instructions the compiler's vector code is held to.
 //! - **Sample adaptive offset** of lines of bytes: sorting them ([`sorted`]) and adding the
@@ -268,9 +268,9 @@ pub(crate) fn turn(at: Level, n: usize, block: &mut [u16]) {
 #[inline(always)]
 pub(crate) fn scale(at: Level, scale: &Scale, block: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::scale(scale, block),
-        _ => scale.twin(block),
+        Kind::Scalar => scale.twin(block),
     }
 }
 
@@ -279,9 +279,9 @@ pub(crate) fn scale(at: Level, scale: &Scale, block: &mut [i16]) {
 #[inline(always)]
 pub(crate) fn inverse(at: Level, n: usize, depth: u32, block: &mut [i16], scratch: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::inverse(n, depth, block, scratch),
-        _ => transform::inverse_twin(n, depth, block, scratch),
+        Kind::Scalar => transform::inverse_twin(n, depth, block, scratch),
     }
 }
 

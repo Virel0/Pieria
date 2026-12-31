@@ -186,7 +186,8 @@ pub fn coefficients(
     simd::levels(at.0, (n, depth), &step, block, scratch)
 }
 
-/// Levels scaled back to coefficients: times `by`, and shifted `down`, rounded, then `up`.
+/// Levels scaled back to coefficients: times `by`, and shifted `down`, rounded, or `up`,
+/// the other being 0.
 pub fn scale(at: Set, (by, down, up): (i32, u32, u32), block: &mut [i16]) {
     simd::scale(at.0, &transform::Scale { by, down, up }, block);
 }
