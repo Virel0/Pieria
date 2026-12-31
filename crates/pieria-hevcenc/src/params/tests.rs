@@ -2,6 +2,8 @@ use pieria_headers::hevc::parse_sps;
 use pieria_headers::nal::annex_b;
 
 use super::*;
+use crate::Rate;
+use crate::tone::Weight;
 
 fn shape(size: [u32; 2], depth: u8, rate: [u32; 2], between: usize) -> Result<Shape, Error> {
     Shape::new(size, depth, rate, between, &Limits::default())
@@ -101,4 +103,88 @@ fn a_slice_header_counts_its_rows_bytes_as_they_are_stored() {
     ]
     .concat();
     assert!(bits.starts_with(&expected), "{bits}");
+}
+
+#[test]
+fn only_a_constant_quantiser_goes_without_care() {
+    let of = |rate: Rate| {
+        let mut shape = shape([64, 64], 8, [25, 1], 3).unwrap();
+        shape.steer(rate);
+        (shape.careful, shape.thorough)
+    };
+    assert_eq!(of(Rate::Quantiser(30)), (false, false));
+    let bits = Rate::Bits {
+        target: 1_000_000,
+        most: 1_000_000,
+        buffer: 2_000_000,
+    };
+    assert_eq!(of(bits), (true, false));
+    let quality = Rate::Quality {
+        quality: 24,
+        cap: None,
+    };
+    assert_eq!(of(quality), (true, true));
+}
+
+#[test]
+fn a_rate_is_dense_by_its_bits_a_sample() {
+    let of = |rate: [u32; 2], target| {
+        let mut shape = shape([1280, 544], 8, rate, 3).unwrap();
+        shape.steer(Rate::Bits {
+            target,
+            most: target,
+            buffer: target,
+        });
+        shape.dense
+    };
+    // An eighth of 1280x544x24.
+    assert!(!of([24, 1], 2_088_959));
+    assert!(of([24, 1], 2_088_960));
+    assert!(!of([48, 1], 2_088_960));
+    assert!(of([24_000, 1_001], 2_088_960));
+    assert!(of([24, 1], u64::MAX));
+}
+
+#[test]
+fn a_p_pictures_header_has_a_table_of_weights_where_the_stream_has_them() {
+    let bits = |weights: Option<Weights>| -> String {
+        let header = Header {
+            kind: Kind::P,
+            key: false,
+            reference: true,
+            order: 1,
+            kept: Vec::new(),
+            qp: 26,
+            thorough: false,
+            weights,
+        };
+        let mut out = Vec::new();
+        header.slice(&[vec![0x80]], &mut out);
+        out[6..].iter().map(|b| format!("{b:08b}")).collect()
+    };
+    // Up to it: the first slice, pps 0, a P slice, order count 1, no pictures kept, vectors in
+    // time, both offsets, and the sequence's number of references.
+    let before = [
+        "1", "1", "010", "00000001", "0", "1", "1", "1", "1", "1", "0",
+    ]
+    .concat();
+    // After it: three merge candidates, quantiser 26, no entry points, and the end.
+    let after = "0111";
+    let of = |table: &str| [&before, table, after].concat();
+    assert!(bits(None).starts_with(&of("")), "{}", bits(None));
+    // Of 1, as chroma's, and for neither.
+    let plain = bits(Some(Weights::Plain));
+    assert!(plain.starts_with(&of("1100")), "{plain}");
+    let weight = Weight {
+        by: 65,
+        down: 6,
+        add: 0,
+    };
+    // Of 64ths, as chroma's, for both; a 64th more for luma; and for each chroma plane too, the
+    // middle grey's share taken off (7-56).
+    let fade = bits(Some(Weights::Fade([weight; 3])));
+    let one = ["010", "1"].concat();
+    let chroma = ["010", "00100"].concat();
+    let table = ["00111", "1", "11", &one, &chroma, &chroma].concat();
+    assert!(fade.starts_with(&of(&table)), "{fade}");
 }

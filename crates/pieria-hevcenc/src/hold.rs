@@ -15,6 +15,11 @@ use crate::sample::Sample;
 /// levels.
 const PAST: u8 = 0;
 
+/// The most steps coarser than the picture's quantiser that such a block's vectors and modes are
+/// chosen by. They take few bits, and by the price of a bit at the coarsest quantiser a block of
+/// 64 was predicted from the wrong place, with nothing to mend it.
+const SPARE: u8 = 18;
+
 /// The part of a picture that the rate control's model of its bits counts as much as, beside the
 /// blocks coded: the first ones have nothing else to go by, and say little of the rest.
 const MODEL: u64 = 8;
@@ -94,9 +99,9 @@ pub(crate) fn of<T: Sample>(pic: &Picture<T>, r: usize, column: usize, row: &Row
         taking = taking * 7 / 8;
         steps += 1;
     }
-    hold.extra = steps;
     let wanted = hold.qp.saturating_add(steps);
     hold.bare = wanted > coarsest + PAST || left == 0;
+    hold.extra = if hold.bare { steps.min(SPARE) } else { steps };
     let (least, most) = (
         hold.before.saturating_sub(REACH),
         hold.before.saturating_add(REACH),
@@ -120,6 +125,11 @@ mod tests {
     /// How the first block of a picture is quantised that may take `most` bits, and is taken to
     /// take `expected` at the quantiser 30.
     fn first(most: u64, expected: u64) -> (u8, bool) {
+        let hold = held(most, expected);
+        (hold.qp, hold.bare)
+    }
+
+    fn held(most: u64, expected: u64) -> Hold {
         let mut shape = Shape::new([256, 128], 8, [25, 1], 3, &Limits::default()).unwrap();
         shape.deltas = true;
         let shape = Arc::new(shape);
@@ -144,8 +154,7 @@ mod tests {
         pic.costs = vec![vec![0, 100, 200, 300, 400]; 2];
         let mut row = Row::new(&shape, 0, initial(Kind::I, 30));
         row.before = 30;
-        let hold = of(&pic, 0, 0, &row);
-        (hold.qp, hold.bare)
+        of(&pic, 0, 0, &row)
     }
 
     #[test]
@@ -155,5 +164,13 @@ mod tests {
         // Twice what is left without the tenth kept aside: six steps take an eighth each.
         assert_eq!(first(100_000, 180_000), (36, false));
         assert_eq!(first(1_000, 180_000), (51, true));
+    }
+
+    #[test]
+    fn a_block_without_levels_is_still_chosen_with_care() {
+        assert_eq!(held(100_000, 180_000).extra, 6);
+        let hold = held(1_000, 180_000);
+        assert!(hold.bare);
+        assert_eq!(hold.extra, SPARE);
     }
 }

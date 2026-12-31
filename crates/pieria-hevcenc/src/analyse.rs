@@ -82,18 +82,16 @@ impl Block<'_> {
 }
 
 /// What the worst 8x8 part of a prediction leaves, in 32nds of a vector bit's price times the
-/// lines there are, under which a block's quarters aren't tried: usually, and in a thorough
-/// stream where the prediction needs no levels and where it does.
+/// lines there are, under which a block's quarters aren't tried: usually, in a hurry, and in
+/// a thorough stream where the prediction needs no levels and where it does.
 const CALM: u64 = 32;
+const CALM_HELD: u64 = 64;
 const CALM_SETTLED: u64 = 64;
 const CALM_LEFT: u64 = 8;
 
-/// Whether `best`, the best way found to code a block, is from another picture and leaves no
-/// levels: no other way is tried then, nor the block's quarters.
-fn settled(best: &Trial) -> bool {
-    let inter = !matches!(best.cu.pred, Pred::Intra { .. });
-    best.cost != u64::MAX && inter && best.cu.cbf == [0; 3]
-}
+/// The picture's finest quantiser with which a stream held to a low rate needn't hurry: few levels
+/// leave time to spare there, and a way left untried costs the most.
+const UNHURRIED: i8 = 26;
 
 impl<T: Sample> Coding<'_, T> {
     /// The quantisers of luma and chroma for the coding tree block's units, `intra` or not.
@@ -109,7 +107,7 @@ impl<T: Sample> Coding<'_, T> {
             kind: self.pic.header.kind,
             ctu_log2: self.pic.shape.ctu_log2,
             merge_most: merge_most(self.pic.shape.thorough),
-            hide: self.pic.shape.thorough,
+            hide: self.pic.shape.careful,
         }
     }
 
@@ -197,7 +195,7 @@ impl<T: Sample> Coding<'_, T> {
         let (held, lambda) = (self.hold, self.lambda);
         let mut whole = u64::MAX;
         // Among small units one of 64 hardly ever wins.
-        let tried = inside && !(self.pic.shape.thorough && log2 == 6 && self.small(at, log2));
+        let tried = inside && !(self.pic.shape.careful && log2 == 6 && self.small(at, log2));
         if tried {
             let block = Block {
                 at,
@@ -211,12 +209,12 @@ impl<T: Sample> Coding<'_, T> {
         // Where even the worst 8x8 part of a prediction from another picture leaves under a
         // fifth of a quantiser's step a sample, the block's quarters aren't tried.
         let calm = |by: u64| u64::from(pair[0].worst) * 256 < by * self.lambda.motion;
-        let settled = settled(&pair[0]);
+        let settled = self.settled(&pair[0]);
         let skipped = tried
             && if self.pic.shape.thorough {
                 calm(if settled { CALM_SETTLED } else { CALM_LEFT })
             } else {
-                settled || calm(CALM)
+                settled || calm(if self.hurried() { CALM_HELD } else { CALM })
             };
         if log2 > MIN_LOG2 && !skipped {
             let mut counter = Counter::new(*contexts);
@@ -256,6 +254,20 @@ impl<T: Sample> Coding<'_, T> {
             .all(|n| small(x - 1, y + n) && small(x + n, y - 1))
     }
 
+    /// Whether ways are left untried that may win, for the time a stream held to a rate has.
+    fn hurried(&self) -> bool {
+        let shape = &self.pic.shape;
+        shape.careful && !shape.thorough && (shape.dense || self.pic.header.qp < UNHURRIED)
+    }
+
+    /// Whether `best`, the best way found to code a block, is from another picture and leaves no
+    /// levels: no other way is tried then, nor the block's quarters. A bare block has none
+    /// however much it leaves.
+    fn settled(&self, best: &Trial) -> bool {
+        let inter = !matches!(best.cu.pred, Pred::Intra { .. });
+        !self.hold.bare && best.cost != u64::MAX && inter && best.cu.cbf == [0; 3]
+    }
+
     /// Tries the ways to code `block` as one unit, and leaves the one that costs the least
     /// first in `pair`.
     fn whole(&mut self, block: &Block<'_>, pair: &mut [Trial; 2]) {
@@ -264,7 +276,7 @@ impl<T: Sample> Coding<'_, T> {
         if kind != Kind::I {
             self.inter(block, pair);
         }
-        if block.log2 <= 5 && !settled(&pair[0]) {
+        if block.log2 <= 5 && !self.settled(&pair[0]) {
             self.intra(block, pair);
         }
     }

@@ -281,3 +281,85 @@ fn a_rate_is_spent_on_easy_pictures_too() {
         assert!(decoded(&stream) == frames, "{depth} bits");
     }
 }
+
+/// The squares of what `rate` loses of `raw`, 176x144 at 8 bits, and the stream's bytes.
+fn lost(raw: &[u8], rate: Rate) -> (u64, usize) {
+    let s = Settings {
+        rate,
+        ..settings([176, 144], 8, [1, 1, 1])
+    };
+    let (stream, frames) = joined(&encoded(s, 0, 3, raw).unwrap());
+    let squares = |(&a, &b): (&u8, &u8)| u64::from(a.abs_diff(b)).pow(2);
+    let error = raw.iter().zip(&frames.concat()).map(squares).sum();
+    (error, stream.len())
+}
+
+/// `raw` as it fades to black over all its pictures, of `each` bytes.
+fn fading(mut raw: Vec<u8>, each: usize) -> Vec<u8> {
+    let count = (raw.len() / each) as u32;
+    for (n, frame) in raw.chunks_mut(each).enumerate() {
+        let keep = |v: u8| (u32::from(v) * (count - n as u32) / count) as u8;
+        frame.iter_mut().for_each(|v| *v = keep(*v));
+    }
+    raw
+}
+
+#[test]
+fn a_rate_takes_fewer_bits_than_a_quantiser_that_loses_as_much() {
+    // A fade, which takes fewer bits predicted by weights, and with levels chosen by their cost.
+    // It took 1.29 times the quantiser's bits without either.
+    let each = 176 * 144 * 3 / 2;
+    let raw = fading(moving("pan", [176, 144], 8, 48), each);
+    let target = 200_000;
+    let (error, bytes) = lost(
+        &raw,
+        Rate::Bits {
+            target,
+            most: 2 * target,
+            buffer: 4 * target,
+        },
+    );
+    // The coarsest quantiser that loses no more, between one that does and one that doesn't.
+    let (mut finer, mut coarser, mut others) = (0, 51, 0);
+    while coarser - finer > 1 {
+        let qp = (finer + coarser) / 2;
+        let (loses, size) = lost(&raw, Rate::Quantiser(qp));
+        if loses <= error {
+            (finer, others) = (qp, size);
+        } else {
+            coarser = qp;
+        }
+    }
+    assert!(bytes < others, "{bytes} against {others}");
+}
+
+#[test]
+fn blocks_past_a_pictures_bits_are_predicted_from_the_right_place() {
+    // A dark shape before a bright sky, moving two samples a picture, at a rate that leaves the
+    // last blocks of the pictures after the first without levels.
+    let [w, h] = [192usize, 128];
+    let mut raw = Vec::new();
+    for f in 0..24 {
+        for (y, x) in (0..h).flat_map(|y| (0..w).map(move |x| (y, x + 2 * f))) {
+            let edge = 60 + x * 37 % 101 / 9 + x / 6 % 40;
+            let dark = 20 + (x * 7 + y * 13) % 11;
+            raw.push(if y > edge { dark } else { 200 + y / 8 } as u8);
+        }
+        raw.extend(vec![128; w * h / 2]);
+    }
+    let s = settings([w as u32, h as u32], 8, [20_000, 20_000, 40_000]);
+    let (_, frames) = joined(&encoded(s, 0, 3, &raw).unwrap());
+    // The mean squared error of the worst block of 64 of any picture: 715 where such a block
+    // took the first neighbour's vector, however wrong.
+    let squares = |(from, to): (&[u8], &Vec<u8>), block: usize| -> u64 {
+        let first = block / 3 * 64 * w + block % 3 * 64;
+        let lines = (0..64).flat_map(|y| (0..64).map(move |x| first + y * w + x));
+        lines
+            .map(|at| u64::from(from[at].abs_diff(to[at])).pow(2))
+            .sum()
+    };
+    let pictures = raw.chunks(w * h * 3 / 2).zip(&frames);
+    let worst = pictures.flat_map(|pair| (0..6).map(move |block| squares(pair, block) >> 12));
+    let worst = worst.max().unwrap();
+    assert!(worst < 200, "{worst}");
+}

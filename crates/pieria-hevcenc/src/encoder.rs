@@ -403,7 +403,7 @@ impl<T: Sample> Core<'_, T> {
             &source,
             self.shape.depth,
             self.seen.as_deref(),
-            self.shape.thorough,
+            self.shape.careful,
         );
         self.seen = Some(Arc::clone(&look.half));
         // A new scene starts with a key picture but at a constant quantiser. At a

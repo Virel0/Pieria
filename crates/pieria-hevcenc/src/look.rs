@@ -257,21 +257,21 @@ impl Look {
         sums
     }
 
-    /// Looks at `source`, of samples of `depth` bits, which follows `before`: `thorough`ly, so
+    /// Looks at `source`, of samples of `depth` bits, which follows `before`: `careful`ly, so
     /// that fades are seen for what they are and vectors have half samples.
     pub(crate) fn new<T: Sample>(
         source: &Source<T>,
         depth: u32,
         before: Option<&Half>,
-        thorough: bool,
+        careful: bool,
     ) -> Self {
         let mut half = Half::new(source, depth);
-        if thorough {
+        if careful {
             half.measure();
         }
         // In a fade, the picture before as it would be at this one's brightness.
         let toned = before
-            .filter(|_| thorough)
+            .filter(|_| careful)
             .and_then(|b| faded(b, &half).map(|by| b.faded(by)));
         let before = toned.as_ref().or(before);
         let mut costs = Costs::default();
@@ -288,7 +288,7 @@ impl Look {
                 };
                 still = moved;
                 let (inter, moved) = match before {
-                    Some(before) if thorough => half.finer(before, [x, y], (inter, moved)),
+                    Some(before) if careful => half.finer(before, [x, y], (inter, moved)),
                     _ => (inter, moved.map(|v| 2 * v)),
                 };
                 let squares = if inter <= intra { inter } else { NOTHING };

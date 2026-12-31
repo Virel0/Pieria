@@ -2,12 +2,13 @@
 //! and 7.3.6, annexes A and E).
 
 mod quantisers;
+mod weights;
 
-use crate::tone::Weight;
 use pieria_core::{Error, Limits};
 use pieria_videnc::bits::{BitWriter, escaped, unit};
 
 use crate::described::Described;
+pub(crate) use weights::Weights;
 
 /// The smallest coding block's size, which the coded picture's sides are multiples of.
 pub(crate) const MIN_LOG2: u32 = 3;
@@ -61,10 +62,15 @@ pub(crate) struct Shape {
     /// Whether blocks of 16 have quantisers of their own, as streams held to a rate or a quality
     /// do.
     pub(crate) deltas: bool,
-    /// Whether the time is taken for what costs more of it than of bits elsewhere: levels
-    /// chosen by their cost with a sign hidden among them, fades, more merge candidates, a vector
-    /// for each unit of 8 and fewer ways left untried.
+    /// Whether levels are chosen by their cost with a sign hidden among them, fades are
+    /// predicted by weights and ways that can hardly win are left untried, as in all streams but
+    /// those of a constant quantiser.
+    pub(crate) careful: bool,
+    /// Whether the time is taken for what gains less for it, as at a constant quality: more merge
+    /// candidates, a vector for each unit of 8 and quarters tried more often.
     pub(crate) thorough: bool,
+    /// Whether the rate held to has so many bits a sample that they take most of the time there is.
+    pub(crate) dense: bool,
     /// The finest quantiser of a block, with [`Shape::offset`].
     pub(crate) finest: u8,
     /// `general_level_idc`.
@@ -151,7 +157,9 @@ impl Shape {
             aspect: None,
             described: Described::default(),
             deltas: false,
+            careful: false,
             thorough: false,
+            dense: false,
             finest: 6 * (depth - 8),
             level,
         })
@@ -324,7 +332,7 @@ impl Shape {
         // No dependent slice segments, output flags or extra bits; signs hidden or not; no
         // choice of initial contexts.
         w.u(5, 0);
-        w.flag(self.thorough);
+        w.flag(self.careful);
         w.flag(false);
         w.ue(0);
         w.ue(0);
@@ -341,7 +349,7 @@ impl Shape {
         // No slice chroma offsets; P pictures weighted or not, B pictures not; no bypass or
         // tiles.
         w.flag(false);
-        w.flag(self.thorough);
+        w.flag(self.careful);
         w.u(3, 0);
         // Wavefronts.
         w.flag(true);
@@ -382,8 +390,8 @@ pub(crate) struct Header {
     pub(crate) qp: i8,
     /// [`Shape::thorough`].
     pub(crate) thorough: bool,
-    /// The weights of what a P picture is predicted from, plane by plane, if it is a fade.
-    pub(crate) weights: Option<[Weight; 3]>,
+    /// What a P picture's table of weights says, in a stream that has them.
+    pub(crate) weights: Option<Weights>,
 }
 
 impl Header {
@@ -423,7 +431,7 @@ impl Header {
                 w.flag(false);
                 w.flag(PAST_LIST == 0);
             }
-            if self.kind == Kind::P && self.thorough {
+            if self.kind == Kind::P && self.weights.is_some() {
                 self.weight_table(&mut w);
             }
             w.ue(u32::from(5 - merge_most(self.thorough)));
@@ -448,26 +456,6 @@ impl Header {
         out.extend_from_slice(&[0, 0, 0, 1, kind << 1, 1]);
         escaped(out, &header);
         out.extend_from_slice(&data);
-    }
-
-    /// `pred_weight_table( )` (7.3.6.3) of one picture.
-    fn weight_table(&self, w: &mut BitWriter) {
-        let Some([luma, cb, cr]) = self.weights else {
-            w.ue(0);
-            w.se(0);
-            w.u(2, 0);
-            return;
-        };
-        w.ue(luma.down);
-        w.se(cb.down as i32 - luma.down as i32);
-        w.u(2, 0b11);
-        w.se(luma.by - (1 << luma.down));
-        w.se(luma.add);
-        for c in [cb, cr] {
-            w.se(c.by - (1 << c.down));
-            // Against what the weight does to the middle grey (7-56).
-            w.se(c.add - 128 + ((128 * c.by) >> c.down));
-        }
     }
 
     /// Whether the picture has sample adaptive offsets: one that no other is predicted from
