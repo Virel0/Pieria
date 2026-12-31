@@ -106,7 +106,7 @@ impl Settings {
             least_level: self.level,
         };
         let gop = Gop::tiled(self.encoder, self.interval, &tiling, limits)?
-            .with_preset(Preset::FASTEST)
+            .with_preset(Preset::LIVE)
             .with_tools(Tools {
                 restoration: false,
                 ..Tools::ALL

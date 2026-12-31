@@ -75,6 +75,36 @@ impl Quantizer {
         }
     }
 
+    /// How many of `coefficients`, by rows from the first, [`Quantizer::quantize`] may give
+    /// a level that isn't zero: whole rows of the transform `4 << tx` wide, up to the last
+    /// that holds a coefficient at or over its step less the rounding; 0 where every
+    /// level is zero. Trimming only takes levels away, so it holds for
+    /// [`Quantizer::quantize_trimmed`] too.
+    pub(crate) fn extent(&self, coefficients: &[f64], tx: usize) -> usize {
+        let w = 4usize << tx;
+        let denominator = f64::from(denominator(tx));
+        let bound = |i: usize, round: f64| f64::from(self.step(i)) / denominator * (1.0 - round);
+        let (dc, ac) = (bound(0, ROUND_DC), bound(1, ROUND_AC));
+        let over = |row: &[f64]| row.iter().fold(0f64, |most, x| most.max(x.abs())) >= ac;
+        match coefficients.chunks(w).rposition(over) {
+            Some(row) => (row + 1) * w,
+            None if coefficients.first().is_some_and(|x| x.abs() >= dc.min(ac)) => w,
+            None => 0,
+        }
+    }
+
+    /// [`Quantizer::quantize_trimmed`] where only the first `used` coefficients may take a
+    /// level ([`Quantizer::extent`]) and `levels` holds zeros: the same levels and end.
+    pub(crate) fn quantize_first(
+        &self,
+        coefficients: &[f64],
+        (tx, used): (usize, usize),
+        lambda: f64,
+        levels: &mut [i32],
+    ) -> usize {
+        self.quantize_some(coefficients, (tx, used), lambda, levels)
+    }
+
     /// [`Quantizer::quantize`]'s levels as [`trim`] leaves them with `lambda`, and their end of
     /// block. A level of ±1 not worth [`BITS_ONE`] goes whether it is the last or not, so
     /// those go as the levels are made, and only the last ones are left to walk back over.
@@ -82,6 +112,18 @@ impl Quantizer {
         &self,
         coefficients: &[f64],
         tx: usize,
+        lambda: f64,
+        levels: &mut [i32],
+    ) -> usize {
+        self.quantize_some(coefficients, (tx, coefficients.len()), lambda, levels)
+    }
+
+    /// [`Quantizer::quantize_trimmed`] over the first `used` coefficients, the rest left as
+    /// `levels` has them.
+    fn quantize_some(
+        &self,
+        coefficients: &[f64],
+        (tx, used): (usize, usize),
         lambda: f64,
         levels: &mut [i32],
     ) -> usize {
@@ -94,7 +136,10 @@ impl Quantizer {
             gain: gain(tx),
             worth: lambda * BITS_ONE,
         };
-        simd::quant::levels(simd::level(), coefficients, &rule, levels);
+        let used = used.min(coefficients.len()).min(levels.len());
+        if let (Some(from), Some(into)) = (coefficients.get(..used), levels.get_mut(..used)) {
+            simd::quant::levels(simd::level(), from, &rule, into);
+        }
         if let (Some(x), Some(first)) = (coefficients.get(..1), levels.get_mut(..1)) {
             self.quantize(x, tx, first);
         }

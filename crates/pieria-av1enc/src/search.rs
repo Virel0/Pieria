@@ -12,11 +12,13 @@
 //! The fast presets decide each square once instead: `fast` in inter frames, `key` in key
 //! frames.
 
+mod coarse;
 mod fast;
 mod inter;
 mod intra;
 mod key;
 pub(crate) mod retry;
+pub(crate) use coarse::REACH;
 
 use crate::forward::Forward;
 use crate::frame::{Decoded, Entry, Node, SB4, TileState};
@@ -32,6 +34,10 @@ use crate::transform::inverse_2d;
 /// (an AC step over 8, for every square transform size), a bit is worth `LAMBDA · Δ²` of
 /// squared error.
 const LAMBDA: f64 = 0.13;
+/// What [`crate::Preset::LIVE`] multiplies the multiplier by: measured on film against
+/// another encoder, by bytes at equal VMAF and SSIM, where the multiplier above was
+/// measured on synthetic clips by bytes at equal PSNR.
+const LIVE_LAMBDA: f64 = 0.5;
 
 /// The Lagrange multiplier of a frame at `quantizer`: what a bit is worth in squared error.
 pub(crate) fn lambda(quantizer: &Quantizer) -> f64 {
@@ -55,13 +61,17 @@ struct Scratch {
     coefficients: Vec<f64>,
     dequant: Vec<i32>,
     inverse: Vec<i32>,
-    forward: [Vec<f64>; 2],
+    forward: crate::forward::Room,
     /// Room for an inter prediction's two passes.
     inter: crate::inter::Room,
     /// A block's source samples, by plane, while it is decided.
     sources: [Vec<u16>; 3],
     /// The vectors of the last block's predictions, for the next block's.
     preds: [Vec<u16>; 3],
+    /// The vectors the coarse search gives each quarter of the superblock in hand.
+    quarters: [crate::frame::Mv; 4],
+    /// Whether it gave any.
+    coarse: bool,
 }
 
 /// What a square's coding changes, to put back when another way wins.
@@ -114,6 +124,9 @@ impl<'a> Search<'a> {
 
     /// The search trying what `effort` says.
     pub(crate) fn with_effort(mut self, effort: Effort) -> Self {
+        if effort.live && !self.effort.live {
+            self.lambda *= LIVE_LAMBDA;
+        }
         self.effort = effort;
         self
     }
@@ -216,7 +229,15 @@ impl<'a> Search<'a> {
             .transform_in(residual, tx, kind, coefficients, &mut room.forward);
         let mut levels = vec![0; n];
         let quantizer = &self.quantizer;
-        let mut eob = quantizer.quantize_trimmed(coefficients, tx, self.lambda, &mut levels);
+        let mut eob = match self.effort.live {
+            true => match quantizer.extent(coefficients, tx) {
+                0 => 0,
+                used => {
+                    quantizer.quantize_first(coefficients, (tx, used), self.lambda, &mut levels)
+                }
+            },
+            false => quantizer.quantize_trimmed(coefficients, tx, self.lambda, &mut levels),
+        };
         if !self.coefficients {
             levels.fill(0);
             eob = 0;

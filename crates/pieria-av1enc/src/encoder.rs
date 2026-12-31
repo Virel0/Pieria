@@ -191,6 +191,9 @@ impl Encoder {
     /// tried, at first; [`Preset::default`] is what an app wants.
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.preset = preset;
+        if preset.effort().live {
+            self.forward = Forward::quick();
+        }
         self
     }
 

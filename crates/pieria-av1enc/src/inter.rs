@@ -34,9 +34,22 @@ pub(crate) struct Reference<'a> {
     /// Whether no sample is 256 or more, so that block sums against a picture of 8 bits
     /// may be made from bytes ([`simd::rows::sad_block_narrow`]).
     narrow: bool,
+    /// Small copies of the luma plane for the motion search to begin on.
+    coarse: Option<&'a crate::coarse::Coarse>,
 }
 
 impl<'a> Reference<'a> {
+    /// The reference with small copies of its luma plane for the motion search to begin on.
+    pub(crate) fn with_coarse(mut self, coarse: &'a crate::coarse::Coarse) -> Self {
+        self.coarse = Some(coarse);
+        self
+    }
+
+    /// The small copies of the luma plane, if the reference comes with them.
+    pub(crate) fn coarse(&self) -> Option<&'a crate::coarse::Coarse> {
+        self.coarse
+    }
+
     /// The reference made of `planes`, a frame of `width` × `height` luma samples, 4:2:0;
     /// none if the planes have other sizes.
     pub(crate) fn new(planes: &'a [Vec<u16>; 3], width: usize, height: usize) -> Option<Self> {
@@ -54,6 +67,7 @@ impl<'a> Reference<'a> {
             widths,
             heights,
             narrow: false,
+            coarse: None,
         })
     }
 
@@ -77,6 +91,7 @@ impl<'a> Reference<'a> {
             widths,
             heights,
             narrow: false,
+            coarse: None,
         })
     }
 

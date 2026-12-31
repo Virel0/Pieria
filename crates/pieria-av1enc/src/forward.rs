@@ -14,9 +14,18 @@ use crate::transform::{Row, inverse_1d};
 
 /// How large the single coefficients are that the bases are measured with: large enough that
 /// the inverse's rounding is lost in it.
+mod quick;
+
 const PROBE: i32 = 1 << 16;
 
 /// The 1D forward bases of every size and kind.
+/// Vectors the transforms work in, kept from one block to the next.
+#[derive(Debug, Default)]
+pub(crate) struct Room {
+    wide: [Vec<f64>; 2],
+    narrow: [Vec<f32>; 3],
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct Forward {
     /// `[size][kind]` (size 0 to 3 for 4 to 32 points, kind 0 DCT and 1 ADST): `N × N`
@@ -24,6 +33,8 @@ pub(crate) struct Forward {
     bases: [[Vec<f64>; 2]; 4],
     /// The same, transposed: row `x` holds each vector's value at sample `x`.
     transposed: [[Vec<f64>; 2]; 4],
+    /// The DCT worked out in fewer steps, for presets that take it.
+    quick: Option<quick::Quick>,
 }
 
 impl Forward {
@@ -45,7 +56,20 @@ impl Forward {
                     .collect()
             })
         });
-        Self { bases, transposed }
+        Self {
+            bases,
+            transposed,
+            quick: None,
+        }
+    }
+
+    /// The transforms with the DCT worked out in fewer steps ([`quick`]): its coefficients
+    /// differ in their last bits from [`Forward::new`]'s, so the streams do.
+    pub(crate) fn quick() -> Self {
+        Self {
+            quick: Some(quick::Quick::new()),
+            ..Self::new()
+        }
     }
 
     /// The 2D forward transform of `residual` (by rows, `4 << tx` square) for transform type
@@ -63,9 +87,12 @@ impl Forward {
         tx: usize,
         kind: u8,
         out: &mut [f64],
-        room: &mut [Vec<f64>; 2],
+        room: &mut Room,
     ) {
         let w = 4usize << tx;
+        if let (Some(quick), tx_type::DCT_DCT) = (&self.quick, kind) {
+            return quick.transform(residual, tx, out, room);
+        }
         let column_adst = matches!(kind, tx_type::ADST_DCT | tx_type::ADST_ADST);
         let row_adst = matches!(kind, tx_type::DCT_ADST | tx_type::ADST_ADST);
         let rows = self
@@ -78,7 +105,7 @@ impl Forward {
         let shift = TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0) + 4;
         let scale = f64::from(1u32 << shift);
         // Rows first: tmp[y][j] = Σx residual[y][x] · rows[j][x], the sums in order of x.
-        let [input, tmp] = room;
+        let [input, tmp] = &mut room.wide;
         input.clear();
         input.extend(residual.iter().map(|&r| f64::from(r)));
         // The first product writes all of `tmp` where the residual is the block's whole.

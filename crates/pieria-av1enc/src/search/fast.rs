@@ -35,6 +35,7 @@ impl Search<'_> {
         scouts: &[Mv],
     ) -> (Node, Vec<Retry>) {
         let mut retries = Vec::new();
+        self.coarse_quarters(r, c, reference, scouts);
         let node = self.fast_node(r, c, 4, reference, scouts, &mut retries);
         (node, retries)
     }
@@ -112,15 +113,20 @@ impl Search<'_> {
         };
         let candidate = candidate(&stack, origin, mv);
         // Without a transform type to try, the block is coded without residual.
-        let kinds: &[u8] = if predicted_well(sad, area, step) {
-            &[]
-        } else {
-            &[tx_type::DCT_DCT]
+        let live = self.effort.live;
+        let well = match live {
+            true => sad * LIVE_WELL <= area * step,
+            false => predicted_well(sad, area, step),
         };
+        let kinds: &[u8] = if well { &[] } else { &[tx_type::DCT_DCT] };
         let at = (x, y, bsl);
         let choice: Choice = self.evaluate(&candidate, at, reference, &sources, (kinds, luma));
         self.scratch.sources = sources;
-        if bsl < 4 && !choice.skip && predicted_badly(sad, area, step) {
+        let badly = match live {
+            true => sad > area * step,
+            false => predicted_badly(sad, area, step),
+        };
+        if bsl < 4 && !choice.skip && badly {
             let cost = choice.cost;
             retries.push(Retry { r, c, cost });
         }
@@ -132,10 +138,11 @@ impl Search<'_> {
     /// it is predicted badly and one quarter much worse than the rest.
     fn splits(&self, reference: &Reference<'_>, spot: &Spot, mv: Mv, sad: u64, step: u64) -> bool {
         let area = (spot.n * spot.n) as u64;
+        let bounds = self.effort.bounds();
         if spot.n == 64 {
-            return sad * 8 > area * step;
+            return sad * bounds.whole_64 > area * step;
         }
-        if sad * 8 <= area * step {
+        if sad * bounds.whole <= area * step {
             return false;
         }
         let half = spot.n / 2;
@@ -163,8 +170,17 @@ impl Search<'_> {
     ) -> Node {
         let half = 1usize << (bsl - 1);
         let mut hints = hints.to_vec();
-        let mut quarter = |search: &mut Self, r, c| {
+        let (r0, c0) = (r, c);
+        let mut quarter = |search: &mut Self, r: usize, c: usize| {
+            // A quarter of a superblock starts from the coarse search's vector for it too.
+            let k = usize::from(r > r0) * 2 + usize::from(c > c0);
+            let own = search.scratch.quarters.get(k).copied();
+            let own = own.filter(|mv| bsl == 4 && search.scratch.coarse && !hints.contains(mv));
+            hints.extend(own);
             let node = search.fast_node(r, c, bsl - 1, reference, &hints, retries);
+            if let Some(own) = own {
+                hints.retain(|mv| *mv != own);
+            }
             if let Some(mv) = vector(&node).filter(|mv| !hints.contains(mv)) {
                 hints.push(mv);
             }
@@ -174,9 +190,24 @@ impl Search<'_> {
         let b = quarter(self, r, c + half);
         let d = quarter(self, r + half, c);
         let e = quarter(self, r + half, c + half);
-        Node::Split(Box::new([a, b, d, e]))
+        let quarters = [a, b, d, e];
+        match self
+            .effort
+            .live
+            .then(|| self.joined(r, c, bsl, &quarters))
+            .flatten()
+        {
+            Some(whole) => whole,
+            None => Node::Split(Box::new(quarters)),
+        }
     }
 }
+
+/// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
+/// absolute difference a sample must stay within to go without residual, its transform not
+/// tried: past it the block is coded both ways and the cheaper kept. Its blocks are tried
+/// again as intra blocks past one step a sample.
+const LIVE_WELL: u64 = 32;
 
 /// The vector of the first inter block of `node`, if it has one.
 fn vector(node: &Node) -> Option<Mv> {

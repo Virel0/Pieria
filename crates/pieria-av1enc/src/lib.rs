@@ -18,6 +18,7 @@
 mod bits;
 mod cdef;
 mod cdf;
+mod coarse;
 mod coeffs;
 mod deblock;
 mod ec;
