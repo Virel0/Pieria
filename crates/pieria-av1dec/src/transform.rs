@@ -243,16 +243,16 @@ impl Passes {
         let mut t = [zero; 64];
         let held = Held::to(self.bit_depth + 8);
         for first in (0..coefs.rows).step_by(V::COUNT) {
-            for (j, t) in t.iter_mut().enumerate().take(w) {
-                *t = zero;
-                if j < coefs.cols {
-                    let from = j * COEF_SIDE + first;
-                    *t = V::from_coefs(has, coefs.values.get(from..).unwrap_or_default());
-                    if self.rectangular {
-                        *t = t.scaled(2896);
-                    }
+            // The coefficients there are, a column after another, and none after them.
+            let (some, none) = t.split_at_mut(coefs.cols.min(w));
+            let columns = coefs.values.as_chunks::<COEF_SIDE>().0;
+            for (t, column) in some.iter_mut().zip(columns) {
+                *t = V::from_coefs(has, column.get(first..).unwrap_or_default());
+                if self.rectangular {
+                    *t = t.scaled(2896);
                 }
             }
+            none.iter_mut().take(w).for_each(|t| *t = zero);
             V::inverse(row_kind, self.log2_w, coefs.cols, &mut t, held);
             let mids = mids.get_mut(first * w..w * h.min(COEF_SIDE));
             let t = t.get(..w).unwrap_or_default();
@@ -261,12 +261,11 @@ impl Passes {
         let held = Held::to((self.bit_depth + 6).max(16));
         let max = (1u16 << self.bit_depth) - 1;
         for j in (0..w).step_by(V::COUNT) {
-            for (i, t) in t.iter_mut().enumerate().take(h) {
-                *t = zero;
-                if i < coefs.rows {
-                    *t = V::from_mids(has, mids.get(i * w + j..(i + 1) * w).unwrap_or_default());
-                }
+            let (some, none) = t.split_at_mut(coefs.rows.min(h));
+            for (t, row) in some.iter_mut().zip(mids.chunks_exact(w)) {
+                *t = V::from_mids(has, row.get(j..).unwrap_or_default());
             }
+            none.iter_mut().take(h).for_each(|t| *t = zero);
             V::inverse(col_kind, self.log2_h, coefs.rows, &mut t, held);
             // The rows the plane holds of the block, in order, each found from the one before
             // it: asked for one by one, each was looked up in the plane again.

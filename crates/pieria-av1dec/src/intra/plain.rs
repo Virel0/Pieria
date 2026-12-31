@@ -108,7 +108,60 @@ pub(super) fn weights(log2: usize) -> &'static [u8] {
     }
 }
 
-/// The smooth intra prediction process, a row at a time.
+/// [`smooth`] for samples of 8 bits.
+pub(super) fn smooth_bytes(e: &Edges, pred: &mut [u16], call: &Call) {
+    match call.log2_w {
+        2 => smooth_rows::<4>(e, pred, call),
+        3 => smooth_rows::<8>(e, pred, call),
+        4 => smooth_rows::<16>(e, pred, call),
+        5 => smooth_rows::<32>(e, pred, call),
+        _ => smooth_rows::<64>(e, pred, call),
+    }
+}
+
+/// [`smooth_bytes`] in rows of `W`: two samples of 8 bits by weights that sum to 256 stay
+/// within 16 bits, the rounding included.
+fn smooth_rows<const W: usize>(e: &Edges, pred: &mut [u16], call: &Call) {
+    let (weights_x, weights_y) = (weights(call.log2_w), weights(call.log2_h));
+    let (Some(above), Some(weights_x)) = (
+        e.above_from(0).first_chunk::<W>(),
+        weights_x.first_chunk::<W>(),
+    ) else {
+        return;
+    };
+    let last = |edge: &[u16], log2: usize| edge.get((1 << log2) - 1).copied().unwrap_or_default();
+    let bottom = last(e.left_from(0), call.log2_h);
+    let right = last(e.above_from(0), call.log2_w);
+    let weights_x = weights_x.map(u16::from);
+    // What the last sample above adds to each column.
+    let far = weights_x.map(|wx| (256 - wx).wrapping_mul(right));
+    let edge = weights_y.iter().zip(e.left_from(0));
+    for (row, (&wy, &left)) in pred.as_chunks_mut::<W>().0.iter_mut().zip(edge) {
+        let wy = u16::from(wy);
+        // And what the last on the left adds to this row.
+        let down = (256 - wy).wrapping_mul(bottom);
+        let by_y = |above: u16| wy.wrapping_mul(above).wrapping_add(down);
+        let by_x = |wx: u16, far: u16| wx.wrapping_mul(left).wrapping_add(far);
+        let columns = row
+            .iter_mut()
+            .zip(above.iter().zip(weights_x.iter().zip(&far)));
+        match call.mode {
+            mode::SMOOTH => columns.for_each(|(p, (&above, (&wx, &far)))| {
+                // Half the sum, rounded down, which the last rounding takes no notice of.
+                let (a, b) = (by_y(above), by_x(wx, far));
+                *p = ((a & b) + ((a ^ b) >> 1)).wrapping_add(128) >> 8;
+            }),
+            mode::SMOOTH_V => {
+                columns.for_each(|(p, (&above, _))| *p = by_y(above).wrapping_add(128) >> 8);
+            }
+            _ => columns.for_each(|(p, (_, (&wx, &far)))| {
+                *p = by_x(wx, far).wrapping_add(128) >> 8;
+            }),
+        }
+    }
+}
+
+/// The smooth intra prediction process, a row at a time, for samples of any depth.
 pub(super) fn smooth(e: &Edges, pred: &mut [u16], call: &Call) {
     let (w, h) = (1usize << call.log2_w, 1usize << call.log2_h);
     let (weights_x, weights_y) = (weights(call.log2_w), weights(call.log2_h));

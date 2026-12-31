@@ -118,7 +118,11 @@ impl Painter<'_> {
             self.directional(b, call, &mut edges, &mut pred, [max_x, max_y]);
         } else if matches!(call.mode, mode::SMOOTH | mode::SMOOTH_V | mode::SMOOTH_H) {
             tools.hit(Tool::IntraSmooth);
-            plain::smooth(&edges, &mut pred, call);
+            if depth == 8 {
+                plain::smooth_bytes(&edges, &mut pred, call);
+            } else {
+                plain::smooth(&edges, &mut pred, call);
+            }
         } else if call.mode == mode::DC {
             tools.hit(Tool::IntraDc);
             plain::dc(&edges, &mut pred, call, depth);

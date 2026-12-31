@@ -231,6 +231,13 @@ superres and film grain.
   for every row or column; with debug assertions they stay loops, as an unoptimized build
   gives each copy its own part of the stack. And a block's residual is added to rows the
   plane gives in order.
+  Decided 2026-12-29 (`docs/benchmarks/2026-12-29-av1-cpu-low-power.md`): on x86-64 CDEF's
+  windows hold bytes less 128 (`simd::cdef::HELD`), as one subtraction of signed bytes gives
+  a difference where unsigned ones take two; a strength whose taps would reach a difference
+  held to 127 takes the twin, and no frame can have one. Blocks at the frame's edges are
+  filtered as bytes too, with a mask of the samples that are there. The taps of every
+  strength and direction are made once a frame. x86-64 asks for the rows of a block in a
+  reference, and for those of the edges ahead, before it reads them (`simd/ahead.rs`).
   - Its `unsafe` is of two kinds: calling a function compiled for the instructions right after
     asking the processor for them, and loading or storing an array whose type gives its length.
     A store past the caches is one of the second kind, made where the array's place is a

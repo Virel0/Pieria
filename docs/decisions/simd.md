@@ -47,6 +47,11 @@ shows a gain, and only under these rules:
   architecture gives the same names (`pieria-h264`'s `simd::deep`, for samples above 8 bits).
   Each kernel and each named instruction is a `#[target_feature]` function for whichever set
   the build has, called after the usual check, with a twin as any other.
+- **Asking for memory ahead of time:** Decided 2026-12-29: x86-64's `_mm_prefetch` may be called on
+  a sample a slice holds, taken by reference, where a benchmark shows a gain
+  (`docs/benchmarks/2026-12-29-av1-cpu-low-power.md`). Every x86-64
+  processor has it, so it isn't asked for. It reads nothing the program sees, so it has no twin,
+  and Miri, which doesn't run it, leaves it out.
 - **Stores past the caches:** Decided 2026-12-23: samples written once and not read soon after,
   as a finished picture's, may be stored with x86-64's non-temporal instructions where a
   benchmark at the default threads shows a gain. Rust's memory model doesn't cover such stores

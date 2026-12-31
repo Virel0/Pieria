@@ -189,6 +189,13 @@ fn the_predictors_give_what_the_specification_lists() {
                     &|p| by_the_book::smooth(&e, p, &call),
                     "smooth",
                 );
+                if depth == 8 {
+                    both(
+                        &|p| plain::smooth_bytes(&e, p, &call),
+                        &|p| by_the_book::smooth(&e, p, &call),
+                        "smooth, in 16 bits",
+                    );
+                }
             }
             // Every angle a mode and its delta give, with every upsampling a block may have.
             let ups: &[u32] = if w + h <= 16 { &[0, 1] } else { &[0] };

@@ -3,8 +3,10 @@
 //! a row are filtered two rows at a time. A block of bytes with none of the samples around it
 //! outside the frame has a filter of its own, on sixteen samples at a time
 //! ([`filter_bytes_at`]).
-//!
-//! And the sums and squares of the CDEF direction process (7.15.2), [`costs`].
+
+pub(crate) use super::costs::{costs, direction, picked};
+#[cfg(any(test, feature = "twins"))]
+pub(crate) use super::costs::{costs_twin, direction_twin};
 
 /// What stands for a sample that isn't in the frame. `constrain( )` gives 0 for its
 /// difference from any sample, whatever the strength; it is larger than any sample as an
@@ -45,8 +47,18 @@ pub(crate) const ROWS: usize = 12;
 
 /// The blocks of up to 8 rows that lie 64 samples across, among the samples around them: the
 /// first block's first sample is [`REACH`] rows down and samples across. What follows in each
-/// row may be anything.
+/// row may be anything. Bytes are held as [`HELD`] says.
 pub(crate) type Window<T> = [[T; SIDE]; ROWS];
+
+/// What the bytes of a [`Window`] differ by from the samples. On x86-64 they are the samples
+/// less 128, as bytes with a sign: the difference of two of those has instructions for its size
+/// and for its sign, where one of two bytes without takes twice as many. NEON has them for
+/// bytes without a sign.
+pub(crate) const HELD: u8 = if cfg!(target_arch = "x86_64") {
+    0x80
+} else {
+    0
+};
 
 /// Where a block is written: its first sample is the first of `rows`, and its rows start
 /// `pitch` apart.
@@ -120,10 +132,10 @@ pub(crate) fn filter_bytes_at<const W: usize, const PRI: bool, const SEC: bool>(
     out: &mut Out<'_, u8>,
 ) {
     #[cfg(target_arch = "x86_64")]
-    if super::x86::has_sse41() {
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
         // SAFETY: the function needs SSE4.1, which the processor was just said to have.
         return unsafe {
-            super::x86::cdef::filter_bytes::<W, PRI, SEC>(window, x, height, pri, sec, out)
+            super::x86::cdef::filter_bytes::<W, PRI, SEC, 1>([window], x, height, pri, sec, [out])
         };
     }
     #[cfg(target_arch = "aarch64")]
@@ -136,6 +148,96 @@ pub(crate) fn filter_bytes_at<const W: usize, const PRI: bool, const SEC: bool>(
     filter_bytes_at_twin::<W, PRI, SEC>(window, x, height, pri, sec, out);
 }
 
+/// [`filter_bytes_at`] for a block of each of two windows, those of the two chroma planes,
+/// whose taps are the same.
+pub(crate) fn filter_bytes_of_two<const W: usize, const PRI: bool, const SEC: bool>(
+    windows: [&Window<u8>; 2],
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: [&mut Out<'_, u8>; 2],
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe {
+            super::x86::cdef::filter_bytes::<W, PRI, SEC, 2>(windows, x, height, pri, sec, out)
+        };
+    }
+    for (window, out) in windows.into_iter().zip(out) {
+        filter_bytes_at::<W, PRI, SEC>(window, x, height, pri, sec, out);
+    }
+}
+
+/// [`filter_bytes_at`] for a block some of whose neighbours aren't there: `there` has 255 in
+/// the place of each sample that is, and 0 in the others', around its first block.
+pub(crate) fn filter_bytes_among<const W: usize, const PRI: bool, const SEC: bool>(
+    window: &Window<u8>,
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse41() && super::x86::cdef::fit(pri) && super::x86::cdef::fit(sec) {
+        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
+        return unsafe {
+            super::x86::cdef::filter_bytes_among::<W, PRI, SEC>(
+                window, there, x, height, pri, sec, out,
+            )
+        };
+    }
+    filter_bytes_among_twin::<W, PRI, SEC>(window, there, x, height, pri, sec, out);
+}
+
+/// [`filter_bytes_among`] by [`filter`].
+pub(crate) fn filter_bytes_among_twin<const W: usize, const PRI: bool, const SEC: bool>(
+    window: &Window<u8>,
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    let mut lines = [[ABSENT; SIDE]; ROWS];
+    for (to, (from, there)) in lines.iter_mut().zip(window.iter().zip(there)) {
+        let from = from.get(x.saturating_sub(REACH)..).unwrap_or_default();
+        for (to, (&s, &there)) in to.iter_mut().zip(from.iter().zip(there)) {
+            if there != 0 {
+                *to = u16::from(s ^ HELD);
+            }
+        }
+    }
+    let block = Block {
+        lines: lines.as_flattened(),
+        stride: SIDE,
+        from: REACH * SIDE + REACH,
+        height,
+    };
+    put_words::<W, PRI, SEC>(&block, pri, sec, out);
+}
+
+/// Filters `block` by [`filter`] into `out`.
+#[inline(always)]
+fn put_words<const W: usize, const PRI: bool, const SEC: bool>(
+    block: &Block<'_>,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: &mut Out<'_, u8>,
+) {
+    let mut words = [[0; 8]; 8];
+    filter::<W, PRI, SEC>(block, pri, sec, &mut words);
+    for (i, row) in words.iter().enumerate().take(block.height) {
+        if let Some(row) = row.first_chunk::<W>() {
+            out.put(i, row.map(|v| v as u8));
+        }
+    }
+}
+
 /// [`filter_bytes_at`] by [`filter`].
 pub(crate) fn filter_bytes_at_twin<const W: usize, const PRI: bool, const SEC: bool>(
     window: &Window<u8>,
@@ -145,20 +247,14 @@ pub(crate) fn filter_bytes_at_twin<const W: usize, const PRI: bool, const SEC: b
     sec: &Taps<2>,
     out: &mut Out<'_, u8>,
 ) {
-    let lines = window.map(|row| row.map(u16::from));
+    let lines = window.map(|row| row.map(|s| u16::from(s ^ HELD)));
     let block = Block {
         lines: lines.as_flattened(),
         stride: SIDE,
         from: REACH * SIDE + x,
         height,
     };
-    let mut words = [[0; 8]; 8];
-    filter::<W, PRI, SEC>(&block, pri, sec, &mut words);
-    for (i, row) in words.iter().enumerate().take(height) {
-        if let Some(row) = row.first_chunk::<W>() {
-            out.put(i, row.map(|v| v as u8));
-        }
-    }
+    put_words::<W, PRI, SEC>(&block, pri, sec, out);
 }
 
 /// [`filter_bytes_at`] for the first block of `window`, into the first samples of the rows of
@@ -207,7 +303,7 @@ pub(crate) const CROSS: [[isize; 2]; 2] = [[SIDE as isize, 1], [2 * SIDE as isiz
 pub(crate) fn cross_bytes(window: &Window<u8>, marks: u8, sec: &Taps<2>, out: &mut Out<'_, u8>) {
     if sec.places == CROSS && sec.weights == [2, 1] && sec.strength <= 4 {
         #[cfg(target_arch = "x86_64")]
-        if super::x86::has_sse41() {
+        if super::x86::has_sse41() && super::x86::cdef::fit(sec) {
             // SAFETY: the function needs SSE4.1, which the processor was just said to have.
             return unsafe { super::x86::cross::cross(window, marks, sec, out) };
         }
@@ -240,82 +336,6 @@ pub(crate) fn cross_bytes_twin(
         };
         filter_bytes_at_twin::<8, false, true>(window, REACH + b * 8, 8, &none, sec, &mut out);
     }
-}
-
-/// What the square of the sum of each line of a direction is multiplied by: 840 over how many
-/// samples the line has, as `Div_Table` holds it, for the directions along rows or columns,
-/// the diagonal ones and those between.
-const STRAIGHT: [i32; 16] = [
-    105, 105, 105, 105, 105, 105, 105, 105, 0, 0, 0, 0, 0, 0, 0, 0,
-];
-const DIAGONAL: [i32; 16] = [
-    840, 420, 280, 210, 168, 140, 120, 105, 120, 140, 168, 210, 280, 420, 840, 0,
-];
-const BETWEEN: [i32; 16] = [
-    420, 210, 140, 105, 105, 105, 105, 105, 140, 210, 420, 0, 0, 0, 0, 0,
-];
-
-/// `cost` of the CDEF direction process, for each direction, of a block's `rows`: its samples
-/// as 8 bits, less 128.
-pub(crate) fn costs(rows: &[[i16; 8]; 8]) -> [i32; 8] {
-    #[cfg(target_arch = "x86_64")]
-    if super::x86::has_sse41() {
-        // SAFETY: the function needs SSE4.1, which the processor was just said to have.
-        return unsafe { super::x86::cdef::costs(rows) };
-    }
-    #[cfg(target_arch = "aarch64")]
-    if super::aarch64::has_neon() {
-        // SAFETY: the function needs NEON, which the processor was just said to have.
-        return unsafe { super::aarch64::costs::costs(rows) };
-    }
-    costs_twin(rows)
-}
-
-/// Adds eight values to those of `line` from `from` on.
-#[inline(always)]
-fn add_eight(line: &mut [i16; 16], from: usize, values: &[i16; 8]) {
-    let line = line.get_mut(from..).and_then(|line| line.first_chunk_mut());
-    let line: Option<&mut [i16; 8]> = line;
-    if let Some(line) = line {
-        line.iter_mut().zip(values).for_each(|(p, &v)| *p += v);
-    }
-}
-
-/// [`costs`] in plain Rust.
-pub(crate) fn costs_twin(rows: &[[i16; 8]; 8]) -> [i32; 8] {
-    // The sums of the samples along each line of each direction. No sum of eight samples of 8
-    // bits leaves 16.
-    let mut partial = [[0i16; 16]; 8];
-    for (i, &row) in rows.iter().enumerate() {
-        let [a, b, c, d, e, f, g, h] = row;
-        let pairs = [a + b, c + d, e + f, g + h, 0, 0, 0, 0];
-        let pairs_back = [g + h, e + f, c + d, a + b, 0, 0, 0, 0];
-        let back = [h, g, f, e, d, c, b, a];
-        let [p0, p1, p2, p3, p4, p5, p6, p7] = &mut partial;
-        add_eight(p0, i, &row);
-        add_eight(p1, i, &pairs);
-        p2.iter_mut()
-            .skip(i)
-            .take(1)
-            .for_each(|p| *p = row.iter().sum());
-        add_eight(p3, i, &pairs_back);
-        add_eight(p4, i, &back);
-        add_eight(p5, 3 - i / 2, &row);
-        add_eight(p6, 0, &row);
-        add_eight(p7, i / 2, &row);
-    }
-    let mut cost = [0i32; 8];
-    for (d, (cost, line)) in cost.iter_mut().zip(&partial).enumerate() {
-        let weights = match d {
-            2 | 6 => &STRAIGHT,
-            0 | 4 => &DIAGONAL,
-            _ => &BETWEEN,
-        };
-        for (&p, &weight) in line.iter().zip(weights) {
-            *cost += i32::from(p) * i32::from(p) * weight;
-        }
-    }
-    cost
 }
 
 /// `constrain( diff, threshold, damping )` of the differences of the samples `p` from `x`,

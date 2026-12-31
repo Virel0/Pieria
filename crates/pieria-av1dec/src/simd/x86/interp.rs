@@ -1,10 +1,11 @@
 //! The interpolation filters with SSE4.1 (its SSSE3 part), eight samples at a time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_blend_epi16, _mm_cvtsi32_si128, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_maddubs_epi16, _mm_packs_epi32, _mm_set1_epi16, _mm_set1_epi32,
-    _mm_setzero_si128, _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi32, _mm_sub_epi16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    __m128i, _mm_add_epi8, _mm_add_epi16, _mm_add_epi32, _mm_blend_epi16, _mm_cvtsi32_si128,
+    _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_packs_epi32, _mm_set1_epi8,
+    _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8, _mm_setzero_si128, _mm_shuffle_epi8,
+    _mm_sll_epi32, _mm_sra_epi16, _mm_sra_epi32, _mm_srl_epi32, _mm_sub_epi16, _mm_unpackhi_epi8,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
 };
 use std::array::from_fn;
 
@@ -100,6 +101,9 @@ fn bytes_across<const N: usize>(
     last: Last,
     out: &mut [i16],
 ) {
+    if shape.w <= 8 {
+        return few_bytes_across::<N>(start, shape, taps, last, out);
+    }
     let last = Rounded::new(last);
     for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
         let row = start.get(y * shape.stride..).unwrap_or_default();
@@ -119,6 +123,32 @@ fn bytes_across<const N: usize>(
                 store_some(high, _mm_unpackhi_epi16(even, odd));
             }
         }
+    }
+}
+
+/// [`bytes_across`] for rows of eight at most, whose sums fit one register: each sample goes
+/// next to the one after it, for the first pair of taps, and further on for the others.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn few_bytes_across<const N: usize>(
+    start: &[u8],
+    shape: Shape,
+    taps: &[__m128i; 4],
+    last: Last,
+    out: &mut [i16],
+) {
+    let last = Rounded::new(last);
+    let first = _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8);
+    let places: [__m128i; 4] = [0, 2, 4, 6].map(|by| _mm_add_epi8(first, _mm_set1_epi8(by)));
+    for (y, out) in out.chunks_exact_mut(shape.w).enumerate() {
+        let mut some = [0; 16];
+        let row = start.get(y * shape.stride..).unwrap_or_default();
+        let near = load_bytes(window::<_, 16>(row, &mut some));
+        let mut sum = last.round;
+        for (tap, places) in taps.iter().zip(places).take(N / 2) {
+            sum = _mm_add_epi16(sum, _mm_maddubs_epi16(_mm_shuffle_epi8(near, places), *tap));
+        }
+        store_some(out, last.end(sum));
     }
 }
 

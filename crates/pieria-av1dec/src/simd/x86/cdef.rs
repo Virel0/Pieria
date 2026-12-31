@@ -1,19 +1,17 @@
-//! The CDEF filter with SSE4.1, eight samples at a time, or sixteen bytes, and the sums of the
-//! direction process.
+//! The CDEF filter with SSE4.1, eight samples at a time, or sixteen bytes.
 
 use std::arch::x86_64::{
-    __m128i, _mm_abs_epi16, _mm_add_epi8, _mm_add_epi16, _mm_add_epi32, _mm_adds_epi8,
+    __m128i, _mm_abs_epi8, _mm_abs_epi16, _mm_add_epi8, _mm_add_epi16, _mm_adds_epi8,
     _mm_and_si128, _mm_cvtsi32_si128, _mm_cvtsi128_si32, _mm_cvtsi128_si64, _mm_extract_epi32,
-    _mm_extract_epi64, _mm_hadd_epi32, _mm_madd_epi16, _mm_maddubs_epi16, _mm_max_epi16,
-    _mm_max_epu8, _mm_min_epi16, _mm_min_epu8, _mm_min_epu16, _mm_mullo_epi16, _mm_or_si128,
-    _mm_packs_epi16, _mm_set_epi32, _mm_set_epi64x, _mm_set1_epi8, _mm_set1_epi16, _mm_setr_epi16,
-    _mm_setzero_si128, _mm_sign_epi16, _mm_slli_si128, _mm_srai_epi16, _mm_srl_epi16,
-    _mm_srli_si128, _mm_storeu_si128, _mm_sub_epi8, _mm_sub_epi16, _mm_subs_epu8, _mm_subs_epu16,
+    _mm_extract_epi64, _mm_maddubs_epi16, _mm_max_epi8, _mm_max_epi16, _mm_min_epi8, _mm_min_epi16,
+    _mm_min_epu8, _mm_min_epu16, _mm_mullo_epi16, _mm_packs_epi16, _mm_set_epi32, _mm_set_epi64x,
+    _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_sign_epi8, _mm_sign_epi16,
+    _mm_srai_epi16, _mm_srl_epi16, _mm_sub_epi16, _mm_subs_epi8, _mm_subs_epu8, _mm_subs_epu16,
     _mm_unpackhi_epi8, _mm_unpackhi_epi64, _mm_unpacklo_epi8, _mm_xor_si128,
 };
 
-use super::super::cdef::{Block, Out, REACH, Rows, SIDE, Taps, Window, samples};
-use super::{load, load_words, store, transposed};
+use super::super::cdef::{Block, Out, REACH, ROWS, Rows, SIDE, Taps, Window, samples};
+use super::{load, store};
 
 /// Four samples as a number.
 #[inline(always)]
@@ -132,21 +130,13 @@ pub(in super::super) fn filter<const W: usize, const PRI: bool, const SEC: bool>
     }
 }
 
-/// Four numbers of 32 bits into `to`.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn store_four(to: &mut [i32; 4], v: __m128i) {
-    // SAFETY: the array holds the 16 bytes written, and the store needs no alignment.
-    unsafe { _mm_storeu_si128(to.as_mut_ptr().cast(), v) }
-}
-
 /// The samples of a window that lie one step from each of a block's.
 type Moved = [u8; 7 * SIDE + 8];
 
 /// The samples of `window` that lie `step` from those of the block `x` across, in rows
 /// [`SIDE`] apart.
 #[inline(always)]
-fn moved(window: &Window<u8>, x: usize, step: isize) -> &Moved {
+pub(super) fn moved(window: &Window<u8>, x: usize, step: isize) -> &Moved {
     let at = (REACH * SIDE + x).wrapping_add_signed(step);
     let from = window.as_flattened().get(at..);
     from.and_then(|from| from.first_chunk())
@@ -180,7 +170,10 @@ fn sixteen<const W: usize>(from: &Moved, i: usize) -> __m128i {
     }
 }
 
-/// `constrain( )` of the differences of the bytes `p` from `x`.
+/// `constrain( )` of the differences of the samples `p` from `x`, both held as [`HELD`] says.
+/// A difference past 127 is taken as 127, for which strengths that [`fit`] give 0 too.
+///
+/// [`HELD`]: super::super::cdef::HELD
 #[inline]
 #[target_feature(enable = "sse4.1")]
 pub(super) fn constrained_bytes(
@@ -188,11 +181,17 @@ pub(super) fn constrained_bytes(
     x: __m128i,
     (strength, shift, kept): Fading,
 ) -> __m128i {
-    // One of the two is 0.
-    let (more, less) = (_mm_subs_epu8(p, x), _mm_subs_epu8(x, p));
-    let size = _mm_or_si128(more, less);
+    let diff = _mm_subs_epi8(p, x);
+    let size = _mm_abs_epi8(diff);
     let left = _mm_subs_epu8(strength, _mm_and_si128(_mm_srl_epi16(size, shift), kept));
-    _mm_sub_epi8(_mm_min_epu8(more, left), _mm_min_epu8(less, left))
+    _mm_sign_epi8(_mm_min_epu8(size, left), diff)
+}
+
+/// Whether nothing is left of the strength of `taps` for a difference of 127 or more, as for
+/// all that a frame's damping and strengths come to.
+#[inline(always)]
+pub(in super::super) fn fit<const N: usize>(taps: &Taps<N>) -> bool {
+    u32::from(taps.strength) << (taps.shift & 15) <= 127
 }
 
 /// A strength, how far a difference is shifted before it is taken off it, and what a byte
@@ -239,180 +238,117 @@ fn put<const W: usize>(out: &mut Out<'_, u8>, row: usize, v: __m128i) {
     }
 }
 
-/// [`super::super::cdef::filter_bytes_at`] with SSE4.1.
+/// [`super::super::cdef::filter_bytes_at`] with SSE4.1 for the block of each of `windows`, for
+/// taps that [`fit`].
 #[target_feature(enable = "sse4.1")]
-pub(in super::super) fn filter_bytes<const W: usize, const PRI: bool, const SEC: bool>(
+pub(in super::super) fn filter_bytes<
+    const W: usize,
+    const PRI: bool,
+    const SEC: bool,
+    const N: usize,
+>(
+    windows: [&Window<u8>; N],
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: [&mut Out<'_, u8>; N],
+) {
+    let there = const { &[[0; SIDE]; ROWS] };
+    filter_all::<W, PRI, SEC, N, false>(windows, there, x, height, pri, sec, out);
+}
+
+/// [`super::super::cdef::filter_bytes_among`] with SSE4.1, for taps that [`fit`].
+#[target_feature(enable = "sse4.1")]
+pub(in super::super) fn filter_bytes_among<const W: usize, const PRI: bool, const SEC: bool>(
     window: &Window<u8>,
+    there: &Window<u8>,
     x: usize,
     height: usize,
     pri: &Taps<1>,
     sec: &Taps<2>,
     out: &mut Out<'_, u8>,
 ) {
-    let block = moved(window, x, 0);
-    let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
-    let pri_from: Places<'_, 1> = pri.places.map(|places| places.map(both));
-    let sec_from: Places<'_, 2> = sec.places.map(|places| places.map(both));
+    filter_all::<W, PRI, SEC, 1, true>([window], there, x, height, pri, sec, [out]);
+}
+
+/// [`filter_bytes`], and [`filter_bytes_among`] if `AMONG`: `there` has 255 in the place of each
+/// sample that is there, and 0 in that of any other, around its first block.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn filter_all<
+    const W: usize,
+    const PRI: bool,
+    const SEC: bool,
+    const N: usize,
+    const AMONG: bool,
+>(
+    windows: [&Window<u8>; N],
+    there: &Window<u8>,
+    x: usize,
+    height: usize,
+    pri: &Taps<1>,
+    sec: &Taps<2>,
+    out: [&mut Out<'_, u8>; N],
+) {
     let (pri_by, sec_by) = (fading(pri), fading(sec));
     let by_turns = |[a, b]: [i16; 2]| _mm_set1_epi16(a | b << 8);
     let (pri_weights, sec_weights) = (by_turns(pri.weights), by_turns(sec.weights));
     let rows = 16 / W;
-    for i in 0..(height / rows).min(W / 2) {
-        let x = sixteen::<W>(block, i);
-        let (mut max, mut min) = (x, x);
-        let mut sums = [_mm_setzero_si128(); 2];
-        macro_rules! take {
-            ($from:expr, $by:expr, $weights:expr) => {
-                let mut parts = [_mm_setzero_si128(); 2];
-                for (part, places) in parts.iter_mut().zip($from) {
-                    for from in places.as_flattened() {
-                        let p = sixteen::<W>(from, i);
-                        *part = _mm_add_epi8(*part, constrained_bytes(p, x, $by));
-                        if PRI && SEC {
-                            max = _mm_max_epu8(max, p);
-                            min = _mm_min_epu8(min, p);
+    for (window, out) in windows.into_iter().zip(out) {
+        let block = moved(window, x, 0);
+        let both = |place: isize| [moved(window, x, place), moved(window, x, -place)];
+        let pri_from: Places<'_, 1> = pri.places.map(|places| places.map(both));
+        let sec_from: Places<'_, 2> = sec.places.map(|places| places.map(both));
+        let both = |place: isize| [moved(there, REACH, place), moved(there, REACH, -place)];
+        let pri_there: Places<'_, 1> = pri.places.map(|places| places.map(both));
+        let sec_there: Places<'_, 2> = sec.places.map(|places| places.map(both));
+        for i in 0..(height / rows).min(W / 2) {
+            let x = sixteen::<W>(block, i);
+            let (mut max, mut min) = (x, x);
+            let mut sums = [_mm_setzero_si128(); 2];
+            macro_rules! take {
+                ($from:expr, $there:expr, $by:expr, $weights:expr) => {
+                    let mut parts = [_mm_setzero_si128(); 2];
+                    for (part, (places, there)) in parts.iter_mut().zip($from.iter().zip($there)) {
+                        for (from, there) in places.as_flattened().iter().zip(there.as_flattened())
+                        {
+                            let mut p = sixteen::<W>(from, i);
+                            if AMONG {
+                                // `x` for a sample that isn't there: their difference is 0,
+                                // and neither limit moves.
+                                let apart = _mm_xor_si128(p, x);
+                                let apart = _mm_and_si128(apart, sixteen::<W>(there, i));
+                                p = _mm_xor_si128(x, apart);
+                            }
+                            *part = _mm_add_epi8(*part, constrained_bytes(p, x, $by));
+                            if PRI && SEC {
+                                max = _mm_max_epi8(max, p);
+                                min = _mm_min_epi8(min, p);
+                            }
                         }
                     }
-                }
-                for (sum, part) in sums.iter_mut().zip(weighted(parts, $weights)) {
-                    *sum = _mm_add_epi16(*sum, part);
-                }
-            };
-        }
-        if PRI {
-            take!(&pri_from, pri_by, pri_weights);
-        }
-        if SEC {
-            take!(&sec_from, sec_by, sec_weights);
-        }
-        let [low, high] = sums.map(|sum| {
-            let sum = _mm_add_epi16(sum, _mm_srai_epi16::<15>(sum));
-            _mm_srai_epi16::<4>(_mm_add_epi16(sum, _mm_set1_epi16(8)))
-        });
-        // As signed bytes the samples are 128 less, and held to a byte's range as they are.
-        let half = _mm_set1_epi8(-128);
-        let moved = _mm_adds_epi8(_mm_xor_si128(x, half), _mm_packs_epi16(low, high));
-        let mut filtered = _mm_xor_si128(moved, half);
-        if PRI && SEC {
-            filtered = _mm_max_epu8(_mm_min_epu8(filtered, max), min);
-        }
-        put::<W>(out, i * rows, filtered);
-    }
-}
-
-/// The squares of the sums `sums` of a direction's lines, each by 840 over how many samples
-/// its line has, which is what `first` times `second` comes to: 28 by 30 for a line of one
-/// sample down to 7 by 15 for one of eight, so that a sum, 128 a sample at most, stays within
-/// 16 bits by either. Four parts of a sum.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn squares(sums: __m128i, first: __m128i, second: __m128i) -> __m128i {
-    _mm_madd_epi16(_mm_mullo_epi16(sums, first), _mm_mullo_epi16(sums, second))
-}
-
-/// The cost of the lines that go a sample across with each row down, in four parts.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn diagonal([a, b, c, d, e, f, g, h]: [__m128i; 8]) -> __m128i {
-    macro_rules! moved {
-        ($($row:ident $by:literal $back:literal),*) => {{
-            let (mut low, mut high) = (a, _mm_setzero_si128());
-            $(
-                low = _mm_add_epi16(low, _mm_slli_si128::<$by>($row));
-                high = _mm_add_epi16(high, _mm_srli_si128::<$back>($row));
-            )*
-            (low, high)
-        }};
-    }
-    let (low, high) = moved!(b 2 14, c 4 12, d 6 10, e 8 8, f 10 6, g 12 4, h 14 2);
-    // The last of `high` is no line, and 0.
-    _mm_add_epi32(
-        squares(
-            low,
-            _mm_setr_epi16(28, 20, 14, 14, 12, 10, 10, 7),
-            _mm_setr_epi16(30, 21, 20, 15, 14, 14, 12, 15),
-        ),
-        squares(
-            high,
-            _mm_setr_epi16(10, 10, 12, 14, 14, 20, 28, 0),
-            _mm_setr_epi16(12, 14, 14, 15, 20, 21, 30, 0),
-        ),
-    )
-}
-
-/// The cost of the lines that go a sample across with every two rows down, whose sums `pairs`
-/// has, in four parts.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn between([a, b, c, d]: [__m128i; 4]) -> __m128i {
-    let low = _mm_add_epi16(
-        _mm_add_epi16(a, _mm_slli_si128::<2>(b)),
-        _mm_add_epi16(_mm_slli_si128::<4>(c), _mm_slli_si128::<6>(d)),
-    );
-    let high = _mm_add_epi16(
-        _mm_srli_si128::<14>(b),
-        _mm_add_epi16(_mm_srli_si128::<12>(c), _mm_srli_si128::<10>(d)),
-    );
-    _mm_add_epi32(
-        squares(
-            low,
-            _mm_setr_epi16(20, 14, 10, 7, 7, 7, 7, 7),
-            _mm_setr_epi16(21, 15, 14, 15, 15, 15, 15, 15),
-        ),
-        squares(
-            high,
-            _mm_setr_epi16(10, 14, 20, 0, 0, 0, 0, 0),
-            _mm_setr_epi16(14, 15, 21, 0, 0, 0, 0, 0),
-        ),
-    )
-}
-
-/// The cost of the columns, whose sums in pairs of rows `pairs` has, in four parts.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn columns([a, b, c, d]: [__m128i; 4]) -> __m128i {
-    let sums = _mm_add_epi16(_mm_add_epi16(a, b), _mm_add_epi16(c, d));
-    squares(sums, _mm_set1_epi16(7), _mm_set1_epi16(15))
-}
-
-/// [`super::super::cdef::costs`] with SSE4.1.
-///
-/// The directions are one another's in a block turned over: with its rows from the last to the
-/// first, `cost[0]` is `cost[4]` and `cost[7]` is `cost[5]`; with rows for columns, `cost[7]`,
-/// `cost[5]` and `cost[6]` are `cost[1]`, `cost[3]` and `cost[2]`.
-#[target_feature(enable = "sse4.1")]
-pub(in super::super) fn costs(rows: &[[i16; 8]; 8]) -> [i32; 8] {
-    let rows = rows.each_ref().map(|row| load_words(row));
-    let pairs = |[a, b, c, d, e, f, g, h]: [__m128i; 8]| {
-        [
-            _mm_add_epi16(a, b),
-            _mm_add_epi16(c, d),
-            _mm_add_epi16(e, f),
-            _mm_add_epi16(g, h),
-        ]
-    };
-    let reversed = |[a, b, c, d]: [__m128i; 4]| [d, c, b, a];
-    let [a, b, c, d, e, f, g, h] = rows;
-    let (down, across) = (pairs(rows), pairs(transposed(rows)));
-    let sum = |a, b, c, d| _mm_hadd_epi32(_mm_hadd_epi32(a, b), _mm_hadd_epi32(c, d));
-    let first = sum(
-        diagonal(rows),
-        between(across),
-        columns(across),
-        between(reversed(across)),
-    );
-    let last = sum(
-        diagonal([h, g, f, e, d, c, b, a]),
-        between(reversed(down)),
-        columns(down),
-        between(down),
-    );
-    let mut costs = [0; 8];
-    let (low, high) = costs.split_at_mut(4);
-    for (to, from) in [(low, first), (high, last)] {
-        if let Some(to) = to.first_chunk_mut() {
-            store_four(to, from);
+                    for (sum, part) in sums.iter_mut().zip(weighted(parts, $weights)) {
+                        *sum = _mm_add_epi16(*sum, part);
+                    }
+                };
+            }
+            if PRI {
+                take!(&pri_from, &pri_there, pri_by, pri_weights);
+            }
+            if SEC {
+                take!(&sec_from, &sec_there, sec_by, sec_weights);
+            }
+            let [low, high] = sums.map(|sum| {
+                let sum = _mm_add_epi16(sum, _mm_srai_epi16::<15>(sum));
+                _mm_srai_epi16::<4>(_mm_add_epi16(sum, _mm_set1_epi16(8)))
+            });
+            // The samples as they are held stay within a byte with a sign.
+            let mut filtered = _mm_adds_epi8(x, _mm_packs_epi16(low, high));
+            if PRI && SEC {
+                filtered = _mm_max_epi8(_mm_min_epi8(filtered, max), min);
+            }
+            put::<W>(out, i * rows, _mm_xor_si128(filtered, _mm_set1_epi8(-128)));
         }
     }
-    costs
 }
