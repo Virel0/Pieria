@@ -1,18 +1,18 @@
-//! Decoding H.264 and H.265 through NVDEC: [`UnitDecoder`] runs `pieria-gpu`'s front end for
-//! either, the same as Vulkan Video's and VA-API's decoders, and takes each step on NVIDIA's
-//! decoder, which reads the slice headers itself. It is opened when the first picture comes, for
+//! Decoding H.264, H.265 and MPEG-2 through NVDEC: [`UnitDecoder`] runs `pieria-gpu`'s front end for
+//! the first two, the same as Vulkan Video's and VA-API's decoders, and `pieria-mpeg2`'s for the last,
+//! and takes each step on NVIDIA's decoder, which reads the slice headers itself. It is opened when the first picture comes, for
 //! that picture's sequence; a sequence of another size, bit depth or window is refused, as NVDEC
 //! puts pictures out at its surfaces' size (docs/decisions/nvdec.md).
 
 use std::time::{Duration, Instant};
 
 use pieria_core::Limits;
-use pieria_gpu::decode::{DecodeError, Format, Stats, Step};
+use pieria_gpu::decode::{Format, Stats, Step};
 
 use super::handing::{Due, Handing};
 use super::{Lending, Sink, check_statuses, unsupported};
 use crate::Error;
-use crate::sys::{Nvdec, Params, Submission};
+use crate::sys::{Field, Nvdec, Params, Submission};
 
 /// The most slots a decoded picture buffer has: 16 pictures and the one being decoded.
 pub(crate) const MOST_SLOTS: usize = 17;
@@ -23,10 +23,10 @@ pub trait Front {
     type Job: Unit;
     /// A front end at a stream's start.
     fn new(limits: &Limits) -> Self;
-    /// Takes the next NAL unit, adding the steps it allows.
-    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), DecodeError>;
+    /// Takes the next NAL unit, or MPEG-2's next bytes, adding the steps it allows.
+    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step<Self::Job>>) -> Result<(), Error>;
     /// Ends the stream, adding the steps left.
-    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>);
+    fn finish(&mut self, steps: &mut Vec<Step<Self::Job>>) -> Result<(), Error>;
     /// What the stream held besides its pictures.
     fn stats(&self) -> Stats;
     /// Tags the units that follow.
@@ -53,6 +53,8 @@ pub trait Unit {
 /// One picture for NVDEC, besides its data.
 pub struct Picture {
     pub(crate) codec: Params,
+    /// Which field of its frame it is, or none for a whole one.
+    pub(crate) field: Option<Field>,
     pub(crate) reference: bool,
     pub(crate) intra: bool,
 }
@@ -90,7 +92,7 @@ struct Session {
     unchecked: Vec<u8>,
 }
 
-/// Decodes H.264 or H.265 on an NVIDIA GPU through NVDEC.
+/// Decodes H.264, H.265 or MPEG-2 on an NVIDIA GPU through NVDEC.
 pub struct UnitDecoder<F: Front> {
     limits: Limits,
     stream: F,
@@ -151,9 +153,9 @@ impl<F: Front> UnitDecoder<F> {
         self.stream.set_tag(tag);
     }
 
-    /// Takes the stream's next NAL unit, without a start code, and does what it allows, handing
-    /// pictures to `sink` in output order. A picture the driver reports it failed to decode stops the
-    /// decoder with [`DecodeError::Failed`].
+    /// Takes the stream's next NAL unit, without a start code, or for MPEG-2 its next bytes, a piece
+    /// of any size, and does what it allows, handing pictures to `sink` in output order. A picture the driver reports it failed to decode stops the
+    /// decoder with [`pieria_gpu::decode::DecodeError::Failed`].
     pub fn push(&mut self, unit: &[u8], sink: &mut Sink<'_>) -> Result<(), Error> {
         self.guarded(|d| {
             d.stream.push(unit, &mut d.steps)?;
@@ -164,7 +166,7 @@ impl<F: Front> UnitDecoder<F> {
     /// Ends the stream, waiting for every picture decoded and checking its status.
     pub fn finish(&mut self, sink: &mut Sink<'_>) -> Result<(), Error> {
         self.guarded(|d| {
-            d.stream.finish(&mut d.steps);
+            d.stream.finish(&mut d.steps)?;
             d.run(sink)?;
             match d.session.as_mut() {
                 Some(s) => check_statuses(&mut s.nvdec, &mut s.unchecked, true),
@@ -302,13 +304,15 @@ impl Session {
                 "a picture of a slot the decoder doesn't have",
             ))?;
         // A surface about to be decoded into again has the status of its last decode read
-        // first.
-        if self.unchecked.contains(&slot) {
+        // first; a frame's two fields have one, read once both are decoded.
+        let second = picture.field.is_some_and(|f| f.second);
+        if !second && self.unchecked.contains(&slot) {
             check_statuses(&mut self.nvdec, &mut self.unchecked, true)?;
         }
         self.nvdec.decode(&Submission {
             slot,
             macroblocks: self.format.coded_extent.map(|s| s.div_ceil(16)),
+            field: picture.field,
             reference: picture.reference,
             intra: picture.intra,
             bitstream,
@@ -316,7 +320,9 @@ impl Session {
             offsets,
             codec: picture.codec,
         })?;
-        self.unchecked.push(slot);
+        if !self.unchecked.contains(&slot) {
+            self.unchecked.push(slot);
+        }
         Ok(())
     }
 }

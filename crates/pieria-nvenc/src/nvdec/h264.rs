@@ -1,7 +1,7 @@
 //! H.264's picture parameters for NVDEC (`CUVIDH264PICPARAMS`), from the front end's [`Job`].
 
 use pieria_core::Limits;
-use pieria_gpu::decode::{DecodeError, Format, Job, SlotReference, Stats, Step, Stream};
+use pieria_gpu::decode::{Format, Job, SlotReference, Stats, Step, Stream};
 use pieria_headers::h264::{PicOrderCntType, SliceKind};
 
 use super::units::{Front, Picture, Places, Unit};
@@ -15,7 +15,7 @@ mod unchanged;
 /// 8-8): scaling lists are coded in this order, and NVDEC takes them in raster order.
 const ZIGZAG_4X4: [usize; 16] = [0, 1, 4, 8, 5, 2, 3, 6, 9, 12, 13, 10, 7, 11, 14, 15];
 /// The zig-zag scan of an 8x8 block, as raster positions (table 8-14).
-const ZIGZAG_8X8: [usize; 64] = [
+pub(super) const ZIGZAG_8X8: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
     13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
@@ -28,12 +28,13 @@ impl Front for Stream {
         Self::new(limits)
     }
 
-    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step>) -> Result<(), DecodeError> {
-        Self::push(self, unit, steps)
+    fn push(&mut self, unit: &[u8], steps: &mut Vec<Step>) -> Result<(), Error> {
+        Ok(Self::push(self, unit, steps)?)
     }
 
-    fn finish(&mut self, steps: &mut Vec<Step>) {
+    fn finish(&mut self, steps: &mut Vec<Step>) -> Result<(), Error> {
         Self::finish(self, steps);
+        Ok(())
     }
 
     fn stats(&self) -> Stats {
@@ -63,6 +64,7 @@ impl Unit for Job {
     fn picture(&self, places: &Places) -> Result<Picture, Error> {
         Ok(Picture {
             codec: Params::H264(Box::new(parameters(self, places)?)),
+            field: None,
             reference: self.picture.reference,
             intra: self.slices.iter().all(|s| s.header.kind() == SliceKind::I),
         })
@@ -72,6 +74,7 @@ impl Unit for Job {
         let (codec, data) = unchanged::unchanged(self, from, places)?;
         let picture = Picture {
             codec: Params::H264(Box::new(codec)),
+            field: None,
             reference: true,
             intra: false,
         };
@@ -176,7 +179,7 @@ pub(crate) fn parameters(job: &Job, places: &Places) -> Result<H264PicParams, Er
 }
 
 /// A scaling list in raster order from the order `scan` it's coded in.
-fn raster<const N: usize>(coded: &[u8; N], scan: &[usize; N]) -> [u8; N] {
+pub(super) fn raster<const N: usize>(coded: &[u8; N], scan: &[usize; N]) -> [u8; N] {
     let mut out = [0; N];
     for (&value, &at) in coded.iter().zip(scan) {
         if let Some(to) = out.get_mut(at) {

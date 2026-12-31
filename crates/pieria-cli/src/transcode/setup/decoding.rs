@@ -14,8 +14,12 @@ use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice::{self, Route};
 use crate::transcode::encode;
 use crate::transcode::encoders::{Choice, Shape};
+use crate::transcode::lending::nvdec_takes_mpeg2;
 use crate::transcode::options::Options;
 use crate::transcode::placement::Placement;
+
+/// Why `--api nvdec` isn't given a stream the probe calls MPEG-1 or MPEG-2.
+const NVDEC_MPEG2: &str = "NVDEC decodes only MPEG-2's Main and Simple profiles in Pieria so far";
 
 /// The interface the video is decoded through, as `gpu-decode` chooses it: for `auto` where
 /// pictures are processed, VA-API where its driver does it ([`processed_by_vaapi`]) and else
@@ -30,7 +34,8 @@ use crate::transcode::placement::Placement;
 /// does VP9 no GPU takes ([`vp9_api`]). MPEG-2 goes to the
 /// processor, its pictures processed or not ([`processed_on`]), but with `auto`
 /// through VA-API where the encoder is VA-API's and its GPU takes the stream
-/// ([`mpeg2_beside_encoder`]). MPEG-4 Part 2 always goes to the processor.
+/// ([`mpeg2_beside_encoder`]), and through NVDEC where `--api nvdec` names it and it takes the stream
+/// ([`nvdec_takes_mpeg2`]). MPEG-4 Part 2 always goes to the processor.
 pub(crate) fn decoding(
     o: &Options,
     processing: &Wanted,
@@ -73,6 +78,12 @@ pub(crate) fn decoding(
         (Api::Auto, _) if processing.any() => Api::Vulkan,
         (api, _) => api,
     };
+    if (api, codec) == (Api::Nvdec, Codec::Mpeg2) {
+        if !nvdec_takes_mpeg2(details) {
+            return Err(Failure::new(4, NVDEC_MPEG2));
+        }
+        return Ok((api, here.then_some(Placement::Processor)));
+    }
     let limits = Limits::default();
     let present = |i| cpu::present(i, &limits);
     let undecoded = (o.api, api, codec) == (Api::Auto, Api::Cpu, Codec::Vp9);

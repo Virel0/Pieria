@@ -66,7 +66,7 @@ pub(crate) enum Interface {
 /// first and only until one is found. A choice made before decoding starts: a GPU that fails part
 /// way never hands a stream to the processor. VP9 under `auto` is
 /// settled apart ([`super::vp9_choice::here`]). MPEG-2 goes to it too, but where
-/// `transcode` settled on VA-API before asking: naming a GPU's interface for it is refused.
+/// `transcode` settled on VA-API or NVDEC before asking: naming a GPU's interface for it is refused.
 pub(crate) fn chosen(
     api: Api,
     codec: Codec,

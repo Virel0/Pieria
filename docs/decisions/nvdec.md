@@ -77,6 +77,35 @@ the two.
   header, checked the same way. Laying them out is part of the `h264_decode` and `hevc_decode` fuzz
   targets, for every picture the front ends give.
 
+**MPEG-2** (Decided 2026-12-30). `pieria transcode` has NVDEC decode MPEG-2 beside NVENC, or where
+`--api nvdec` asks (`transcode.md`); no other command does.
+
+- **What is decoded:** the Main and Simple profiles in 4:2:0: frame and field pictures, interlaced
+  frames, the stream's own matrices, open groups of pictures. MPEG-1 has a codec number of its own in
+  NVDEC and stays on the processor: it's rare, and would need trying apart.
+- **The front end** is `pieria-mpeg2`'s, which VA-API's decoder uses too (`pieria_mpeg2::jobs`). A frame's
+  two field pictures are decoded into one surface, and its status is read once, after the second. A
+  second field that is a P-picture may refer to the first, so it may name the surface it's decoded into.
+- **Damage is mended before the driver sees it.** NVDEC reads the slices itself, and what a driver does
+  with a damaged one isn't known. So every slice is read through first, each code of each macroblock,
+  without decoding it (`jobs::Stream::checked`). A slice is kept up to its last macroblock that follows
+  H.262. What no slice then covers is made up: a copy of the earlier frame, or grey in an I-picture. A
+  vector that points outside its reference picture, which H.262 doesn't allow (7.6.3.8), counts as damage, and
+  a matrix's weight of 0, which it doesn't allow either, becomes 1. So the driver gets whole pictures
+  only, a damaged stream finishes, and the decoder never changes part way.
+- **What that costs:** the processor still reads every coefficient's code, though it reconstructs
+  nothing. VA-API's decoder is given slices as they are, as before.
+- **Where the frames differ from the processor's:** H.262 leaves the inverse DCT's rounding to the
+  decoder (Annex A), so samples may differ slightly. In a damaged stream, an I-picture's lost macroblocks
+  are grey where the processor shows the frame before, and a slice whose vectors leave the picture is
+  made up from there on where the processor repeats the picture's edge.
+- **One format a decoder**, as for H.264 and H.265. A sequence that turns from progressive to interlaced
+  or back may change its coded height by a row of macroblocks (720 lines, say), and is then refused with
+  status 4 though the size shown stays the same.
+- **The structure** `CUVIDMPEG2PICPARAMS` comes from the same header, checked the same way. The
+  `mpeg2_decode` fuzz target reads any bytes as a stream and checks that each picture the driver would be
+  given is whole and names only surfaces that hold a frame.
+
 **Pictures left on the GPU** (Decided 2026-12-28). A decoder can hand its pictures on as
 `GpuPicture`s in CUDA memory instead of copying each to host memory (`set_lending`), and NVENC takes
 them by a copy on the GPU (`Encoder::push_decoded`). `transcode.md` says when it's used.

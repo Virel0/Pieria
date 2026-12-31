@@ -1,5 +1,5 @@
-//! Decoding AV1, H.264, H.265, VC-1 and VP9 through NVDEC ([`H264Decoder`], [`HevcDecoder`],
-//! [`Vc1Decoder`] and [`Vp9Decoder`] for the last four):
+//! Decoding AV1, H.264, H.265, MPEG-2, VC-1 and VP9 through NVDEC ([`H264Decoder`], [`HevcDecoder`],
+//! [`Mpeg2Decoder`], [`Vc1Decoder`] and [`Vp9Decoder`] for the last five):
 //! [`Av1Decoder`] runs `pieria-gpu`'s AV1 front end
 //! ([`pieria_gpu::decode::av1::Stream`]), the same as its Vulkan Video decoder, and takes each
 //! step on NVIDIA's decoder: a frame decoded into a surface, or a surface copied out as the next
@@ -12,6 +12,7 @@ mod h264;
 mod handing;
 mod hevc;
 mod layout;
+mod mpeg2;
 #[cfg(test)]
 mod test_streams;
 mod units;
@@ -42,6 +43,11 @@ pub type H264Decoder = units::UnitDecoder<pieria_gpu::decode::Stream>;
 /// Decodes H.265 on an NVIDIA GPU through NVDEC: the Main and Main 10 profiles' tools.
 pub type HevcDecoder = units::UnitDecoder<pieria_gpu::decode::hevc::Stream>;
 
+/// Decodes MPEG-2 on an NVIDIA GPU through NVDEC: 4:2:0, frame and field pictures. It takes the
+/// stream's bytes in pieces of any size. What damage hides is made up before the driver sees it, so a
+/// damaged stream goes on as on the processor (docs/decisions/nvdec.md).
+pub type Mpeg2Decoder = units::UnitDecoder<mpeg2::Stream>;
+
 /// Checks a VC-1 picture against NVDEC's surfaces and lays it out as NVDEC takes it, without a
 /// GPU, for the fuzz targets.
 #[doc(hidden)]
@@ -61,6 +67,12 @@ pub fn check_h264(job: &pieria_gpu::decode::Job) -> Result<(), Error> {
 #[doc(hidden)]
 pub fn check_hevc(job: &pieria_gpu::decode::hevc::Job) -> Result<(), Error> {
     units::check(job)
+}
+
+/// Checks an MPEG-2 picture likewise.
+#[doc(hidden)]
+pub fn check_mpeg2(job: &pieria_mpeg2::jobs::Job) -> Result<(), Error> {
+    units::check(&mpeg2::Job::from(job.clone()))
 }
 
 /// Checks a VP9 frame against NVDEC's surfaces and lays it out as NVDEC takes it, without a GPU,
@@ -255,6 +267,7 @@ impl Session {
         self.nvdec.decode(&Submission {
             slot: job.slot,
             macroblocks: p.macroblocks,
+            field: None,
             reference: p.reference,
             intra: p.intra,
             bitstream: &job.bitstream,

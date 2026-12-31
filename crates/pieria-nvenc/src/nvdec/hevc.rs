@@ -2,7 +2,7 @@
 
 use pieria_core::Limits;
 use pieria_gpu::decode::hevc::{HevcStep, Job, Stream};
-use pieria_gpu::decode::{DecodeError, Format, Stats};
+use pieria_gpu::decode::{Format, Stats};
 use pieria_headers::hevc::{ScalingLists, SliceType};
 
 use super::units::{Front, Picture, Places, Unit};
@@ -27,12 +27,13 @@ impl Front for Stream {
         Self::new(limits)
     }
 
-    fn push(&mut self, unit: &[u8], steps: &mut Vec<HevcStep>) -> Result<(), DecodeError> {
-        Self::push(self, unit, steps)
+    fn push(&mut self, unit: &[u8], steps: &mut Vec<HevcStep>) -> Result<(), Error> {
+        Ok(Self::push(self, unit, steps)?)
     }
 
-    fn finish(&mut self, steps: &mut Vec<HevcStep>) {
+    fn finish(&mut self, steps: &mut Vec<HevcStep>) -> Result<(), Error> {
         Self::finish(self, steps);
+        Ok(())
     }
 
     fn stats(&self) -> Stats {
@@ -64,6 +65,7 @@ impl Unit for Job {
     fn picture(&self, _: &Places) -> Result<Picture, Error> {
         Ok(Picture {
             codec: Params::Hevc(Box::new(parameters(self)?)),
+            field: None,
             // Any picture may be one: only what refers to it says so.
             reference: true,
             intra: self

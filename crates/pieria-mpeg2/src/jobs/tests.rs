@@ -419,3 +419,5 @@ fn refuses_other_than_420() {
     let refused = s.push(&file("yuv422.m2v"), &mut Vec::new());
     assert!(matches!(refused, Err(Error::Unsupported { .. })));
 }
+
+mod checked;

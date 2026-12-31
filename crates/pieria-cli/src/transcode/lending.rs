@@ -101,7 +101,7 @@ pub(super) fn on_nvidia(
 /// How NVDEC's pictures stay on the GPU where `auto` has it decode beside NVENC, the encoder asked for;
 /// none where the run goes as `auto` settles it otherwise.
 ///
-/// It does so for the 4:2:0 `video` of codecs it was seen to decode exactly, on CUDA's first device,
+/// It does so for the 4:2:0 `video` of codecs it was seen to decode exactly, and MPEG-2, on CUDA's first device,
 /// NVENC's too, only where the pictures stay there ([`on_nvidia`]): through host memory Vulkan Video's are as
 /// fast. Not with a `--device`, which under `auto` numbers Vulkan's.
 pub(super) fn beside_nvenc(
@@ -113,14 +113,21 @@ pub(super) fn beside_nvenc(
     let decodes = match codec {
         Codec::H264 => !cpu::deep::probed(details),
         Codec::Av1 | Codec::H265 | Codec::Vp9 => true,
+        Codec::Mpeg2 => nvdec_takes_mpeg2(details),
         // VC-1's Advanced profile goes there anyway.
-        Codec::Vc1 | Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8 => false,
+        Codec::Vc1 | Codec::Mpeg4 | Codec::Vp8 => false,
     };
     let whole = details.chroma.is_none_or(|c| c == Chroma::Yuv420);
     if o.api != Api::Auto || o.encoder.device.is_some() || !decodes || !whole {
         return None;
     }
     on_nvidia(o, (Api::Nvdec, codec), processing, of)
+}
+
+/// Whether NVDEC is given MPEG-2 of `details`: the Main profile or Simple, which it takes in, by the
+/// probe's number for them, H.262's identifier (Table 8-2). MPEG-1 has none.
+pub(super) fn nvdec_takes_mpeg2(details: &pieria_probe::Video) -> bool {
+    matches!(details.profile, Some(4 | 5)) && details.chroma.is_none_or(|c| c == Chroma::Yuv420)
 }
 
 /// Runs `nvdec` where its pictures are `kept`, and `otherwise` where they aren't, or where it was refused
@@ -337,6 +344,7 @@ mod tests {
             "hevc-main10-176x144.mkv",
             "av1-access-256x144.webm",
             "vp9-altref-256x144.webm",
+            "mpeg2-interlaced-176x144.mkv",
         ] {
             assert!(beside(name, "nvenc", &[], &nothing), "{name}");
             for encoder in ["auto", "vulkan", "vaapi", "cpu"] {
@@ -352,12 +360,7 @@ mod tests {
         };
         assert!(!beside(h264, "nvenc", &[], &burned));
         // What NVDEC doesn't decode.
-        assert!(!beside(
-            "mpeg2-interlaced-176x144.mkv",
-            "nvenc",
-            &[],
-            &nothing
-        ));
+        assert!(!beside("mpeg2-422-176x144.mkv", "nvenc", &[], &nothing));
     }
 
     #[test]
