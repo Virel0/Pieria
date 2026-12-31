@@ -87,6 +87,7 @@ fn sums() -> io::Result<()> {
     for n in [8, 16, 32, 64] {
         let (source, other) = (samples(11, n * n), samples(12, (n + 2) * (n + 2)));
         let plane: Vec<u16> = other.iter().map(|&v| u16::from(v)).collect();
+        let deep: Vec<u16> = source.iter().map(|&v| u16::from(v) << 2).collect();
         for at in kernels::sets() {
             time(&format!("left {n} {at:?}"), || {
                 let means = [&plane[..], plane.get(1..).unwrap_or_default()];
@@ -98,6 +99,13 @@ fn sums() -> io::Result<()> {
             time(&format!("sad block {n} {at:?}"), || {
                 let blocks = [black_box(&source[..]), &other];
                 black_box(kernels::sad_block(at, blocks, [n, n + 2], [n, n], u64::MAX));
+            })?;
+            time(&format!("deep squares {n} {at:?}"), || {
+                black_box(kernels::squares_deep(at, black_box(&deep), &plane, n));
+            })?;
+            time(&format!("deep sad block {n} {at:?}"), || {
+                let blocks = [black_box(&deep[..]), &plane];
+                black_box(kernels::sad_deep(at, blocks, [n, n + 2], [n, n], u64::MAX));
             })?;
         }
     }

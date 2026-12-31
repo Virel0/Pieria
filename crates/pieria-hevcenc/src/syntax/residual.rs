@@ -76,7 +76,11 @@ fn last_prefix<B: Bins>(b: &mut B, base: usize, block: &Block<'_>, at: u32) -> (
 }
 
 /// `coeff_abs_level_remaining` (9.3.3.11) of `value` with Rice parameter `rice`.
+#[inline(always)]
 fn remaining<B: Bins>(b: &mut B, value: u32, rice: u32) {
+    if B::COUNTS {
+        return b.bypass_bits(0, remaining_bits(value, rice));
+    }
     if value < 4 << rice {
         let prefix = value >> rice;
         b.bypass_bits((1 << (prefix + 1)) - 2, prefix + 1);
@@ -128,6 +132,26 @@ pub(crate) fn remaining_bits(value: u32, rice: u32) -> u32 {
     2 * (past - 2).ilog2() + 4 + rice
 }
 
+/// The first context of the `sig_coeff_flag`s of a block, that of its very first coefficient, and
+/// the one that sub-block `i`'s increments ([`SIG`]) are added to.
+#[inline(always)]
+fn significance_from(chroma: usize, log2: u32, scan: usize, i: usize) -> [usize; 2] {
+    let first = ctx::SIG + 27 * chroma;
+    let base = match (chroma, log2, scan) {
+        (_, 2, _) => return [first; 2],
+        (0, 3, 0) => 9,
+        (0, 3, _) => 15,
+        (0, ..) => 21,
+        (_, 3, _) => 9,
+        _ => 12,
+    };
+    // Luma's sub-blocks but the first have contexts of their own.
+    [
+        first,
+        first + base + if chroma == 0 && i > 0 { 3 } else { 0 },
+    ]
+}
+
 /// The contexts of the `sig_coeff_flag`s of sub-block `i` in the scan's order, those to its
 /// right and below being coded as `near` says.
 #[inline(always)]
@@ -138,25 +162,13 @@ pub(crate) fn significance(
     near: usize,
     i: usize,
 ) -> [usize; 16] {
-    let (row, base) = if log2 == 2 {
-        (4, 0)
-    } else {
-        let base = match (chroma, log2, scan) {
-            (0, 3, 0) => 9,
-            (0, 3, _) => 15,
-            (0, ..) => 21,
-            (_, 3, _) => 9,
-            _ => 12,
-        };
-        // Luma's sub-blocks but the first have contexts of their own.
-        (near, base + if chroma == 0 && i > 0 { 3 } else { 0 })
-    };
-    let first = ctx::SIG + 27 * chroma;
+    let row = if log2 == 2 { 4 } else { near };
+    let [first, base] = significance_from(chroma, log2, scan, i);
     let incs = SIG.get(scan).and_then(|s| s.get(row));
     let mut out = incs
         .copied()
         .unwrap_or_default()
-        .map(|inc| first + base + usize::from(inc));
+        .map(|inc| base + usize::from(inc));
     if i == 0 {
         out[0] = first;
     }
@@ -222,6 +234,87 @@ pub(crate) fn residual<B: Bins>(b: &mut B, block: &Block<'_>) {
     }
 }
 
+/// The coefficients of a sub-block of the diagonal scan whose `sig_coeff_flag`s take the same
+/// context, by which neighbouring sub-blocks are coded: for each context up to four runs of
+/// places in the scan, as a mask and how far down they go to follow each other.
+const GROUPS: [[[(u32, u32); 4]; 3]; 4] = groups();
+
+#[allow(clippy::indexing_slicing, reason = "worked out at compile time")]
+const fn groups() -> [[[(u32, u32); 4]; 3]; 4] {
+    let mut out = [[[(0, 0); 4]; 3]; 4];
+    let mut near = 0;
+    while near < 4 {
+        let mut inc = 0;
+        while inc < 3 {
+            // How many places of the context, and how many runs, there were so far.
+            let (mut there, mut runs, mut n) = (0, 0, 0);
+            while n < 16 {
+                if SIG[0][near][n] as usize == inc {
+                    if n == 0 || SIG[0][near][n - 1] as usize != inc {
+                        out[near][inc][runs].1 = n as u32 - there;
+                        runs += 1;
+                    }
+                    out[near][inc][runs - 1].0 |= 1 << n;
+                    there += 1;
+                }
+                n += 1;
+            }
+            inc += 1;
+        }
+        near += 1;
+    }
+    out
+}
+
+/// Counts the `sig_coeff_flag`s of the coefficients before place `from` of a sub-block of the
+/// diagonal scan, `sig` of which aren't zero, a context at a time, the first of which is
+/// `base`: without the first coefficient's if it is its `own` matter.
+#[inline(always)]
+fn grouped<B: Bins>(b: &mut B, base: usize, near: usize, sig: u32, from: u32, own: bool) {
+    // Nearly every sub-block sends them all: how many are of each context is known then.
+    if from == 16 {
+        by_near(b, base, near, sig, 0xFFFF, own);
+    } else {
+        by_near(b, base, near, sig, (1 << from) - 1, own);
+    }
+}
+
+/// The same with the places `sent` as a mask.
+#[inline(always)]
+fn by_near<B: Bins>(b: &mut B, base: usize, near: usize, sig: u32, sent: u32, own: bool) {
+    match near {
+        0 => by_context(b, base, &const { GROUPS[0] }, sig, sent, own),
+        1 => by_context(b, base, &const { GROUPS[1] }, sig, sent, own),
+        2 => by_context(b, base, &const { GROUPS[2] }, sig, sent, own),
+        _ => by_context(b, base, &const { GROUPS[3] }, sig, sent, own),
+    }
+}
+
+/// The same with the places of each context.
+#[inline(always)]
+fn by_context<B: Bins>(
+    b: &mut B,
+    base: usize,
+    groups: &[[(u32, u32); 4]; 3],
+    sig: u32,
+    sent: u32,
+    own: bool,
+) {
+    for (inc, runs) in groups.iter().enumerate() {
+        let (mut bins, mut all) = (0, 0);
+        for &(mask, down) in runs {
+            bins |= (sig & sent & mask) >> down;
+            all |= mask;
+        }
+        let mut count = (all & sent).count_ones();
+        // The first coefficient is the first of its context's.
+        if own && all & sent & 1 != 0 {
+            (bins, count) = (bins >> 1, count - 1);
+        }
+        b.decisions(base + inc, bins, count);
+    }
+}
+
 /// What a block's sub-blocks share.
 struct Levels {
     log2: u32,
@@ -238,8 +331,17 @@ impl Levels {
     /// or those before the block's `last`.
     #[inline(always)]
     fn significant<B: Bins>(&self, b: &mut B, sig: u32, i: usize, near: usize, last: Option<u32>) {
-        let contexts = significance(self.chroma, self.log2, self.scan, near, i);
         let from = last.map_or(16, |n| n as usize);
+        if B::COUNTS && self.log2 > 2 && self.scan == 0 {
+            let [first, base] = significance_from(self.chroma, self.log2, 0, i);
+            if i == 0 && from > 0 {
+                b.decision(first, sig & 1 != 0);
+            }
+            // The first coefficient has a context of its own, or is known to be there.
+            let own = i == 0 || last.is_none() && sig == 1;
+            return grouped(b, base, near, sig, from as u32, own);
+        }
+        let contexts = significance(self.chroma, self.log2, self.scan, near, i);
         for (n, &at) in contexts.iter().enumerate().take(from).skip(1).rev() {
             b.decision(at, sig >> n & 1 != 0);
         }
@@ -267,29 +369,38 @@ impl Levels {
                 .map_or(0, |l| u32::from(l.unsigned_abs()))
         };
         let base = ctx::GREATER1 + set * 4 + 16 * self.chroma;
-        let mut ctx1 = 1;
-        let mut first_greater1 = None;
+        // The first eight coefficients send whether they are past 1: `greater`, the first one's
+        // the highest of `flags` bits.
+        let count = sig.count_ones();
+        let flags = count.min(8);
+        let (mut greater, mut past) = (0, 0);
         let mut rest = sig;
-        for _ in 0..sig.count_ones().min(8) {
+        for _ in 0..flags {
             let n = 31 - rest.leading_zeros();
             rest ^= 1 << n;
-            let greater = abs(n) > 1;
-            b.decision(base + ctx1, greater);
-            if greater {
-                ctx1 = 0;
-                first_greater1.get_or_insert(n);
-            } else if ctx1 > 0 {
-                ctx1 = (ctx1 + 1).min(3);
-            }
+            let is = u32::from(abs(n) > 1);
+            greater = greater << 1 | is;
+            past |= is << n;
         }
-        self.greater1_ctx = ctx1;
         // The coefficients past the first eight send no flag.
         let unsent = rest;
+        // How many come before the first past 1.
+        let ones = flags.min(greater.leading_zeros() + flags - 32);
+        for k in 0..ones.min(2) {
+            b.decision(base + 1 + k as usize, false);
+        }
+        b.decisions(base + 3, 0, ones.saturating_sub(2));
+        let first_greater1 = (ones < flags).then(|| 31 - past.leading_zeros());
+        self.greater1_ctx = (ones as usize + 1).min(3);
         if let Some(n) = first_greater1 {
+            b.decision(base + self.greater1_ctx, true);
+            let after = flags - ones - 1;
+            b.decisions(base, greater & ((1 << after) - 1), after);
+            self.greater1_ctx = 0;
             b.decision(ctx::GREATER2 + set + 4 * self.chroma, abs(n) > 2);
         }
         let mut signs = 0;
-        let mut rest = sig;
+        let mut rest = if B::COUNTS { 0 } else { sig };
         while rest != 0 {
             let n = 31 - rest.leading_zeros();
             rest ^= 1 << n;
@@ -299,13 +410,14 @@ impl Levels {
         let ends = 31 - sig.leading_zeros() - sig.trailing_zeros();
         if self.hide && ends > 3 {
             debug_assert!(
-                (levels
-                    .iter()
-                    .map(|&l| u32::from(l.unsigned_abs()))
-                    .sum::<u32>()
-                    ^ signs)
-                    & 1
-                    == 0,
+                B::COUNTS
+                    || (levels
+                        .iter()
+                        .map(|&l| u32::from(l.unsigned_abs()))
+                        .sum::<u32>()
+                        ^ signs)
+                        & 1
+                        == 0,
                 "a hidden sign isn't the levels' parity"
             );
             b.bypass_bits(signs >> 1, sig.count_ones() - 1);
@@ -313,7 +425,8 @@ impl Levels {
             b.bypass_bits(signs, sig.count_ones());
         }
         let mut rice = 0;
-        let mut rest = sig;
+        // Those of 1 that said so are done.
+        let mut rest = past | unsent;
         while rest != 0 {
             let n = 31 - rest.leading_zeros();
             rest ^= 1 << n;
@@ -334,3 +447,6 @@ impl Levels {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

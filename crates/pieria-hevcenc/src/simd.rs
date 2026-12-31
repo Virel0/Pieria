@@ -5,8 +5,9 @@
 //! for bit.
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
-//! checking at run time that the processor has them, and loads of whole arrays. The functions
-//! take arrays, slices and integers, never pointers.
+//! checking at run time that the processor has them, loads of whole arrays, and the rows of a
+//! block where they lie, checked once (`aarch64/rows.rs`). The functions take arrays, slices and
+//! integers, never pointers.
 //!
 //! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples, in 16-bit lanes, a line to
 //!   a register: down the columns, turned, and down again. What a prediction leaves of a whole
@@ -14,16 +15,18 @@
 //! - **A residual's levels** ([`levels`]): the transforms eight columns at a time, as sums of
 //!   products of 16-bit numbers, without the blocks, lines and columns that can't hold levels.
 //! - **The way back** ([`scale`], [`inverse`]), by the same sums.
-//! - **Sums of absolute differences** ([`apart`]) of bytes, a line or a block ([`sad`]) at a
-//!   time, on x86-64, whose baseline instructions the compiler's vector code is held to.
+//! - **Sums of absolute differences** of whole blocks ([`sad`]) and, on aarch64, of samples of 10
+//!   bits ([`sad_deep`]); of a line of bytes ([`apart`]) on x86-64, whose baseline instructions
+//!   the compiler's vector code is held to.
 //! - **Sample adaptive offset** of lines of bytes: sorting them ([`sorted`]) and adding the
 //!   offsets ([`offset`]).
 //! - **Lines for columns** ([`turn`]) of a square block, eight by eight.
-//! - **Squared differences** ([`squares`]) of bytes, on x86-64.
+//! - **Squared differences** of bytes ([`squares`]) and, on aarch64, of samples of 10 bits
+//!   ([`squares_deep`]).
 //! - **Levels in the scan's order** ([`gathered`]), a sub-block at a time.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and of 10 ([`across_deep`], [`down_deep`]), and down again ([`down_again`]) of
-//!   16-bit numbers, on x86-64.
+//!   16-bit numbers.
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
@@ -157,8 +160,24 @@ pub(crate) fn sad(
     most: u64,
 ) -> u32 {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if matches!(size[0], 8 | 16 | 32 | 64) => vector::sad(a, b, size, most),
+        _ => pixels::sad_twin(a, b, size, most),
+    }
+}
+
+/// [`pixels::sad_twin`] of samples of up to 10 bits in two bytes with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sad_deep(
+    at: Level,
+    a: Lines<'_, u16>,
+    b: Lines<'_, u16>,
+    size: [usize; 2],
+    most: u64,
+) -> u32 {
+    match at.0 {
+        #[cfg(target_arch = "aarch64")]
+        Kind::Vector if matches!(size[0], 8 | 16 | 32 | 64) => vector::sad_deep(a, b, size, most),
         _ => pixels::sad_twin(a, b, size, most),
     }
 }
@@ -214,13 +233,31 @@ pub(crate) fn offset(at: Level, line: &[u8], sides: [&[u8]; 2], by: [i8; 4], out
     }
 }
 
-/// [`pixels::squares_twin`] of samples of 8 bits with the instructions of `at`, which pay in
-/// blocks of 16 and up.
+/// [`pixels::squares_twin`] of samples of 8 bits with the instructions of `at`, which on x86-64
+/// pay in blocks of 16 and up.
 #[inline(always)]
 pub(crate) fn squares(at: Level, from: Lines<'_, u8>, other: Lines<'_, u16>, n: usize) -> u64 {
     match at.0 {
         #[cfg(target_arch = "x86_64")]
         Kind::Vector if n >= 16 => vector::squares(from, other, n),
+        #[cfg(target_arch = "aarch64")]
+        Kind::Vector if n >= 8 => vector::squares(from, other, n),
+        _ => pixels::squares_twin(from, other, n),
+    }
+}
+
+/// [`pixels::squares_twin`] of samples of up to 10 bits in two bytes with the instructions of
+/// `at`.
+#[inline(always)]
+pub(crate) fn squares_deep(
+    at: Level,
+    from: Lines<'_, u16>,
+    other: Lines<'_, u16>,
+    n: usize,
+) -> u64 {
+    match at.0 {
+        #[cfg(target_arch = "aarch64")]
+        Kind::Vector if n >= 8 => vector::squares_deep(from, other, n),
         _ => pixels::squares_twin(from, other, n),
     }
 }
@@ -287,9 +324,11 @@ pub(crate) fn inverse(at: Level, n: usize, depth: u32, block: &mut [i16], scratc
 
 /// Whether the interpolation kernels take a block `width` across: they go by eight columns, or
 /// by four.
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
 fn taken(width: usize, out: &[i16]) -> bool {
-    (width >= 8 || width == 4) && (out.len() / width).is_multiple_of(2)
+    // Those of x86-64 go down by two lines.
+    let whole = cfg!(target_arch = "aarch64") || (out.len() / width).is_multiple_of(2);
+    (width >= 8 || width == 4) && whole
 }
 
 /// [`inter::across_twin`] of samples of 8 bits with the instructions of `at`: each of `lines`
@@ -297,7 +336,7 @@ fn taken(width: usize, out: &[i16]) -> bool {
 #[inline(always)]
 pub(crate) fn across(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if width >= 8 || width == 4 => vector::across(lines, taps, width, out),
         _ => inter::across_twin(lines, taps, 0, width, out),
     }
@@ -308,7 +347,7 @@ pub(crate) fn across(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, 
 #[inline(always)]
 pub(crate) fn down(at: Level, lines: &[&[u8]], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_bytes(lines, taps, width, out),
         _ => inter::down_twin(lines, taps, 0, width, out),
     }
@@ -324,7 +363,7 @@ pub(crate) fn across_deep(
     out: &mut [i16],
 ) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if width >= 8 || width == 4 => vector::across_deep(lines, taps, width, out),
         _ => inter::across_twin(lines, taps, 2, width, out),
     }
@@ -340,7 +379,7 @@ pub(crate) fn down_deep(
     out: &mut [i16],
 ) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_deep(lines, taps, width, out),
         _ => inter::down_twin(lines, taps, 2, width, out),
     }
@@ -351,7 +390,7 @@ pub(crate) fn down_deep(
 #[inline(always)]
 pub(crate) fn down_again(at: Level, from: &[i16], taps: &[i32; 8], width: usize, out: &mut [i16]) {
     match at.0 {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if taken(width, out) => vector::down_again(from, taps, width, out),
         _ => inter::again_twin(from, taps, width, out),
     }

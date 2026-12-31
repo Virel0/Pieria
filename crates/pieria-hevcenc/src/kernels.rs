@@ -110,6 +110,25 @@ pub fn sad_block(
     simd::sad(at.0, a, b, size, most)
 }
 
+/// The same of samples of up to 10 bits.
+pub fn sad_deep(
+    at: Set,
+    [a, b]: [&[u16]; 2],
+    strides: [usize; 2],
+    size: [usize; 2],
+    most: u64,
+) -> u32 {
+    let a = pixels::Lines {
+        data: a,
+        stride: strides[0],
+    };
+    let b = pixels::Lines {
+        data: b,
+        stride: strides[1],
+    };
+    simd::sad_deep(at.0, a, b, size, most)
+}
+
 /// How many samples of `line`, up to 64, there are in each category of the sample adaptive
 /// offset, and how much `source` is above them, given their neighbours on two sides.
 pub fn sorted(at: Set, source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {
@@ -132,6 +151,12 @@ pub fn squares(at: Set, from: &[u8], other: &[u16], n: usize) -> u64 {
         stride: n,
     };
     simd::squares(at.0, from, other, n)
+}
+
+/// The same of samples of up to 10 bits.
+pub fn squares_deep(at: Set, from: &[u16], other: &[u16], n: usize) -> u64 {
+    let [from, other] = [from, other].map(|v| pixels::Lines { data: v, stride: n });
+    simd::squares_deep(at.0, from, other, n)
 }
 
 /// A sub-block's levels in the order of scan `scan`, and a bit for each that isn't zero.

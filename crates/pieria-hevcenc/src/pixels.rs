@@ -29,6 +29,7 @@ impl<'a, T> Lines<'a, T> {
 
     /// The first `n` samples of each of the eight lines from line `y` on, by eights: none of a
     /// line that isn't there.
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
     pub(crate) fn eight(self, y: usize, n: usize) -> [&'a [[T; 8]]; 8] {
         let mut rest = self.data.get(y * self.stride..).unwrap_or_default();

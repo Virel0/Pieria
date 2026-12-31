@@ -98,24 +98,38 @@ files follow. The host apps keep ffmpeg until it passes the speed rule. Finer ch
   by the `kernels` example. Interpolation down a block sums its eight lines place by place;
   predictions are rounded, averaged and added within 16 bits and levels worked out in 32, as
   x86-64's baseline instructions have no minimum, maximum or product for wider lanes. NEON
-  written by hand for interpolation, a line at a time, lost to these.
+  written by hand for interpolation, a line at a time, lost to these; a whole block at a time it
+  doesn't.
 - **Vector code by hand** (`simd.md`), each with a twin, a test and a place in the
   `hevcenc_simd` fuzz target, only where the benchmark showed a gain. With NEON and SSE4.1: what
   a prediction leaves of a block, from the samples to the sums of its 8x8 Hadamard transforms
   without writing the residual out; the sample adaptive offset of samples of 8 bits, sixteen at
-  a time in bytes; blocks' lines for their columns; and a sub-block's levels in the scan's
-  order; scaling; and the transforms, the forward ones with quantising. With SSE4.1 alone:
-  sums of absolute differences a block at a time, squared differences in blocks of 16 and
-  up (at 8 they gained nothing), and interpolation. A Hadamard transform's last step is left out,
-  as the magnitudes of a sum and a difference together are twice the larger of the two.
-- **Interpolation on x86-64 takes a whole block,** in strips of eight columns, or of four for
-  the second of two filters, each down every line before the next: bytes times bytes added in
-  pairs across, and down with each line laid beside the next once. That is 4 to 10 times the
-  twin's speed on blocks of 8 to 64, and 17 to 21 % less time to encode. An earlier trial a line
-  at a time was recorded as losing by three times, but the benchmark had let the compiler know
-  the filter's taps, which an encoder's don't; timed again without that, the twin takes 273 ns
-  for a line of 64 and not 33. Samples of 10 bits go the same way as sums of 32 bits, at 3 to 9
-  times the twin's speed.
+  a time in bytes; blocks' lines for their columns; a sub-block's levels in the scan's order;
+  scaling; the transforms, the forward ones with quantising; interpolation; and sums of absolute
+  and of squared differences a block at a time, the squares with SSE4.1 in blocks of 16 and up
+  (at 8 they gained nothing). With NEON alone: those two sums at 10 bits. A Hadamard transform's
+  last step is left out, as the magnitudes of a sum and a difference together are twice the larger
+  of the two. The NEON sums over a block read its rows through a type that checks once that they
+  are all there, as `simd.md` allows, since checking each row took a fifth to
+  three tenths of a Hadamard sum's time on a block of 8x8.
+- **Interpolation takes a whole block.** On x86-64 it goes in strips of eight columns, or of four
+  for the second of two filters, each down every line before the next: bytes times bytes added in
+  pairs across, and down with each line laid beside the next once. That is 4 to 10 times the twin's
+  speed on blocks of 8 to 64, and 17 to 21 % less time to encode. An earlier trial a line at a time
+  was recorded as losing by three times, but the benchmark had let the compiler know the filter's
+  taps, which an encoder's don't; timed again without that, the twin takes 273 ns for a line of 64
+  and not 33. Samples of 10 bits go the same way as sums of 32 bits, at 3 to 9 times the twin's
+  speed. On aarch64 NEON goes down strips of sixteen columns or eight, with the lines read before
+  kept in registers. Bytes are multiplied by the taps' magnitudes and added within 16 bits; for the
+  filter between two samples, the pairs of samples that count the same are added first, and the taps
+  of 1 and -1 aren't multiplied. Samples of 10 bits, less 512, are summed in two parts that 16 bits
+  hold. It has 1.4 to 4.6 times the twin's speed on blocks of 8 to 64
+  (`docs/benchmarks/2026-12-30-hevc-cpu-encoder-neon.md`).
+- **Bits are counted a context at a time:** trying a way to code a block counts the bits of its
+  bins, each by its context's state, which it moves on. The count is the same whatever the order
+  of bins with different contexts, so a sub-block's `sig_coeff_flag`s are taken context by
+  context, up to four bins at once from a table of 8 KiB, where each bin used to wait for the one
+  before. The coder itself takes them in the standard's order. A test compares the two orders.
 - **A block's quarters aren't tried where its worst part is predicted well:** where the 8x8
   samples that a prediction from another picture leaves most of leave under a fifth of a
   quantiser's step a sample after a Hadamard transform. That saved 7 % of the instructions for
