@@ -324,7 +324,7 @@ impl Search<'_> {
             let side = pred.len().isqrt();
             *left = Left::of((pred, side), (source, side), error);
         }
-        left::tried(&leaves, [&self.quantizer, &self.chroma.0])
+        left::tried(&leaves, [&self.quantizer, &self.chroma.0], 1.0)
     }
 
     /// The trial of `plane`'s transform block at `x`, `y`, `4 << tx` wide, with the

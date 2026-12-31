@@ -118,7 +118,7 @@ impl<T: Sample> Search<'_, '_, T> {
         hints.all().iter().for_each(|&mv| starts.push(mv));
         starts.push([0, 0]);
         let area = (spot.n * spot.n) as u64;
-        let step = (self.cell.tools.quantizer.ac() as u64 / 8).max(1);
+        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
         let enough = area * step / self.cell.bounds.enough.max(1);
         let work = (self.cell.tools.lambda.sqrt(), enough);
         let source = self.cell.source.from(0, spot.x, spot.y);
@@ -289,7 +289,7 @@ impl<T: Sample> Search<'_, '_, T> {
         let n = 4usize << bsl;
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
-        let step = (self.cell.tools.quantizer.ac() as u64 / 8).max(1);
+        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
         let limits = self.cell.bounds;
         let spot = Spot {
             x,
