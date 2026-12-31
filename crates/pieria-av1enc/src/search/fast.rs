@@ -99,7 +99,11 @@ impl Search<'_> {
             block_into(from, x >> sub, y >> sub, n >> sub, out);
         }
         // The refinement leaves its prediction for the vector it settles on: the block's luma.
-        let (mv, luma) = if sad > work.1 {
+        let refined = match self.effort.live {
+            true => sad * LIVE_REFINE > area * step,
+            false => sad > work.1,
+        };
+        let (mv, luma) = if refined {
             let target = motion::Target {
                 source: &sources[0],
                 x,
@@ -214,8 +218,15 @@ impl Search<'_> {
 /// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
 /// absolute difference a sample must stay within to go without residual, its transform not
 /// tried: past it the block is coded both ways and the cheaper kept. Its blocks are tried
-/// again as intra blocks past one step a sample.
-pub(crate) const LIVE_WELL: u64 = 32;
+/// again as intra blocks past one step a sample. A thirty-second of the step at first; a
+/// twenty-fourth measured as many bytes at the same VMAF and 0.3 points more at the same
+/// SSIM for 1.8 % fewer instructions (`docs/decisions/av1-encoder.md`).
+pub(crate) const LIVE_WELL: u64 = 24;
+
+/// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
+/// absolute difference a sample must pass for its vector to be refined to quarter samples:
+/// a twelfth, where the search stops at a sixteenth.
+pub(crate) const LIVE_REFINE: u64 = 12;
 
 /// The vector of the first inter block of `node`, if it has one.
 pub(crate) fn vector(node: &Node) -> Option<Mv> {

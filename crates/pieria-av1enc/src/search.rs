@@ -19,7 +19,7 @@ mod intra;
 mod key;
 pub(crate) mod retry;
 pub(crate) use coarse::REACH;
-pub(crate) use fast::{LIVE_WELL, candidate, vector};
+pub(crate) use fast::{LIVE_REFINE, LIVE_WELL, candidate, vector};
 pub(crate) use inter::INTER_BITS;
 
 use crate::forward::Forward;

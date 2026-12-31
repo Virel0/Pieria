@@ -16,7 +16,7 @@ use crate::motion::{APART_LIMIT, Spot};
 use crate::mvstack;
 use crate::preset::Bounds;
 use crate::search::retry::Retry;
-use crate::search::{LIVE_WELL, candidate, vector};
+use crate::search::{LIVE_REFINE, LIVE_WELL, candidate, vector};
 
 /// A frame's sizes.
 #[derive(Debug, Clone, Copy)]
@@ -211,7 +211,7 @@ impl<T: Sample> Search<'_, '_, T> {
             return self.split(r, c, bsl, &Hints::of(&[mv]));
         }
         // The refinement leaves its prediction for the vector it settles on.
-        let (mv, luma) = if sad > work.1 {
+        let (mv, luma) = if sad * LIVE_REFINE > area * step {
             let room = (&mut self.cell.work.tried, &mut self.cell.work.passes);
             motion::refine(reference, source, &spot, (mv, origin), work.0, room)
         } else {
