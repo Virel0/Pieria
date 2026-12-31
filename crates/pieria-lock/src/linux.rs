@@ -28,7 +28,12 @@ pub fn enter(files: &Files) -> Lock {
     Lock {
         no_new_privileges: true,
         landlock: rules.and_then(|r| r.enforce()),
-        calls: sys::filter_calls(&filter::program(&filter::HERE, std::process::id())).is_ok()
+        calls: sys::filter_calls(&filter::program(
+            &filter::HERE,
+            std::process::id(),
+            files.cuda,
+        ))
+        .is_ok()
             && sys::sockets_are_refused(),
     }
 }

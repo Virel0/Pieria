@@ -81,6 +81,10 @@ pub struct Files {
     pub folders: Vec<PathBuf>,
     /// Device files, and folders of them, to read, write and control (`ioctl`).
     pub devices: Vec<PathBuf>,
+    /// Whether NVIDIA's CUDA library is loaded, which doesn't start without a socket within the
+    /// machine and names for its threads. It can make that one kind and write those names (and what
+    /// else this process may write of its own threads), and still reach nobody.
+    pub cuda: bool,
 }
 
 /// Which parts of the lock are on.

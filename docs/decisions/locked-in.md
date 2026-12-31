@@ -6,9 +6,10 @@ runs without that part. It's in `pieria-lock` and `pieria-cli`'s `locked` module
 aarch64.
 
 - **Three parts.** `no_new_privs`; Landlock, with every right the running kernel's version of it
-  can refuse; and a seccomp filter. The filter refuses sockets of every kind, starting programs and
-  processes, io_uring, tracing or reading other processes, mounts and namespaces, kernel modules,
-  BPF, keys and changes to a file's mode, owner or times. It answers with an error and never kills.
+  can refuse; and a seccomp filter. The filter refuses sockets of every kind (but for one,
+  below), starting programs and processes, io_uring, tracing or reading other processes, mounts
+  and namespaces, kernel modules, BPF, keys and changes to a file's mode, owner or times. It
+  answers with an error and never kills.
 - **What each job may open.** An input is opened before the lock and handed on, and can't be
   written. An output is the file the command names, or the folder. What a job opens later, it may
   open by path to read only: a WavPack correction file, the fonts for burned-in subtitles, and the
@@ -24,6 +25,11 @@ aarch64.
   settings, `/proc/self` and what the kernel says of the machine's devices, to read; `/dev/dri` and
   `/dev/nvidia*` to use. Still no network and no programs. The drivers' shader caches on disk are
   turned off, so there is nothing of theirs to write.
+- **Where NVIDIA's devices are,** such a job gets two things more, as its CUDA library doesn't
+  start without them (seen with driver 580). It may write below `/proc/self/task`, where a
+  thread is named. And it may make, name and listen on a socket within the machine of the one
+  kind CUDA makes (`SOCK_SEQPACKET`). Every connection is answered as if nobody were there, none
+  that comes is taken, and sending and receiving stay refused, so nothing is reached through it.
 - **What is on is told.** `pieria lock` takes the lock and prints one line of JSON: `full`, `files`
   (`full`, `partial` or `none`), `landlock` (the interface's version, or `null`), `network`,
   `programs` and `no_new_privileges`. Each comes from trying it, not from what the kernel says it

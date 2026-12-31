@@ -29,6 +29,7 @@ pub(crate) const X86_64: Calls = Calls {
         47,  // recvmsg
         299, // recvmmsg
     ],
+    cuda: [41, 42, 49, 50],
     refused: &[
         // Starting a program or a process (`clone` is looked into).
         59,  // execve
@@ -178,6 +179,7 @@ pub(crate) const AARCH64: Calls = Calls {
         212, // recvmsg
         243, // recvmmsg
     ],
+    cuda: [198, 203, 200, 201],
     refused: &[
         // Starting a program or a process (`clone` is looked into).
         221, // execve

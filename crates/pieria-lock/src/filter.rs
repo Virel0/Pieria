@@ -18,6 +18,8 @@ mod numbers;
 const EPERM: u32 = 1;
 /// `EACCES`, which `socket(2)` gives where a socket isn't permitted.
 pub(crate) const EACCES: u32 = 13;
+/// `ENOENT`, what reaching a socket gives where nobody made it.
+const ENOENT: u32 = 2;
 /// `ENOSYS`, for what this kernel is to seem not to have.
 const ENOSYS: u32 = 38;
 
@@ -30,6 +32,10 @@ const CLONE_THREAD: u32 = 0x1_0000;
 /// The two terminal controls that type for the person at the terminal.
 const TIOCSTI: u32 = 0x5412;
 const TIOCLINUX: u32 = 0x541C;
+
+/// `AF_UNIX`, and `SOCK_SEQPACKET` alone and with `SOCK_CLOEXEC`.
+const LOCAL: u32 = 1;
+const IN_ORDER: [u32; 2] = [5, 0x8_0005];
 
 /// The numbers of one processor's calls.
 #[derive(Debug)]
@@ -46,6 +52,8 @@ pub(crate) struct Calls {
     /// Opening, naming or reaching a socket of any kind, those within the machine too, and what
     /// passes messages and descriptors through one.
     sockets: &'static [u32],
+    /// Those of them NVIDIA's CUDA library makes: `socket`, `connect`, `bind` and `listen`.
+    cuda: [u32; 4],
     refused: &'static [u32],
     /// Calls this kernel is to seem not to have: `io_uring`, whose work a filter doesn't see, and
     /// `clone3`, whose flags one can't, after which C libraries go back to `clone`.
@@ -123,8 +131,9 @@ fn unless(test: u16, value: u32, over: u8) -> Instruction {
     }
 }
 
-/// The filter for the process numbered `process`, whose calls are numbered as `calls` says.
-pub(crate) fn program(calls: &Calls, process: u32) -> Vec<Instruction> {
+/// The filter for the process numbered `process`, whose calls are numbered as `calls` says; with
+/// `cuda`, for one that loads NVIDIA's CUDA library ([`crate::Files::cuda`]).
+pub(crate) fn program(calls: &Calls, process: u32, cuda: bool) -> Vec<Instruction> {
     let mut p = Vec::with_capacity(512);
     // A call by another table (32-bit code's, on both processors) has numbers of its own.
     p.extend([
@@ -138,7 +147,7 @@ pub(crate) fn program(calls: &Calls, process: u32) -> Vec<Instruction> {
         answer(REFUSE | EPERM),
         load(NUMBER),
     ]);
-    search(&runs(answers(calls)), process, &mut p);
+    search(&runs(answers(calls, cuda)), process, &mut p);
     p
 }
 
@@ -155,10 +164,12 @@ enum Do {
     OwnBounds,
     /// Refuses the two terminal controls that type.
     Control,
+    /// Lets a socket be made within the machine, of the one kind CUDA makes, and no other.
+    LocalSocket,
 }
 
 /// What to do for each call that isn't let through, by its number.
-fn answers(calls: &Calls) -> Vec<(u32, Do)> {
+fn answers(calls: &Calls, cuda: bool) -> Vec<(u32, Do)> {
     let mut answers = vec![
         (calls.clone, Do::Thread),
         (calls.prlimit, Do::OwnBounds),
@@ -177,6 +188,21 @@ fn answers(calls: &Calls) -> Vec<(u32, Do)> {
     ];
     for (numbers, what) in lists {
         answers.extend(numbers.iter().map(|&n| (n, what)));
+    }
+    if cuda {
+        // It makes one to look for NVIDIA's sharing service, and won't start unless it can make
+        // and name another, for its own children to ask it through. Nothing can be reached through
+        // them: every connection is answered as if nobody were there, none that comes is taken, and
+        // messages stay refused.
+        let [socket, connect, bind, listen] = calls.cuda;
+        for (number, what) in &mut answers {
+            match *number {
+                n if n == socket => *what = Do::LocalSocket,
+                n if n == connect => *what = Do::Refuse(ENOENT),
+                n if n == bind || n == listen => *what = Do::Allow,
+                _ => {}
+            }
+        }
     }
     answers
 }
@@ -214,6 +240,16 @@ impl Do {
                 unless(IF_EQUAL, TIOCLINUX, 1),
                 answer(REFUSE | EPERM),
                 answer(ALLOW),
+            ]),
+            Self::LocalSocket => p.extend([
+                load(FIRST),
+                unless(IF_EQUAL, LOCAL, 5),
+                load(SECOND),
+                unless(IF_EQUAL, IN_ORDER[0], 1),
+                answer(ALLOW),
+                unless(IF_EQUAL, IN_ORDER[1], 1),
+                answer(ALLOW),
+                answer(REFUSE | EACCES),
             ]),
         }
     }

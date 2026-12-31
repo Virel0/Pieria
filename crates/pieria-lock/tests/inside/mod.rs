@@ -15,6 +15,7 @@ pub(crate) const CHECKS: &[Check] = &[
     ("keeps-what-was-open", Needs::Files, open_before),
     ("opens-again-what-was-open", Needs::Files, open_again),
     ("opens-no-socket", Needs::Calls, sockets),
+    ("cuda-names-its-threads-alone", Needs::Files, cuda),
     ("starts-no-program", Needs::Calls, programs),
     ("threads-are-locked-too", Needs::Calls, threads),
     ("changes-no-modes-or-times", Needs::Calls, modes),
@@ -230,6 +231,22 @@ fn no_sockets(folder: &Path) {
 
 fn sockets(folder: &Path) {
     lock_calls();
+    no_sockets(folder);
+}
+
+fn cuda(folder: &Path) {
+    let [_, _, other, _] = laid_out(folder);
+    lock_files(&Files {
+        cuda: true,
+        ..Files::default()
+    });
+    // As CUDA does for each thread it starts, by a thread of the process and by the thread itself.
+    let mut name = File::create("/proc/thread-self/comm").unwrap();
+    name.write_all(b"named").unwrap();
+    for file in ["/proc/self/comm", "/proc/self/oom_score_adj"] {
+        refused(file, OpenOptions::new().write(true).open(file));
+    }
+    refused("another file", File::open(&other));
     no_sockets(folder);
 }
 

@@ -70,7 +70,9 @@ pub(super) fn allow(files: &mut Files) {
         }
     }
     files.devices.extend(DEVICES.iter().map(PathBuf::from));
+    let before = files.devices.len();
     files.devices.extend(nvidia());
+    files.cuda = files.devices.len() > before;
 }
 
 /// NVIDIA's devices: its GPUs, and the ones it's controlled and shares memory through.

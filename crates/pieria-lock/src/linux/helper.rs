@@ -96,7 +96,7 @@ fn lock(acts: &[Act]) {
     if sys::no_new_privileges().is_ok() {
         // It reads nothing that could turn it, so a part missing here is no reason to stop.
         let _ = rules.and_then(landlock::Rules::enforce);
-        let _ = sys::filter_calls(&filter::program(&filter::HERE, std::process::id()));
+        let _ = sys::filter_calls(&filter::program(&filter::HERE, std::process::id(), false));
     }
 }
 

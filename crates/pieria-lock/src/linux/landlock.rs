@@ -88,6 +88,9 @@ pub(super) fn rules(files: &Files) -> Option<Rules> {
     for (paths, rights) in given {
         paths.iter().for_each(|path| rules.allow(path, rights));
     }
+    if files.cuda {
+        rules.allow(Path::new("/proc/self/task"), WRITE);
+    }
     Some(rules)
 }
 

@@ -46,7 +46,7 @@ decoder, what it can reach is this:
 | | Covered | Not covered |
 |---|---|---|
 | Files | It opens only the job's inputs (to read) and outputs. | Whether other files exist, their sizes and times. In a folder the job writes in, every file. |
-| Network | No socket of any kind. | |
+| Network | No socket of any kind; with an NVIDIA card, one kind that can reach nothing. | |
 | Programs | None can be started, and no other process read or traced. | |
 | Privileges | None can be gained. | |
 | GPU jobs | As above, but the driver's files can be read and its devices used. | The kernel's own graphics driver, which the job talks to. |

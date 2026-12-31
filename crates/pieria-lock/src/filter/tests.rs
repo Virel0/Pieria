@@ -44,7 +44,7 @@ const BOTH: [Calls; 2] = [numbers::X86_64, numbers::AARCH64];
 
 fn each(check: impl Fn(&Calls, &dyn Fn(u32, [u64; 2]) -> u32)) {
     for calls in BOTH {
-        let program = program(&calls, PROCESS);
+        let program = program(&calls, PROCESS, false);
         check(&calls, &|number, arguments| {
             verdict(&program, calls.arch, number, arguments)
         });
@@ -80,7 +80,7 @@ fn the_calls_a_job_lives_on_are_allowed() {
         63, 64, 56, 57, 222, 215, 98, 94, 278, 123, 38, 35, 444, 445, 446, 277,
     ];
     for (calls, numbers) in BOTH.iter().zip([x86, arm]) {
-        let program = program(calls, PROCESS);
+        let program = program(calls, PROCESS, false);
         for number in numbers {
             assert_eq!(
                 verdict(&program, calls.arch, number, [0, 0]),
@@ -94,7 +94,7 @@ fn the_calls_a_job_lives_on_are_allowed() {
 #[test]
 fn what_isnt_listed_passes() {
     each(|calls, ask| {
-        let listed: Vec<u32> = answers(calls).iter().map(|(n, _)| *n).collect();
+        let listed: Vec<u32> = answers(calls, false).iter().map(|(n, _)| *n).collect();
         for number in (0..NEWER).filter(|n| !listed.contains(n)) {
             assert_eq!(ask(number, [0, 0]), 0, "call {number}");
         }
@@ -104,12 +104,13 @@ fn what_isnt_listed_passes() {
 #[test]
 fn a_call_is_found_by_halves() {
     let depth = |runs: usize| runs.ilog2() + 1;
-    for calls in BOTH {
-        let runs = runs(answers(&calls));
+    for (n, cuda) in [(0, false), (0, true), (1, false), (1, true)] {
+        let calls = &BOTH[n];
+        let runs = runs(answers(calls, cuda));
         assert!(runs.is_sorted_by(|a, b| a.0 < b.0));
         assert!(depth(runs.len()) <= 8, "{} runs", runs.len());
         // No jump is as long as the longest there is, which stands for one too long.
-        let program = program(&calls, PROCESS);
+        let program = program(calls, PROCESS, cuda);
         assert!(
             program
                 .iter()
@@ -161,7 +162,7 @@ fn a_terminal_isnt_typed_into() {
 #[test]
 fn other_tables_of_calls_are_refused() {
     let [x86, arm] = &BOTH;
-    let program = program(x86, PROCESS);
+    let program = program(x86, PROCESS, false);
     // 32-bit x86's own convention, where 1 is exit and 11 execve, and the other processor's.
     for arch in [0x4000_0003, arm.arch] {
         for number in [0, 1, 11, 63] {
@@ -201,5 +202,37 @@ fn no_call_is_listed_twice() {
         all.dedup();
         assert_eq!(all.len(), listed);
         assert!(all.iter().all(|&n| n < NEWER));
+    }
+}
+
+#[test]
+fn cuda_gets_a_socket_that_reaches_nobody() {
+    for calls in BOTH {
+        let (with, without) = (
+            program(&calls, PROCESS, true),
+            program(&calls, PROCESS, false),
+        );
+        let ask = |number, arguments| verdict(&with, calls.arch, number, arguments);
+        let [socket, connect, bind, listen] = calls.cuda;
+        assert_eq!(i64::from(socket), calls.socket);
+        for kind in [5, 0x8_0005] {
+            assert_eq!(ask(socket, [1, kind]), 0);
+            // The internet's, Netlink's, Bluetooth's and the virtual machine's.
+            for family in [0, 2, 10, 16, 17, 31, 40, 0xFFFF_FFFF] {
+                assert_eq!(ask(socket, [family, kind]), EACCES);
+            }
+        }
+        for kind in [0, 1, 2, 3, 0x8_0001, 0x8_0002, 0x805] {
+            assert_eq!(ask(socket, [1, kind]), EACCES);
+        }
+        assert_eq!(ask(connect, [9, 0]), ENOENT);
+        assert_eq!([ask(bind, [9, 0]), ask(listen, [9, 0])], [0, 0]);
+        // All else is answered as without it: taking a connection and sending among it.
+        for number in (0..NEWER).filter(|n| !calls.cuda.contains(n)) {
+            for first in [0, 1, u64::from(PROCESS)] {
+                let plain = verdict(&without, calls.arch, number, [first, 0]);
+                assert_eq!(ask(number, [first, 0]), plain, "call {number}");
+            }
+        }
     }
 }
