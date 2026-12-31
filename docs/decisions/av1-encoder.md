@@ -716,6 +716,32 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   at the same SSIM. A choice that moves the bytes by more than a few in a hundred is
   measured at a bit rate: against another encoder's curve at constant quantizers, spending
   more bytes alone shows as a gain.
+
+  Where its bits go (decided 2026-12-31, `docs/benchmarks/2026-12-31-av1-weigh.md`), each
+  step measured at bit rates on four clips of film against SVT-AV1 at preset 10:
+  - chroma is coded 25 quantizer indices finer than luma (`DeltaQUDc` and `DeltaQUAc`, which
+    hold for V too), because half to three quarters of its blocks had no level; its
+    deblocking levels are half as strong again;
+  - a lone last level of ±1 must save 9 bits' worth of error, not 3.5, and a block with
+    residual must beat the one without by 20 bits, because both took fewer bytes at the same
+    VMAF, SSIM and luma PSNR;
+  - rate control gives a key frame three shares, not four, and pays its buffer back over 48
+    frames, not 8, because a steadier quantizer scored higher at the same bytes;
+  - which planes of a block get a transform tried follows from sums of the differences over
+    squares of 8 × 8 (`crate::lean::left`) and no longer from the sum of absolute
+    differences: the sums tell a block whose levels won't pay from one whose will far
+    better, because noise nearly vanishes from them. Fine detail does too, so a plane with
+    more than 0.03 of a squared step of error a sample is always tried;
+  - a vector is refined to quarter samples past a sixth of the step, not a twelfth, and a
+    64 × 64 square goes whole within a thirty-second, not a twenty-fourth.
+
+  Together, in the bytes that give SVT-AV1's score: 3.6 points fewer by VMAF, 0.9 by luma
+  SSIM, 4.2 by luma PSNR and 63 by chroma PSNR, for 11 % fewer instructions.
+  Measured and not taken: a quantizer for each superblock, finer where the picture is flat
+  (1 point by SSIM for 1 by VMAF) or where later pictures inherit it (1.3 points by VMAF and
+  2.8 by SSIM with four pictures held back, for a search about as dear as the one there is);
+  a quantizer for chroma that closes the gap to SVT-AV1 whole, which costs more by the other
+  scores than it is worth.
 - **No pyramid** (decided 2026-12-30). Frames coded out of their shown order were built and
   measured, and are not in the code: groups of 2 to 16 pictures with order hints, the last
   coded first and hidden (`show_existing_frame` at its turn), the ones between predicting
