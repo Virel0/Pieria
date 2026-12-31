@@ -76,6 +76,9 @@ impl Quick {
         if half == 0 || spare.len() != x.len() {
             return;
         }
+        if let [a, b, c, d] = x {
+            return self.four([a, b, c, d]);
+        }
         let twice = self.twice.get(half.ilog2() as usize);
         let twice = twice.map_or(&[][..], Vec::as_slice);
         let (sums, differences) = spare.split_at_mut(half);
@@ -99,6 +102,25 @@ impl Quick {
                 *o = if k == 0 { d * 0.5 } else { d - *b };
                 *b = *o;
             }
+        }
+    }
+
+    /// [`Quick::columns`] of four rows, its steps written out: the same sums and products
+    /// in the same order, without a step that calls the next.
+    #[inline(always)]
+    fn four<const N: usize>(&self, [x0, x1, x2, x3]: [&mut [f32; N]; 4]) {
+        let [Some(&[c2]), Some(&[c40, c41])] = [0, 1].map(|n| self.twice.get(n).map(Vec::as_slice))
+        else {
+            return;
+        };
+        let lanes = x0.iter_mut().zip(x1).zip(x2.iter_mut().zip(x3));
+        for ((x0, x1), (x2, x3)) in lanes {
+            let (s0, d0) = (*x0 + *x3, (*x0 - *x3) * c40);
+            let (s1, d1) = (*x1 + *x2, (*x1 - *x2) * c41);
+            let (even, odd) = (s0 + s1, (s0 - s1) * c2 * 0.5);
+            let (sum, rest) = (d0 + d1, (d0 - d1) * c2 * 0.5);
+            let first = sum * 0.5;
+            (*x0, *x1, *x2, *x3) = (even, first, odd, rest - first);
         }
     }
 

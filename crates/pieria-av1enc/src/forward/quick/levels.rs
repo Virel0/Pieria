@@ -147,8 +147,16 @@ impl Quick {
         let by = steps.by.get(tx).copied().unwrap_or(0.0);
         // A hundredth more than the arithmetic gives, for its rounding.
         let none = steps.none_below(tx) / (most * by * 1.01);
+        // Four sums a row, so that an addition doesn't wait for the one before.
         let reaches = |(row, &down): (&[f32; N], &f32)| {
-            row.iter().fold(0f32, |sum, v| sum + v.abs()) * down >= none
+            let mut sums = [0f32; 4];
+            for four in row.as_chunks::<4>().0 {
+                for (sum, v) in sums.iter_mut().zip(four) {
+                    *sum += v.abs();
+                }
+            }
+            let [a, b, c, d] = sums;
+            ((a + b) + (c + d)) * down >= none
         };
         let last = rows.iter().zip(scale).rposition(reaches);
         last.map_or(1, |last| last + 1)
