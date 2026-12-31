@@ -21,7 +21,6 @@
 //! 0 leaving it to the driver.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, BufWriter, Read, Write};
 use std::time::{Duration, Instant};
 
@@ -331,7 +330,7 @@ fn run_segments(
     segment: &mut SegmentFn<'_>,
 ) -> Result<Run, Failure> {
     let settings = &options.settings;
-    let output = File::create(&options.output)
+    let output = crate::locked::create(&options.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut output = Timed::new(BufWriter::new(output));
     let setup = started.elapsed();

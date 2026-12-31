@@ -44,6 +44,14 @@ struct Table {
     chunks: Vec<(u64, u32)>,
 }
 
+/// What the samples' file is named beside OUT, whose name it then takes.
+const SAMPLES: &str = ".samples.part";
+
+/// The files written beside `path` before it's there.
+pub(crate) fn parts(path: &Path) -> Vec<PathBuf> {
+    vec![beside(path, SAMPLES)]
+}
+
 /// An MP4 file being written.
 pub(crate) struct Mp4File<'a> {
     path: &'a Path,
@@ -67,8 +75,8 @@ pub(crate) struct Mp4File<'a> {
 impl<'a> Mp4File<'a> {
     /// A file to be written at `path`.
     pub(crate) fn create(path: &'a Path) -> Result<Self, Failure> {
-        let data_path = beside(path, ".samples.part");
-        let data = File::create(&data_path).map_err(|e| write_failure(&e))?;
+        let data_path = beside(path, SAMPLES);
+        let data = crate::locked::create(&data_path).map_err(|e| write_failure(&e))?;
         let mut leftovers = Leftovers::default();
         leftovers.add(data_path.clone());
         Ok(Self {
@@ -277,7 +285,7 @@ impl Output for Mp4File<'_> {
         }
         file.flush().map_err(|e| write_failure(&e))?;
         drop(file);
-        std::fs::rename(&self.data_path, self.path).map_err(|e| write_failure(&e))?;
+        crate::locked::rename(&self.data_path, self.path).map_err(|e| write_failure(&e))?;
         self.leftovers.forget(&self.data_path);
         Ok(())
     }

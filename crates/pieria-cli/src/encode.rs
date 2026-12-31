@@ -100,7 +100,7 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
         return None;
     };
     (o.input, o.output, o.kind) = (input.clone(), output.clone(), kind?);
-    o.threads = given.unwrap_or_else(Threads::free);
+    o.threads = given.unwrap_or_else(crate::locked::free_threads);
     Some(o)
 }
 
@@ -109,13 +109,15 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let o = options(args).ok_or(Failure::new(2, USAGE.trim_end()))?;
     let file = open_audio(&o.input)?;
     // Read too, as an MP4 file's frames move up once its movie box is known.
-    let created = File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&o.output)
-        .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
+    let created = crate::locked::open_output(
+        o.output.as_ref(),
+        File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true),
+    )
+    .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut out = if o.mp4 {
         Output::Mp4(mp4::Writer::new(M4a::new(created)?))
     } else {

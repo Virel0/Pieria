@@ -1,0 +1,19 @@
+[package]
+name = "pieria-lock"
+description = "The kernel's locks for the pieria command: no other files, no network, no programs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+# A program of its own: each check locks a process of one thread, which the test harness's isn't.
+[[test]]
+name = "locked"
+harness = false
+
+[lints]
+workspace = true

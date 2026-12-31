@@ -72,6 +72,18 @@ pub(crate) fn by_default(free: Threads) -> Threads {
     Threads::new(free.get().min(MOST_BY_DEFAULT))
 }
 
+/// The files the arguments after `loudness` name, so far as they're understood.
+pub(crate) fn files(args: &[OsString]) -> &[OsString] {
+    let args = match args {
+        [flag, _, rest @ ..] if flag == "--threads" => rest,
+        _ => args,
+    };
+    match args {
+        [flag, files @ ..] if flag == "--album" => files,
+        _ => args.get(..1).unwrap_or_default(),
+    }
+}
+
 /// Runs the command on its arguments (those after `loudness`). With `--threads` above 1, the
 /// default unless the machine has no processor free, the audio is decoded on a thread of its
 /// own while the calling thread measures it; `--threads 1` does both on one thread, with the same
@@ -89,7 +101,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         }
         _ => (None, args),
     };
-    let threads = || threads.unwrap_or_else(|| by_default(Threads::free()));
+    let threads = || threads.unwrap_or_else(|| by_default(crate::locked::free_threads()));
     match args {
         [flag, files @ ..] if flag == "--album" => match files {
             [] => Err(usage()),

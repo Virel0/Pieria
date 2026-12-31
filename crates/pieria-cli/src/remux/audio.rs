@@ -35,7 +35,7 @@ pub(super) fn copy(
     let offset_ns = o.offset_ms.saturating_mul(1_000_000);
     let mut ts =
         AudioTs::new(file, stream.id, stream, &o.starts, o.from, offset_ns).map_err(failure)?;
-    std::fs::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
+    crate::locked::create_dir_all(&o.dir).map_err(|e| write_failure(&e))?;
     let mut out = Output::new(&o.dir, o.from, &o.starts, CLOCK, false);
     let mut failed: Option<Failure> = None;
     let ended = each_audio_packet(source, file, stream.id, limits, |packet| {

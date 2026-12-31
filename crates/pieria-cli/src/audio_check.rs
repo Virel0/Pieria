@@ -76,13 +76,13 @@ struct Report {
 }
 
 #[derive(Clone, Copy)]
-struct Window {
+pub(crate) struct Window {
     start_ms: u64,
     duration_ms: u64,
 }
 
 impl Window {
-    fn parse(mut args: &[OsString]) -> Option<(Self, &OsString, Option<usize>)> {
+    pub(crate) fn parse(mut args: &[OsString]) -> Option<(Self, &OsString, Option<usize>)> {
         let (mut start, mut duration) = (None, None);
         while let [flag, value, more @ ..] = args {
             if flag == "--start-ms" && start.is_none() {

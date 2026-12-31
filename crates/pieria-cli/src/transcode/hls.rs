@@ -113,7 +113,7 @@ impl<'a> Hls<'a> {
         fmp4: bool,
         offset_ns: i64,
     ) -> Result<Self, Failure> {
-        std::fs::create_dir_all(dir).map_err(|e| write_failure(&e))?;
+        crate::locked::create_dir_all(dir).map_err(|e| write_failure(&e))?;
         Ok(Self {
             dir,
             out: Segments::new(dir, first, starts_ns, CLOCK, fmp4),

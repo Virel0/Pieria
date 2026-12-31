@@ -384,6 +384,7 @@ dependencies = [
  "pieria-hevcenc",
  "pieria-identify",
  "pieria-jpeg",
+ "pieria-lock",
  "pieria-loudness",
  "pieria-mkv",
  "pieria-mp3",
@@ -572,6 +573,10 @@ version = "0.0.0"
 dependencies = [
  "pieria-core",
 ]
+
+[[package]]
+name = "pieria-lock"
+version = "0.0.0"
 
 [[package]]
 name = "pieria-loudness"

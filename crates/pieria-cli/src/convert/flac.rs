@@ -28,15 +28,16 @@ pub(crate) fn wanted(args: &[OsString]) -> bool {
 }
 
 /// What the command was asked for.
-struct Options {
-    input: OsString,
-    output: OsString,
+pub(crate) struct Options {
+    pub(crate) input: OsString,
+    pub(crate) output: OsString,
     threads: Threads,
     mixing: Option<Mixing>,
     given: Given,
 }
 
-fn options(args: &[OsString]) -> Option<Options> {
+/// Reads the arguments after `convert`; `None` if they don't make sense.
+pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     let mut positional = Vec::new();
     let (mut threads, mut mixing, mut to) = (None, None, None);
     let mut given = Given::default();
@@ -70,7 +71,7 @@ fn options(args: &[OsString]) -> Option<Options> {
     Some(Options {
         input: input.clone(),
         output: output.clone(),
-        threads: threads.unwrap_or_else(Threads::free),
+        threads: threads.unwrap_or_else(crate::locked::free_threads),
         mixing,
         given,
     })
@@ -82,7 +83,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let source = open_audio(&o.input)?;
     let limits = Limits::default();
     let tags = vorbis_names(&o.given.with_source(&source, &limits)?);
-    let file = File::create(&o.output)
+    let file = crate::locked::create(&o.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let mut out = BufWriter::with_capacity(1 << 20, file);
     let mut job: Option<Job> = None;

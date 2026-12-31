@@ -9,7 +9,6 @@
 //! names what it refuses).
 
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 use std::time::Instant;
@@ -67,7 +66,7 @@ pub(crate) fn is_h264(name: &OsString) -> bool {
         return true;
     }
     let mut head = Vec::new();
-    let read = File::open(name).and_then(|f| f.take(64).read_to_end(&mut head));
+    let read = crate::locked::open(name).and_then(|f| f.take(64).read_to_end(&mut head));
     if read.is_err() {
         return false;
     }
@@ -108,7 +107,7 @@ pub(crate) fn decode(
     let limits = Limits::default();
     let file = open(input)?;
     // Not buffered: a frame is written in large pieces, straight from the decoded picture.
-    let mut out = File::create(output)
+    let mut out = crate::locked::create(output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     let threads = threads.unwrap_or_else(pieria_h264::default_threads);
     let mut units = Units::new(file, &limits);

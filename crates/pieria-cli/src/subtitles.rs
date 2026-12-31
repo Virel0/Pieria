@@ -19,46 +19,71 @@ enum Output {
     Original,
 }
 
-/// Runs the command on its arguments (those after `subtitles`).
-pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
-    let usage = || Failure::new(2, USAGE.trim_end());
+/// What the arguments ask for.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Options<'a> {
+    pub(crate) path: &'a OsString,
+    stream: Option<usize>,
+    to: To<'a>,
+}
+
+/// Where the track goes: to standard output as text, or its pictures into a folder.
+#[derive(Debug, PartialEq, Eq)]
+enum To<'a> {
+    Text(Output),
+    Pictures(&'a OsString),
+}
+
+impl<'a> Options<'a> {
+    /// The folder pictures are saved in, if any are.
+    pub(crate) fn folder(&self) -> Option<&'a OsString> {
+        match self.to {
+            To::Text(_) => None,
+            To::Pictures(dir) => Some(dir),
+        }
+    }
+}
+
+/// Reads the arguments after `subtitles`, or `None` where they aren't understood.
+pub(crate) fn options(args: &[OsString]) -> Option<Options<'_>> {
     let mut output = None;
     let mut pictures = None;
     let mut positional = Vec::new();
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         if arg == "--pictures" {
-            pictures = Some(args.next().ok_or_else(usage)?);
+            pictures = Some(args.next()?);
         } else if arg == "--to" {
-            let format = args.next().and_then(|f| f.to_str()).ok_or_else(usage)?;
-            output = Some(match format {
+            output = Some(match args.next()?.to_str()? {
                 "webvtt" => Output::WebVtt,
                 "ass" => Output::Ass,
                 "original" => Output::Original,
-                _ => return Err(usage()),
+                _ => return None,
             });
         } else {
             positional.push(arg);
         }
     }
-    if let Some(dir) = pictures {
-        if output.is_some() {
-            return Err(usage());
-        }
-        let (path, stream) = match positional.as_slice() {
-            [path] => (*path, None),
-            [path, stream] => (*path, Some(stream_number(stream).ok_or_else(usage)?)),
-            _ => return Err(usage()),
-        };
-        return crate::pictures::run(path, stream, dir);
-    }
-    let (output, (path, stream)) = match (output, positional.as_slice()) {
-        (Some(output), [path]) => (output, (*path, None)),
-        (Some(output), [path, stream]) => {
-            let stream = stream_number(stream).ok_or_else(usage)?;
-            (output, (*path, Some(stream)))
-        }
-        _ => return Err(usage()),
+    let to = match (output, pictures) {
+        (Some(output), None) => To::Text(output),
+        (None, Some(dir)) => To::Pictures(dir),
+        _ => return None,
+    };
+    let (path, stream) = match positional.as_slice() {
+        [path] => (*path, None),
+        [path, stream] => (*path, Some(stream.to_str()?.parse().ok()?)),
+        _ => return None,
+    };
+    Some(Options { path, stream, to })
+}
+
+/// Runs the command on its arguments (those after `subtitles`).
+pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
+    let Options { path, stream, to } =
+        options(args).ok_or_else(|| Failure::new(2, USAGE.trim_end()))?;
+    let output = match to {
+        To::Text(output) => output,
+        To::Pictures(dir) => return crate::pictures::run(path, stream, dir),
     };
     let (subtitles, ass) = read(path, stream)?;
     if output == Output::Original && !ass {
@@ -72,11 +97,6 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         Output::Ass | Output::Original => pieria_subs::to_ass(&subtitles),
     };
     write_out(|out| out.write_all(text.as_bytes()))
-}
-
-/// A stream's place in the report, as given on the command line.
-fn stream_number(arg: &OsString) -> Option<usize> {
-    arg.to_str().and_then(|s| s.parse().ok())
 }
 
 /// The track, and whether it's ASS or SSA: a subtitle file's only one, or the subtitle stream

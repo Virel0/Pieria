@@ -126,7 +126,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         .iter()
         .find(|t| &t.handler.bytes() == b"soun")
         .map_or(0, |t| video::leading_empty(t, movie.timescale, o.rate));
-    let out = File::create(&o.output)
+    let out = crate::locked::create(&o.output)
         .map_err(|e| Failure::new(1, format!("can't create the output: {}", e.kind())))?;
     write(&source, (&video, matrix), &sound, out)
 }
@@ -155,7 +155,7 @@ fn encode<S: pieria_core::Source + Sync>(
 ) -> Result<Sound, Failure> {
     let mut job: Option<Job> = None;
     let mut refused = None;
-    let threads = o.threads.unwrap_or_else(Threads::free);
+    let threads = o.threads.unwrap_or_else(crate::locked::free_threads);
     let decoded =
         pieria_audio::each_block_threaded(source, None, limits, threads, |audio, speakers| {
             let job = match &mut job {
@@ -212,7 +212,7 @@ impl Job {
         let least = 8000 * u32::from(channels);
         settings.rate = Rate::Average(o.bit_rate.clamp(least, settings.most_bit_rate()));
         let (source_channels, rate) = shape(audio);
-        let threads = o.threads.unwrap_or_else(Threads::free);
+        let threads = o.threads.unwrap_or_else(crate::locked::free_threads);
         let encoder = Encoder::with_threads(settings, limits, threads).map_err(failure)?;
         let resampler = (rate != o.rate)
             .then(|| Resampler::new(rate, o.rate, channels, limits))

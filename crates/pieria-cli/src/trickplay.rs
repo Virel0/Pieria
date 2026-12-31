@@ -40,15 +40,15 @@ const SCALE: u16 = 40;
 /// What the command was asked to do.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Options {
-    input: OsString,
-    dir: PathBuf,
+    pub(crate) input: OsString,
+    pub(crate) dir: PathBuf,
     width: usize,
     height: Option<usize>,
     interval_ns: i64,
     columns: usize,
     rows: usize,
     stream: Option<usize>,
-    api: Api,
+    pub(crate) api: Api,
     threads: Option<Threads>,
 }
 

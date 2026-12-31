@@ -76,7 +76,7 @@ fn is_container(head: &[u8]) -> bool {
 /// can't be read.
 pub(crate) fn sniffed(name: &OsString) -> bool {
     let mut head = Vec::new();
-    std::fs::File::open(name)
+    crate::locked::open(name)
         .and_then(|f| f.take(HEAD).read_to_end(&mut head))
         .is_ok_and(|_| is_container(&head))
 }

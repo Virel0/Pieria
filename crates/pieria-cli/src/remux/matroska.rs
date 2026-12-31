@@ -120,11 +120,11 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
         .map_err(write_error)
         .and_then(|out| {
             drop(out);
-            std::fs::rename(&part, &o.out).map_err(|e| write_failure(&e))
+            crate::locked::rename(&part, &o.out).map_err(|e| write_failure(&e))
         });
     if let Err(f) = written {
         // Nothing more can be done if the temporary file can't be removed either.
-        let _ = std::fs::remove_file(&part);
+        let _ = crate::locked::remove_file(&part);
         return Err(f);
     }
     let bytes = std::fs::metadata(&o.out).map_or(0, |m| m.len());
@@ -154,9 +154,8 @@ const PART_NAMES: u32 = 1000;
 /// [`part`]'s names that no file has, made new, so a file already there is never written over or
 /// removed.
 fn new_part(out: &Path) -> Result<(PathBuf, std::fs::File), Failure> {
-    for n in 0..PART_NAMES {
-        let path = part(out, n);
-        match OpenOptions::new().write(true).create_new(true).open(&path) {
+    for path in part_names(out) {
+        match crate::locked::create_new(&path, OpenOptions::new().write(true)) {
             Ok(file) => return Ok((path, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(e) => return Err(write_failure(&e)),
@@ -166,6 +165,11 @@ fn new_part(out: &Path) -> Result<(PathBuf, std::fs::File), Failure> {
         1,
         "can't write the output: every temporary name beside it is taken",
     ))
+}
+
+/// The temporary names a run writing `out` tries, in order.
+pub(crate) fn part_names(out: &Path) -> impl Iterator<Item = PathBuf> {
+    (0..PART_NAMES).map(move |n| part(out, n))
 }
 
 /// The `n`th temporary name for this run's output: OUT with the process ID and `n` added.

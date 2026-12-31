@@ -63,6 +63,10 @@
 //! beside its own, to read ahead, and four to convert audio, whatever `--threads` says, so it
 //! doesn't measure.
 //!
+//! Before it reads anything, the command locks itself in: no files but those its arguments name, no
+//! network, no programs (see [`locked`]). `pieria lock` prints which parts of that are on here, and
+//! `--require-lock` before a command refuses to run it unless all are.
+//!
 //! The exit status says what went wrong, so a host can tell a file it should give to another
 //! tool from one nothing can read:
 //! - 0: done;
@@ -71,7 +75,8 @@
 //! - 4: not something Pieria describes: an unknown container, or a feature Pieria doesn't handle;
 //!   or a thread the job needed couldn't be started, which another tool may not suffer;
 //! - 5: a file Pieria reads, but damaged, cut short, or past Pieria's limits;
-//! - 1: the output couldn't be written.
+//! - 1: the output couldn't be written;
+//! - 6: `--require-lock` was given and part of the lock isn't on.
 //!
 //! A one-line message on standard error says what happened, never the file's path or anything
 //! the file contains.
@@ -92,6 +97,7 @@ mod gpu_encode;
 mod identify;
 mod input;
 mod level;
+mod locked;
 mod loudness;
 mod m4a;
 mod mp3;
@@ -212,7 +218,9 @@ const USAGE: &str = "usage: pieria probe FILE
                    --format yuv420p|yuv420p10le|nv12|p010 REFERENCE COPY
        pieria nmr [--threads N] [--delay SAMPLES] --channels C --rate HZ REFERENCE COPY
        pieria licences
+       pieria lock
        pieria --version
+       pieria --require-lock COMMAND ...
 
 For a stereo downmix with Melete's levels, AUDIO can be aac-mix51:INDEX or
 aac-mix71:INDEX for the corresponding TrueHD or DTS-HD MA source bed.
@@ -223,7 +231,13 @@ For 7.1 AAC, init-source and fragment-source also accept aac71:INDEX for AUDIO.
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    match run(&args) {
+    let (required, args) = match args.as_slice() {
+        [flag, rest @ ..] if flag == "--require-lock" => (true, rest),
+        rest => (false, rest),
+    };
+    let ran = locked::enter(args, required).and_then(|()| run(args));
+    locked::leave();
+    match ran {
         Ok(()) => ExitCode::SUCCESS,
         Err(failure) => {
             // Nothing more can be done if standard error can't be written either.
@@ -343,6 +357,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command, rest @ ..] if command == "black-frames" => black_frames::run(rest),
         [command, rest @ ..] if command == "ssim" => ssim::run(rest),
         [command, rest @ ..] if command == "nmr" => nmr::run(rest),
+        [command] if command == "lock" => print_json(&locked::report()),
         [command] if command == "licences" => write_out(|out| licences(out)),
         [flag] if flag == "--version" => {
             write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
@@ -396,7 +411,8 @@ pub(crate) fn write_output<T>(
     let cant = |e: io::Error| Failure::new(1, format!("can't create the output: {}", e.kind()));
     // Created new where nothing was there, so that "this run created it" holds even if
     // something appears at the path meanwhile; that is then opened as it is.
-    let fresh = options.clone().create_new(true).open(path);
+    let path = std::path::Path::new(path);
+    let fresh = locked::create_new(path, options);
     let (file, created) = match fresh {
         Ok(file) => (file, true),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
@@ -408,14 +424,13 @@ pub(crate) fn write_output<T>(
     let written = write(file);
     if written.is_err() && created && regular {
         // Nothing useful can be done if this fails too: the conversion's own failure is reported.
-        let _ = std::fs::remove_file(path);
+        let _ = locked::remove_file(path);
     }
     written
 }
 
 pub(crate) fn open(path: &OsString) -> Result<std::fs::File, Failure> {
-    std::fs::File::open(path)
-        .map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))
+    locked::open(path).map_err(|e| Failure::new(3, format!("can't open the file: {}", e.kind())))
 }
 
 pub(crate) fn print_json(value: &impl serde::Serialize) -> Result<(), Failure> {

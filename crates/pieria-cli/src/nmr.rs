@@ -33,12 +33,12 @@ struct Report {
 
 /// What the arguments ask for.
 #[derive(Default)]
-struct Options<'a> {
+pub(crate) struct Options<'a> {
     threads: Option<Threads>,
     delay: u64,
     channels: Option<u16>,
     rate: Option<u32>,
-    files: Vec<&'a OsString>,
+    pub(crate) files: Vec<&'a OsString>,
 }
 
 /// Runs the command on its arguments (those after `nmr`).
@@ -53,7 +53,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let limits = Limits::default();
     let audio = Audio::new(channels, rate, options.delay, &limits).map_err(failure)?;
     let (reference, copy) = (open(reference)?, open(copy)?);
-    let threads = options.threads.unwrap_or_else(Threads::free);
+    let threads = options.threads.unwrap_or_else(crate::locked::free_threads);
     let scores = noise(&reference, &copy, &audio, &limits, threads).map_err(failure)?;
     print_json(&Report {
         snr: scores.snr,
@@ -70,7 +70,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
 }
 
 /// The options and files in `args`, or which option doesn't make sense and why.
-fn options(args: &[OsString]) -> Result<Options<'_>, String> {
+pub(crate) fn options(args: &[OsString]) -> Result<Options<'_>, String> {
     let mut o = Options::default();
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {

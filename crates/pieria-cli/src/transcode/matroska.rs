@@ -61,6 +61,15 @@ pub(crate) struct MkvFile<'a> {
     leftovers: Leftovers,
 }
 
+/// What the pictures' file and the file being written are named beside OUT.
+const PICTURES: &str = ".pictures.part";
+const PART: &str = ".part";
+
+/// The files written beside `path` before it's there.
+pub(crate) fn parts(path: &Path) -> Vec<PathBuf> {
+    [PICTURES, PART].map(|name| beside(path, name)).into()
+}
+
 impl<'a> MkvFile<'a> {
     /// A file at `path` from `mkv`, read from `source`, its track `video_number` encoded again.
     pub(crate) fn create(
@@ -68,8 +77,8 @@ impl<'a> MkvFile<'a> {
         video_number: u64,
         path: &'a Path,
     ) -> Result<Self, Failure> {
-        let pictures_path = beside(path, ".pictures.part");
-        let pictures = File::create(&pictures_path).map_err(|e| write_failure(&e))?;
+        let pictures_path = beside(path, PICTURES);
+        let pictures = crate::locked::create(&pictures_path).map_err(|e| write_failure(&e))?;
         let mut leftovers = Leftovers::default();
         leftovers.add(pictures_path.clone());
         Ok(Self {
@@ -209,7 +218,7 @@ impl<'a> MkvFile<'a> {
             chapters: &mkv.chapters,
             tags: &mkv.tags,
         };
-        let out = File::create(part).map_err(|e| write_failure(&e))?;
+        let out = crate::locked::create(part).map_err(|e| write_failure(&e))?;
         let mut writer = Writer::new(out, &contents, &limits).map_err(write_error)?;
         for a in &mkv.attachments {
             let data = pieria_mkv::read_attachment(self.source, a, &limits).map_err(failure)?;
@@ -338,10 +347,10 @@ impl Output for MkvFile<'_> {
     }
 
     fn finish(mut self: Box<Self>) -> Result<(), Failure> {
-        let part = beside(self.path, ".part");
+        let part = beside(self.path, PART);
         self.leftovers.add(part.clone());
         self.write_file(&part)?;
-        std::fs::rename(&part, self.path).map_err(|e| write_failure(&e))?;
+        crate::locked::rename(&part, self.path).map_err(|e| write_failure(&e))?;
         self.leftovers.forget(&part);
         // The pictures' file goes with the leftovers.
         Ok(())

@@ -26,7 +26,6 @@
 //! couldn't be written.
 
 use std::ffi::OsString;
-use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::time::{Duration, Instant};
 
@@ -45,8 +44,8 @@ const DEFAULT_AV1_QP: u8 = 90;
 /// The command's options.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Options {
-    input: OsString,
-    output: OsString,
+    pub(crate) input: OsString,
+    pub(crate) output: OsString,
     codec: Codec,
     yuv420p: bool,
     device: u32,
@@ -265,7 +264,7 @@ pub(crate) fn run(args: &[OsString]) -> Result<(), Failure> {
     let mut input = BufReader::new(open(&options.input)?);
     let mut encoder = pieria_nvenc::open_codec(codec, settings, options.device, &limits)
         .map_err(|e| refused(&e))?;
-    let file = File::create(&options.output).map_err(|e| write_failed(&e))?;
+    let file = crate::locked::create(&options.output).map_err(|e| write_failed(&e))?;
     let mut output = BufWriter::new(file);
     let setup = started.elapsed();
     let size = usize::try_from(codec.frame_bytes(&settings)).unwrap_or(usize::MAX);
