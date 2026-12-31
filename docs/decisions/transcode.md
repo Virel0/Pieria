@@ -300,14 +300,15 @@ Pieria already has, with no codec of its own:
   GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
   where `--device` names a GPU. Settings the encoder doesn't take are refused (status 4)
   before anything is written. Everything below holds for each encoder unless it names one.
-  - **AV1** (Decided 2026-12-30) is `pieria-av1enc`'s (`av1-encoder.md`) at preset 5, the one near
-    a player's speed, with the deblocking filter and CDEF and with CDFs carried from picture to
+  - **AV1** (Decided 2026-12-30) is `pieria-av1enc`'s (`av1-encoder.md`) at its preset `LIVE`,
+    the fast search with its choices weighed (preset 5 at first, whose pictures fell apart in
+    dark scenes), with the deblocking filter and CDEF and with CDFs carried from picture to
     picture. Pictures of 500,000 samples or more are split into two columns and two rows of tiles, by their
     size alone, so that a run's bytes are the same on any number of threads. It
     codes a picture as it comes, predicted from the one before, so none is held back or reordered,
     and it takes odd sizes. It has to be named: `auto` refuses AV1, as at equal bytes
     this encoder is slower than ffmpeg's SVT-AV1 at preset 10 on a fast processor, and its pictures
-    score lower (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`). A host that has SVT-AV1 keeps it
+    score lower by luma SSIM (`docs/benchmarks/2026-12-30-av1-live.md`). A host that has SVT-AV1 keeps it
     until the speed rule is met.
     `--bitrate` is held on average, with `cbr` as with `vbr`: the encoder has no cap, and the rate
     counts only for the level claimed. `--qp` is the quantizer index, 1 to 255: 0 would be

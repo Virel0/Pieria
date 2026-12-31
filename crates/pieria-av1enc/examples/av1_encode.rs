@@ -16,7 +16,7 @@
 //! optionally `:gN` for N tile groups and `:carry` to carry CDFs from frame to frame. THREADS,
 //! 1 if not given, is how many threads code each frame; every count writes the same stream.
 //! PRESET, 0 (the slowest, every choice tried) if not given, is the speed preset, 0 to 5, or
-//! `default` for the library's default.
+//! `default` for the library's default, or `live` for the fast search with its choices weighed.
 
 use std::io::{Read, Write};
 
@@ -46,6 +46,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let preset = match rest.get(6).map(String::as_str) {
         None => Preset::SLOWEST,
         Some("default") => Preset::default(),
+        Some("live") => Preset::LIVE,
         Some(n) => Preset::new(n.parse()?),
     };
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())?

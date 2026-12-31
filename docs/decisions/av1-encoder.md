@@ -598,13 +598,70 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   claim at least a given level, for a host that knows the frame and bit rates; an `av1C` record says
   the same. `Gop::start_group` makes the next picture a key frame, the interval counting from
   it. Neither changes how a frame is coded, and a stream that asks for neither is what it was.
+- **Preset `LIVE`, the fast search with its choices weighed** (decided 2026-12-30). Preset 5
+  settles a block from its sum of absolute differences against the quantizer's step: a
+  64 × 64 square within an eighth of the step a sample is coded whole without residual, and a
+  block within a third goes without its transform tried. Those bounds were measured on
+  synthetic clips by bytes at equal PSNR. On film they fail where pictures are dark or change
+  slowly: every difference is small against the step, so nothing is coded, and the errors
+  add up from frame to frame. On cuts of a film at 720 lines and 1.5 Mbit/s that cost 8.6 and
+  19.7 points of VMAF against SVT-AV1 at preset 10 at equal bytes, with faces smeared and
+  backgrounds left behind (`docs/benchmarks/2026-12-30-av1-live.md`). `Preset::LIVE` keeps
+  preset 5's order of work (superblocks apart, one flow of jobs) and changes what decides:
+  - a block goes without residual where coding it costs more than it gains, by squared
+    error and the multiplier, after its transform; the transform is left untried only within
+    a thirty-second of the step a sample, and a 64 × 64 square is coded whole without residual
+    only within a twenty-fourth;
+  - a square of 32 × 32 or 16 × 16 is coded whole up to one step a sample: one transform of
+    its size took fewer bytes at the same quality than its quarters each with a vector;
+  - four quarters that end up predicted alike without residual are joined into one block of
+    the same samples;
+  - a block is tried again as an intra block past one step a sample, not two;
+  - the multiplier is half the others' (0.065 of the squared step), measured as the bounds
+    were: on three film clips at two quantizers each, by bytes at equal VMAF and at equal luma
+    SSIM against SVT-AV1's own curve. Halving it took a third off the bytes at equal VMAF; a
+    fifth and a tenth of the first value gave no more;
+  - the forward DCT is worked out in fewer steps (`forward/quick.rs`), which gives the
+    coefficients of the DCT itself, a few parts in ten thousand from the matrix that inverts
+    the decoder's transform, in a fifth less time for the whole encode;
+  - the motion search begins on small copies of the reference (`coarse.rs`): a superblock's
+    vector is looked for at every place within 48 samples
+    on means of 8 × 8, and each quarter's around it on means of 4 × 4. The first search, on
+    every fourth sample, took texture for a match.
+
+  It isn't a number `Preset::new` gives, and `Preset::FASTEST` stays 5: their streams differ,
+  and preset 5's are recorded. A `Gop` at `LIVE` keeps the small copies of the frame it
+  predicts from. Where every level of a block's last rows must be zero, each coefficient
+  being under its step less the rounding, those rows aren't gone through, which gives the
+  same levels.
+- **No pyramid** (decided 2026-12-30). Frames coded out of their shown order were built and
+  measured, and are not in the code: groups of 2 to 16 pictures with order hints, the last
+  coded first and hidden (`show_existing_frame` at its turn), the ones between predicting
+  from the frame before, the frame after or both averaged, with the motion vector stack and
+  the compound modes for two reference frames, each further down at a coarser quantizer.
+  Every depth decoded in dav1d and in `pieria-av1dec` to the encoder's reconstruction. At
+  equal VMAF against each picture from the one before, groups of 2 took 7 % more bytes,
+  groups of 4 16 % and groups of 16 36 %, and 11 to 16 % more instructions. With the last
+  frame of a group of 8 ten index steps finer and each level ten coarser, a hard clip came
+  to the same bytes at the same PSNR as flat coding (124 kB against 126 kB for 8 pictures at
+  43.5 dB) and lost a little by VMAF to the pictures' uneven quality. A frame 8 pictures from
+  its reference cost three times a frame next to it, which is what the frames between
+  saved; they are not near free, as each of their blocks searches two frames and codes its
+  vectors as differences. Steeper ladders were worse (38 to 57 % more bytes), frames between
+  without residual far worse (150 %), and a frame every eighth kept as a second reference
+  without reordering took 3 to 6 % more bytes by VMAF. What would change it: skip mode,
+  vectors taken from frames already coded, and cheaper frames far from their reference
+  (`docs/benchmarks/2026-12-30-av1-live.md`).
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
   on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
-  memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses less memory,
-  but isn't there yet by speed on fast processors or by quality anywhere
-  (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`).
+  memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses a fifth of
+  the memory. With `Preset::LIVE` its pictures score within 0.2 of SVT-AV1's or above by
+  VMAF at equal bytes in whole jobs, and 0.0004 to 0.003 below by luma SSIM; it takes 1.5 to
+  2.9 times SVT-AV1's time on a fast processor (`docs/benchmarks/2026-12-30-av1-live.md`). What is
+  still behind: the time, and low rates, where SVT-AV1's pyramid spends almost nothing on
+  most pictures.
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial

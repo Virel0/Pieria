@@ -122,6 +122,10 @@ impl Apart<'_> {
             n: 64,
             frame: (frame.width, frame.height),
         };
+        if let Some(coarse) = self.reference.coarse() {
+            let reach = crate::search::REACH;
+            return coarse.superblock(source, (c * 4, r * 4), frame.bit_depth, reach);
+        }
         let quantizer = Quantizer::new(frame.bit_depth, frame.qindex);
         // A sixteenth of the quantizer's step a sample, over the 256 samples measured.
         let enough = (quantizer.ac() as u64 / 8).max(1) * 16;

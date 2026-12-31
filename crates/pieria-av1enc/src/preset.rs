@@ -15,6 +15,12 @@ impl Preset {
     pub const SLOWEST: Self = Self(0);
     /// The least search.
     pub const FASTEST: Self = Self(5);
+    /// The fast search with its choices weighed, for apps that encode as they play: a block
+    /// goes without residual where coding it costs more than it gains, not wherever its
+    /// prediction looks near enough, which let dark and slowly changing pictures fall apart
+    /// (`docs/decisions/av1-encoder.md`). Not a number [`Preset::new`] gives: its streams are
+    /// not [`Preset::FASTEST`]'s.
+    pub const LIVE: Self = Self(6);
 
     /// Preset `n`, held to 0 to 5.
     pub fn new(n: u8) -> Self {
@@ -28,7 +34,7 @@ impl Preset {
 
     /// What the search does at this preset.
     pub(crate) fn effort(self) -> Effort {
-        let p = self.0;
+        let p = self.0.min(Self::FASTEST.0);
         let at = |table: [usize; 6]| table.get(usize::from(p)).copied().unwrap_or_default();
         Effort {
             intra_modes: at([4, 4, 4, 2, 1, 1]),
@@ -44,6 +50,7 @@ impl Preset {
             sgr_sets: at([16, 8, 4, 2, 0, 0]),
             fast: p >= 5,
             wiener_rounds: at([4, 3, 2, 1, 1, 1]),
+            live: self == Self::LIVE,
         }
     }
 }
@@ -93,9 +100,40 @@ pub(crate) struct Effort {
     pub(crate) fast: bool,
     /// How many times the Wiener filter's horizontal and vertical taps are solved in turn.
     pub(crate) wiener_rounds: usize,
+    /// Whether the fast search weighs a block's residual before leaving it out
+    /// ([`Preset::LIVE`]).
+    pub(crate) live: bool,
+}
+
+/// How near its source a block's prediction must come for the fast search to settle
+/// something about it without coding it both ways: each bound is the divisor of the
+/// quantizer's step that the mean absolute difference a sample is held against, so a larger
+/// one asks for a nearer prediction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Bounds {
+    /// For a 64 × 64 square to be coded whole, without residual.
+    pub(crate) whole_64: u64,
+    /// For a smaller square to be coded whole without looking at its quarters.
+    pub(crate) whole: u64,
 }
 
 impl Effort {
+    /// The fast search's bounds: the first ones, measured on synthetic clips by bytes at
+    /// equal PSNR, or [`Preset::LIVE`]'s, measured on film by bytes at equal VMAF and SSIM
+    /// against another encoder (`docs/decisions/av1-encoder.md`).
+    pub(crate) fn bounds(&self) -> Bounds {
+        match self.live {
+            true => Bounds {
+                whole_64: 24,
+                whole: 1,
+            },
+            false => Bounds {
+                whole_64: 8,
+                whole: 8,
+            },
+        }
+    }
+
     /// `count` of `0..total`, spread evenly (all of them if `count` is `total`).
     pub(crate) fn spread(count: usize, total: usize) -> impl Iterator<Item = usize> {
         let count = count.min(total);

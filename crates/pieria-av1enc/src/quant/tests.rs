@@ -146,3 +146,43 @@ fn the_table_of_bits_holds_what_is_counted() {
     let bits = 2.0 + 3f64.log2() + (4.2 + 2.0 * 298f64.log2()) + 0.6 + 2.2;
     assert_eq!(estimate_bits(&levels, 0, 3), bits);
 }
+
+#[test]
+fn only_the_rows_that_can_hold_a_level_need_quantizing() {
+    let mut state = 77;
+    for (depth, qindex) in [(8, 40), (8, 180), (10, 120)] {
+        let quantizer = Quantizer::new(depth, qindex);
+        for tx in 0..4usize {
+            let n = (4usize << tx) * (4usize << tx);
+            for scale in [20, 60, 200, 900] {
+                let low = random(&mut state, 4) as usize;
+                let coefficients: Vec<f64> = (0..n)
+                    .map(|_| random(&mut state, 2 * scale) as f64 - scale as f64)
+                    .collect();
+                // Now and then only the first rows hold anything large.
+                let coefficients: Vec<f64> = coefficients
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| {
+                        if low > 0 && i >= low * (4 << tx) {
+                            x / 64.0
+                        } else {
+                            x
+                        }
+                    })
+                    .collect();
+                let mut levels = vec![0; n];
+                quantizer.quantize(&coefficients, tx, &mut levels);
+                let none = levels.iter().all(|&l| l == 0);
+                let end = quantizer.quantize_trimmed(&coefficients, tx, 50.0, &mut levels);
+                assert!(!none || end == 0);
+                // Only the rows up to the last that can hold a level are gone through.
+                let used = quantizer.extent(&coefficients, tx);
+                assert_eq!(used == 0, none);
+                let mut some = vec![0; n];
+                let first = quantizer.quantize_first(&coefficients, (tx, used), 50.0, &mut some);
+                assert_eq!((first, &some), (end, &levels), "{tx} {scale}");
+            }
+        }
+    }
+}

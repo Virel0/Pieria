@@ -5,6 +5,7 @@
 use pieria_core::{Error, Limits, Threads};
 
 use crate::cdf::Cdfs;
+use crate::coarse::Coarse;
 use crate::encoder::{Coded, Encoded, Encoder, Picture, Previous, Settings};
 use crate::plane::Plane;
 use crate::preset::Preset;
@@ -32,6 +33,10 @@ pub struct Gop {
     cdfs: Option<Box<Cdfs>>,
     /// The target bit rate's state; none at constant quality.
     rate: Option<Controller>,
+    /// Small copies of the reference's luma plane, where the preset's search begins on them.
+    coarse: Option<Coarse>,
+    /// Whether it does ([`Preset::LIVE`]).
+    live: bool,
 }
 
 impl Gop {
@@ -66,6 +71,8 @@ impl Gop {
             reference: None,
             cdfs: None,
             rate: None,
+            coarse: None,
+            live: false,
         })
     }
 
@@ -94,6 +101,7 @@ impl Gop {
 
     /// The sequence searching as hard as `preset` says, as [`Encoder::with_preset`] does.
     pub fn with_preset(mut self, preset: Preset) -> Self {
+        self.live = preset.effort().live;
         self.encoder = self.encoder.with_preset(preset);
         self
     }
@@ -134,6 +142,10 @@ impl Gop {
                     at: 0,
                     what: "AV1 encoder reference planes",
                 })?;
+                let reference = match &self.coarse {
+                    Some(coarse) => reference.with_coarse(coarse),
+                    None => reference,
+                };
                 Ok(Previous {
                     reference,
                     cdfs: self.cdfs.as_deref(),
@@ -153,6 +165,9 @@ impl Gop {
         // frames alone (an interval of 1) hold none; the CDFs only while they carry. The
         // planes no frame predicts from go back to the encoder, for a later frame.
         let next_inter = self.since_key < self.key_interval;
+        let depth = self.encoder.settings().bit_depth;
+        let [luma, ..] = &planes;
+        self.coarse = (next_inter && self.live).then(|| Coarse::of(luma, depth));
         let old = if next_inter {
             self.reference.replace(planes)
         } else {

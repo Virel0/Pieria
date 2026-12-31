@@ -82,12 +82,15 @@ fuzz_target!(|data: &[u8]| {
             })
             .collect()
     };
-    // Bits 2-4 of `c`: the speed preset, 0 to 5 (6 and 7 held to 5).
+    // Bits 2-4 of `c`: the speed preset, 0 to 5 (6 held to 5), or with 7 `LIVE`.
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())
         .unwrap()
         .with_reconstruction()
         .with_tools(tools)
-        .with_preset(Preset::new((c >> 2) & 7));
+        .with_preset(match (c >> 2) & 7 {
+            7 => Preset::LIVE,
+            n => Preset::new(n),
+        });
     let sized = e & 0x80 != 0;
     if sized {
         let rate = Rate::TargetBitrate {
