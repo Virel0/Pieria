@@ -14,12 +14,72 @@ pub(crate) struct Square<T> {
     /// Its first luma column and row.
     left: usize,
     top: usize,
+    /// The means of its luma samples by squares of 4 × 4 and of 8 × 8, at 8 bits, by rows:
+    /// what the coarse search looks for.
+    means: Means,
+}
+
+/// A superblock's means of 4 × 4 samples, 16 a row, and of 8 × 8, 8 a row.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Means {
+    /// Of 4 × 4.
+    pub(crate) quarter: [u8; 256],
+    /// Of 8 × 8.
+    pub(crate) eighth: [u8; 64],
+}
+
+impl Default for Means {
+    fn default() -> Self {
+        Self {
+            quarter: [0; 256],
+            eighth: [0; 64],
+        }
+    }
+}
+
+impl Means {
+    /// The means of the 64 × 64 samples `luma`, by rows: what `crate::coarse`'s give.
+    fn of<T: Sample>(luma: &[T]) -> Self {
+        let mut means = Self::default();
+        let shift = u32::from(T::DEPTH.saturating_sub(8));
+        // The sums of 4 × 4 samples, a row of sixteen for each four rows of samples: of 10
+        // bits at most, sixteen fit 16 bits, and the four of a square of 8 × 8 do too.
+        let mut sums = [[0u16; 16]; 16];
+        for (sums, rows) in sums.iter_mut().zip(luma.chunks(4 * 64)) {
+            for row in rows.chunks(64) {
+                for (sum, four) in sums.iter_mut().zip(row.as_chunks::<4>().0) {
+                    *sum += four.iter().map(|&s| Into::<u16>::into(s)).sum::<u16>();
+                }
+            }
+        }
+        for (mean, sum) in means.quarter.iter_mut().zip(sums.as_flattened()) {
+            *mean = (sum >> (4 + shift)).min(255) as u8;
+        }
+        let pairs = sums.as_chunks::<2>().0;
+        for (line, [upper, lower]) in means.eighth.chunks_mut(8).zip(pairs) {
+            let fours = upper
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .zip(lower.as_chunks::<2>().0);
+            for (mean, (a, b)) in line.iter_mut().zip(fours) {
+                let sum = a.iter().chain(b).sum::<u16>();
+                *mean = (sum >> (6 + shift)).min(255) as u8;
+            }
+        }
+        means
+    }
 }
 
 /// Where each plane's samples start in a [`Square`], and one past the last.
 const STARTS: [usize; 4] = [0, 64 * 64, 64 * 64 + 32 * 32, 64 * 64 + 2 * 32 * 32];
 
 impl<T: Sample> Square<T> {
+    /// The means of its luma samples.
+    pub(crate) fn means(&self) -> &Means {
+        &self.means
+    }
+
     /// The samples of `plane` from column `x` of the frame's row `y` on, which the
     /// superblock must hold, and how far apart rows start.
     #[inline]
@@ -116,6 +176,7 @@ impl<'a, T: Sample> Source<'a, T> {
                 fine &= copy(shown, x, line);
             }
         }
+        square.means = Means::of(square.samples.get(..64 * 64)?);
         fine.then(|| std::mem::take(square))
     }
 }

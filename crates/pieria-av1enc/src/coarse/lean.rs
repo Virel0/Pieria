@@ -2,39 +2,9 @@
 //! a block of such samples: what [`Coarse::of`] and [`super::means`] make of a plane of
 //! 16-bit samples.
 
-use super::{Coarse, Means, Small};
+use super::{Coarse, Small};
 use crate::lean::Sample;
 use crate::lean::sample::Rows;
-
-/// The means of squares of `step` × `step` samples, 4 or 8, of the block of 64 × 64 that
-/// `block` holds, scaled to 8 bits.
-pub(crate) fn means_of<T: Sample>(block: Rows<'_, T>, step: usize) -> Means {
-    match step {
-        4 => means_by::<T, 4>(block),
-        8 => means_by::<T, 8>(block),
-        _ => Vec::new(),
-    }
-}
-
-/// [`means_of`] of squares of `STEP` × `STEP` samples.
-fn means_by<T: Sample, const STEP: usize>((samples, stride): Rows<'_, T>) -> Means {
-    let n = 64 / STEP;
-    let shift = (STEP * STEP).ilog2() + u32::from(T::DEPTH.saturating_sub(8));
-    let mut sums = vec![0u32; n * n];
-    for (i, row) in samples.chunks(stride.max(1)).take(64).enumerate() {
-        let row = row.get(..64).unwrap_or(&[]);
-        let into = sums.chunks_mut(n).nth(i / STEP).unwrap_or(&mut []);
-        for (sum, part) in into.iter_mut().zip(row.as_chunks::<STEP>().0) {
-            *sum += part
-                .iter()
-                .map(|&s| u32::from(Into::<u16>::into(s)))
-                .sum::<u32>();
-        }
-    }
-    sums.into_iter()
-        .map(|s| (s >> shift).min(255) as u8)
-        .collect()
-}
 
 /// The part of a frame's small copies that one superblock row of its luma plane makes:
 /// sixteen rows of the larger and eight of the smaller.

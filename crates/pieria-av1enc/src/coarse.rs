@@ -126,10 +126,9 @@ impl Small {
         inside.then(|| self.sad(block, n, x as usize, y as usize))
     }
 
-    /// The sums of absolute differences between `block`, 8 × 8, and the samples at each of
-    /// the `S` places from `x` on in row `y`, all of which the plane must hold: a sample of
-    /// the block against a row of the places at each step, which the compiler makes of a
-    /// register or two.
+    /// [`Small::row`]'s sums for `S` places, a sample of the block against a row of the
+    /// places at each step: what the tests hold it to.
+    #[cfg(test)]
     fn sads<const S: usize>(&self, block: &[u8], x: usize, y: usize) -> Option<[u16; S]> {
         if x + 8 + S - 1 > self.width {
             return None;
@@ -156,16 +155,28 @@ impl Small {
         Some(all)
     }
 
-    /// [`Small::sads`] for the `places` beside each other from `x` on, 16 at most: of 8 of
-    /// them where that is enough, the rest then being zeros.
+    /// The sums of absolute differences between `block`, 8 × 8, and the samples at each of
+    /// the `places` places from `x` on in row `y`, 16 at most, all of which the plane must
+    /// hold; zeros for the places past those. A row of the block goes against each run of
+    /// eight samples of the plane's row in turn, eight bytes a step.
     fn row(&self, block: &[u8], (x, y): (usize, usize), places: usize) -> Option<[u16; SIDE]> {
-        if places > 8 {
-            return self.sads::<SIDE>(block, x, y);
+        let (rows, []) = block.as_chunks::<8>() else {
+            return None;
+        };
+        let places = places.min(SIDE);
+        if rows.len() < 8 || x + places + 7 > self.width {
+            return None;
         }
-        let few = self.sads::<8>(block, x, y)?;
-        let mut all = [0u16; SIDE];
-        all.first_chunk_mut::<8>()?.copy_from_slice(&few);
-        Some(all)
+        let mut sums = [0u16; SIDE];
+        for (i, own) in rows.iter().enumerate().take(8) {
+            let from = (y + i) * self.width + x;
+            let against = self.samples.get(from..from + places + 7)?;
+            for (sum, at) in sums.iter_mut().zip(against.array_windows::<8>()) {
+                let apart = own.iter().zip(at).map(|(&a, &b)| u16::from(a.abs_diff(b)));
+                *sum += apart.sum::<u16>();
+            }
+        }
+        Some(sums)
     }
 
     /// The place within `range` samples of `centre` where `block`, `n` × `n` and lying at
@@ -400,7 +411,7 @@ impl Coarse {
 }
 
 mod lean;
-pub(crate) use lean::{Part, fill, means_of};
+pub(crate) use lean::{Part, fill};
 
 #[cfg(test)]
 mod tests {
@@ -562,5 +573,28 @@ mod tests {
             assert_eq!(i32::from(whole.from(at).unwrap()[0]), held, "{x} {y}");
         }
         assert!(whole.from((100 + 2 * PAD, 0, 1)).is_none());
+    }
+    #[test]
+    fn a_row_of_places_eight_bytes_a_step_sums_as_a_sample_against_a_row_of_them() {
+        let p = plane(256, 128, 8);
+        let coarse = Coarse::of(&p, (250, 120), 8);
+        let small = &coarse.quarter;
+        let block: Vec<u8> = (0..64).map(|i| (i * 53 % 241) as u8).collect();
+        for (x, y) in [(0, 0), (17, 5), (40, 24), (48, 3)] {
+            let all = small.sads::<SIDE>(&block, x, y);
+            for places in [1, 5, 8, 13, SIDE] {
+                // The places asked for, and zeros past them; none past the plane's last.
+                let got = small.row(&block, (x, y), places);
+                let fits = x + places + 7 <= small.width;
+                assert_eq!(got.is_some(), fits, "{x} {y} {places}");
+                let (Some(got), Some(all)) = (got, all) else {
+                    continue;
+                };
+                assert_eq!(got[..places], all[..places]);
+                assert!(got[places..].iter().all(|&sum| sum == 0));
+            }
+        }
+        assert!(small.row(&block, (0, 25), 5).is_none());
+        assert!(small.row(&block[..60], (0, 0), 5).is_none());
     }
 }

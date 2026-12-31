@@ -213,8 +213,7 @@ impl<T: Sample> Hand<'_, T> {
         let at = (j * 64, i * 64);
         // Found here even if another thread is finding it: both find the same, and
         // neither waits.
-        let block = crate::coarse::means_of(square.from(0, at.0, at.1), 8);
-        let mv = self.lean.coarse.superblock_of(&block, at, REACH);
+        let mv = (self.lean.coarse).superblock_of(&square.means().eighth, at, REACH);
         Some(*found.get_or_init(|| mv))
     }
 

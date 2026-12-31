@@ -10,7 +10,7 @@ use super::predict::Passes;
 use super::sample::Sample;
 use super::source::Square;
 use super::trial::{Room, Tools};
-use crate::coarse::{Coarse, means_of};
+use crate::coarse::Coarse;
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Grid, Mv, Node, SB4, TileRect, inter_mode};
 use crate::motion::{APART_LIMIT, Spot};
 use crate::mvstack;
@@ -152,8 +152,8 @@ impl<T: Sample> Cell<'_, T> {
         }
         let mut starts = Hints::of(scouts);
         starts.push([0, 0]);
-        let block = means_of(self.source.from(0, c * 4, r * 4), 4);
-        let quarters = (self.coarse).quarters_of(&block, (c * 4, r * 4), starts.all());
+        let block = &self.source.means().quarter;
+        let quarters = (self.coarse).quarters_of(block, (c * 4, r * 4), starts.all());
         let mut search = Search {
             cell: self,
             grid,
