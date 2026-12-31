@@ -16,6 +16,7 @@ use crate::field::{FieldPic, Motion};
 use crate::frame::{Frame, Lines};
 use crate::output::Meta;
 use crate::pic::Pic;
+use crate::range::Remap;
 use crate::state::of_mut;
 use crate::tables::TABLES;
 
@@ -178,10 +179,11 @@ pub(crate) fn run_pair(work: Work, scratch: &mut Scratch) -> Done {
         distance: pair.distance,
         luma_only,
     };
+    let first_bottom = header.field.is_some_and(|f| f.bottom);
     let (mut concealed, mut damaged, _) = decode(&job, &mut cur, scratch, false);
     match &pair.second {
         Some((header, parts)) => {
-            scratch.first.clone_from(&cur);
+            keep_first(&mut scratch.first, &cur, first_bottom);
             job.header = header;
             job.parts = parts;
             let (c, d, _) = decode(&job, &mut cur, scratch, true);
@@ -199,20 +201,29 @@ pub(crate) fn run_pair(work: Work, scratch: &mut Scratch) -> Done {
 
 /// Remaps the lines of one field of `frame` for intensity compensation (figure 67).
 fn compensate(frame: &mut Frame, bottom: bool, (scale, shift): (u8, u8)) {
-    let (luma, chroma) = crate::range::intensity_tables(scale, shift);
+    let [luma, chroma] = Remap::pair(scale, shift);
     for plane in 0..3 {
-        let table = if plane == 0 { &luma } else { &chroma };
+        let remap = if plane == 0 { luma } else { chroma };
         let (data, stride) = frame.plane_mut(plane);
         for line in data
             .chunks_mut(stride.max(1))
             .skip(usize::from(bottom))
             .step_by(2)
         {
-            for v in line {
-                *v = table.get(usize::from(*v)).copied().unwrap_or(*v);
-            }
+            remap.apply(line);
         }
     }
+}
+
+/// Keeps a frame's first field, the `bottom` one or the top, in `first`, for the second to predict
+/// from.
+fn keep_first(first: &mut Frame, cur: &Frame, bottom: bool) {
+    if first.stride != cur.stride || first.lines != cur.lines {
+        first.clone_from(cur);
+        return;
+    }
+    copy_field(first, cur, bottom);
+    first.interlaced = cur.interlaced;
 }
 
 /// Copies the lines of one field of `from` into `to`.
@@ -334,7 +345,7 @@ impl Decoder {
         let (mb_w, mb_h) = buffer_macroblocks(coding);
         let usable = |a: &Option<Anchor>| a.clone().filter(|a| a.frame.fits(mb_w, mb_h));
         let order = &mut self.order;
-        let (fwd, bwd) = if b {
+        let (mut fwd, bwd) = if b {
             let linked = order.previous.clone().filter(|a| a.linked);
             (usable(&linked), usable(&order.last))
         } else {
@@ -352,6 +363,9 @@ impl Decoder {
         }
         if !b {
             self.put_out_anchor();
+            // Held no longer, an anchor may be remapped in place.
+            drop(fwd.take());
+            self.drain(out, false)?;
         }
         let cur = self.order.frame(mb_w, mb_h, &self.limits)?;
         let data: Vec<Vec<u8>> = units.into_iter().map(|(_, data)| data).collect();
@@ -426,38 +440,37 @@ impl Decoder {
                 .filter(|a| a.frame.fits(mb_w, mb_h))
                 .map(|a| Arc::clone(&a.frame))
         };
-        let fwd = anchor(self);
-        let mut job = Job {
-            coding,
-            header: &header,
-            data: &data,
-            parts: &parts,
-            fwd: fwd.as_deref(),
-            bwd: None,
-            motion: &none,
-            distance: 0,
-            luma_only: self.luma_only,
+        // The anchor is held only while a field is decoded: the second may remap it, in place where
+        // nothing else holds it.
+        let field = |d: &mut Self, cur: &mut Frame, header, parts, second| {
+            let fwd = anchor(d);
+            let job = Job {
+                coding,
+                header,
+                data: &data,
+                parts,
+                fwd: fwd.as_deref(),
+                bwd: None,
+                motion: &none,
+                distance: 0,
+                luma_only: d.luma_only,
+            };
+            decode(&job, cur, &mut d.order.scratch, second)
         };
-        let (mut concealed, mut damaged, motion) =
-            decode(&job, &mut cur, &mut self.order.scratch, false);
+        let (mut concealed, mut damaged, motion) = field(self, &mut cur, &header, &parts, false);
         *of_mut(&mut kept, first_bottom) = motion;
         let mut remapped = false;
-        let fwd;
         match &sorted.second {
             Some((header, parts)) => {
-                self.order.scratch.first.clone_from(&cur);
+                keep_first(&mut self.order.scratch.first, &cur, first_bottom);
                 remapped = self.compensate_references(header, Some(first_bottom));
-                fwd = anchor(self);
-                job.fwd = fwd.as_deref();
-                job.header = header;
-                job.parts = parts;
-                let (c, d, motion) = decode(&job, &mut cur, &mut self.order.scratch, true);
+                let (c, d, motion) = field(self, &mut cur, header, parts, true);
                 concealed += c;
                 damaged += d;
                 *of_mut(&mut kept, !first_bottom) = motion;
             }
             None => {
-                concealed += conceal(coding, &mut cur, job.fwd, !first_bottom);
+                concealed += conceal(coding, &mut cur, anchor(self).as_deref(), !first_bottom);
                 damaged += 1;
             }
         }
@@ -465,7 +478,8 @@ impl Decoder {
         meta.concealed = concealed;
         // What later pictures predict from has the first field as the second remapped it.
         let (frame, shown) = if remapped {
-            let mut reference = cur.clone();
+            let mut reference = self.order.spare.pop().unwrap_or_default();
+            reference.clone_from(&cur);
             copy_field(&mut reference, &self.order.scratch.first, first_bottom);
             (Arc::new(reference), Some(Arc::new(cur)))
         } else {

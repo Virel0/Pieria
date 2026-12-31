@@ -9,7 +9,7 @@ use crate::mv::{MvData, chroma_mv, median3, median4, read_mv_data, smod};
 use crate::pic::Pic;
 use crate::predict::Planes;
 use crate::simd;
-use crate::state::{Mv, Quant};
+use crate::state::{Mv, Quant, State};
 use crate::transform::Block;
 
 impl Pic<'_> {
@@ -193,7 +193,8 @@ impl Pic<'_> {
         let rule = Rule::Inter(&self.scans().t8x8);
         for blk in 0..6 {
             let coded = cbp >> (5 - blk) & 1 == 1;
-            let block = self.intra_block((mbx, mby), blk, q, coded, ac_pred, rule)?;
+            let mut block = [0; 64];
+            self.intra_block((mbx, mby), blk, q, (coded, ac_pred), rule, &mut block)?;
             self.place_intra(mbx, mby, blk, &block, 128);
         }
         Ok(())
@@ -270,7 +271,8 @@ impl Pic<'_> {
         let rule = Rule::Inter(&scans.t8x8);
         for blk in 0..6 {
             if intra_mask >> blk & 1 == 1 {
-                let block = self.intra_block(at, blk, q, coded(blk), ac_pred, rule)?;
+                let mut block = [0; 64];
+                self.intra_block(at, blk, q, (coded(blk), ac_pred), rule, &mut block)?;
                 self.place_intra(mbx, mby, blk, &block, 128);
             } else if coded(blk) {
                 let mut block = [0; 64];
@@ -292,7 +294,9 @@ impl Pic<'_> {
         };
         let grid = self.st.preds(blk);
         let outside = |x: Option<usize>, y: Option<usize>| match (x, y) {
-            (Some(x), Some(y)) if y >= top => grid.get(y * w + x).is_some_and(|p| p.intra),
+            (Some(x), Some(y)) if y >= top => grid
+                .get(State::pred_at(blk, w, x, y))
+                .is_some_and(|p| p.intra),
             _ => false,
         };
         let inside = |other: usize| mask >> other & 1 == 1;

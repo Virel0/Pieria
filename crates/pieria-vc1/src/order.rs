@@ -253,6 +253,8 @@ impl Decoder {
             }
             return self.drain(out, false);
         }
+        // The anchor put out may change once nothing else holds it.
+        self.drain(out, false)?;
         let fwd = self.prepared(&header, fwd, b, meta.range_reduced);
         let cur = self.order.frame(mb_w, mb_h, &self.limits)?;
         let work = Work {
@@ -346,6 +348,8 @@ impl Decoder {
         if fwd.reduced == reduced && intensity.is_none() {
             return Some(fwd);
         }
+        // Held no longer: a frame nobody else holds is changed in place, not copied.
+        drop(fwd);
         let slot = if b {
             &mut self.order.previous
         } else {

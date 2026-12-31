@@ -5,7 +5,7 @@
 use crate::block::{Damaged, coefficients, dc_differential};
 use crate::pic::Pic;
 use crate::simd;
-use crate::state::{Pred, Quant};
+use crate::state::{Pred, Quant, State};
 use crate::tables::scan;
 use crate::transform::Block;
 
@@ -89,7 +89,7 @@ impl Pic<'_> {
             if y < top || x >= w {
                 return None;
             }
-            grid.get(y * w + x).filter(|p| p.intra)
+            grid.get(State::pred_at(blk, w, x, y)).filter(|p| p.intra)
         };
         let (up, left) = (by.checked_sub(1), bx.checked_sub(1));
         [get(Some(bx), up), get(left, up), get(left, Some(by))]
@@ -129,17 +129,18 @@ impl Pic<'_> {
     }
 
     /// Decodes intra block `blk` (0 to 3 luma, 4 Cb, 5 Cr) of the macroblock at (`mbx`,
-    /// `mby`), quantized with `q`: its samples before the 128 is added. `ac_coded` says whether
-    /// AC coefficients follow the DC, `ac_pred` whether they are predicted.
+    /// `mby`), quantized with `q`, into `block`, all 0 before: its samples before the 128 is
+    /// added. `ac_coded` says whether AC coefficients follow the DC, `ac_pred` whether they are
+    /// predicted.
     pub(crate) fn intra_block(
         &mut self,
         (mbx, mby): (usize, usize),
         blk: usize,
         q: Quant,
-        ac_coded: bool,
-        ac_pred: bool,
+        (ac_coded, ac_pred): (bool, bool),
         rule: Rule,
-    ) -> Result<Block, Damaged> {
+        block: &mut Block,
+    ) -> Result<(), Damaged> {
         let luma = blk < 4;
         let h = self.h;
         let dc_table = self
@@ -159,7 +160,6 @@ impl Pic<'_> {
             _ => None,
         };
         let dc = predictor + diff;
-        let mut block = [0i16; 64];
         if ac_coded {
             let set = if luma {
                 let index = if self.intra_picture() {
@@ -211,15 +211,16 @@ impl Pic<'_> {
         for (p, v) in pred.left.iter_mut().zip(block.iter().skip(8).step_by(8)) {
             *p = *v;
         }
-        if let Some(p) = self.st.preds_mut(blk).get_mut(by * w + bx) {
+        let at = State::pred_at(blk, w, bx, by);
+        if let Some(p) = self.st.preds_mut(blk).get_mut(at) {
             *p = pred;
         }
         if ac_coded || ac.is_some() {
             let add = if self.h.uniform { 0 } else { q.mquant };
-            dequantize(&mut block, i16::from(q.double), i16::from(add));
+            dequantize(block, i16::from(q.double), i16::from(add));
         }
         block[0] = (dc * q.dc_step()) as i16;
-        simd::inverse(&mut block, 0, 0, 8, 8);
-        Ok(block)
+        simd::inverse(block, 0, 0, 8, 8);
+        Ok(())
     }
 }

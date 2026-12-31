@@ -5,7 +5,7 @@ use pieria_core::{Error, Limits};
 
 /// A frame's planes: luma, then the two colour difference planes at half its size. Each
 /// holds whole macroblocks, `stride` samples a line.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 pub(crate) struct Frame {
     pub(crate) data: [Vec<u8>; 3],
     pub(crate) stride: [usize; 3],
@@ -13,6 +13,22 @@ pub(crate) struct Frame {
     /// Whether the frame was coded interlaced, as a frame or as two fields: predictions
     /// reaching past its top or bottom then repeat lines by field (clause 8.3.2).
     pub(crate) interlaced: bool,
+}
+
+impl Clone for Frame {
+    fn clone(&self) -> Self {
+        Self {
+            data: self.data.clone(),
+            ..*self
+        }
+    }
+
+    /// Copies `source` into the memory the frame has.
+    fn clone_from(&mut self, source: &Self) {
+        self.data.clone_from(&source.data);
+        (self.stride, self.lines) = (source.stride, source.lines);
+        self.interlaced = source.interlaced;
+    }
 }
 
 impl Frame {

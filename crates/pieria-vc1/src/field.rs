@@ -163,7 +163,8 @@ impl Pic<'_> {
         let rule = Rule::Inter(&INTERLACE.t8x8);
         for blk in 0..6 {
             let coded = cbp >> (5 - blk) & 1 == 1;
-            let block = self.intra_block(at, blk, q, coded, ac_pred, rule)?;
+            let mut block = [0; 64];
+            self.intra_block(at, blk, q, (coded, ac_pred), rule, &mut block)?;
             self.place_intra(at.0, at.1, blk, &block, 128);
         }
         Ok(())

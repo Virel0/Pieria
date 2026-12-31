@@ -183,6 +183,26 @@ fn between(a: &Blocks, one: usize, b: &Blocks, two: usize, left: bool) -> u8 {
 /// through their middles, and the same of vertical ones.
 const GROUP: usize = 6;
 
+/// The masks of the edges through the middles of the blocks of `mb`, level and upright.
+#[inline]
+fn middles(mb: &Mb) -> [[u8; 6]; 2] {
+    let (mut across, mut down) = ([0; 6], [0; 6]);
+    let (split_across, split_down) = mb.splits();
+    if split_across | split_down != 0 {
+        let halves = across.iter_mut().zip(&mut down).zip(mb.coded);
+        for (blk, ((across, down), coded)) in halves.enumerate() {
+            if split_across >> blk & 1 == 1 {
+                *across = (coded | coded >> 2) & 3;
+            }
+            if split_down >> blk & 1 == 1 {
+                let pairs = coded | coded >> 1;
+                *down = pairs & 1 | pairs >> 1 & 2;
+            }
+        }
+    }
+    [across, down]
+}
+
 impl Picture<'_> {
     #[inline]
     fn mb(&self, mbx: usize, mby: usize) -> Option<&Mb> {
@@ -220,16 +240,13 @@ impl Picture<'_> {
         let w = self.mb_w;
         masks.clear();
         masks.resize(w * GROUP * 4, 0);
+        let mut before = Blocks::default();
         for mbx in 0..w {
-            let mut edges = self.all_edges(mbx, mby);
-            if self.by_block {
-                let [below, across, left, down] = self.some_edges(mbx, mby);
-                edges = if self.between_all {
-                    [edges[0], across, edges[2], down]
-                } else {
-                    [below, across, left, down]
-                };
-            }
+            let edges = if self.by_block && !self.between_all {
+                self.some_edges(mbx, mby, &mut before)
+            } else {
+                self.all_edges(mbx, mby)
+            };
             for (group, edges) in masks.chunks_mut(w * GROUP).zip(edges) {
                 let places = [0, 1, 2 * w, 2 * w + 1].map(|at| at + mbx * 2);
                 let chroma = [4 * w, 5 * w].map(|at| at + mbx);
@@ -279,27 +296,37 @@ impl Picture<'_> {
     }
 
     /// The masks of the macroblock at (`mbx`, `mby`), block by block, where every edge between
-    /// blocks is filtered: of the edges below them, through their middles, to their left and,
-    /// upright, through their middles.
+    /// blocks is filtered: of the edges below them, through their middles (in a picture whose
+    /// edges are chosen by the blocks' coding), to their left and, upright, through their middles.
     fn all_edges(&self, mbx: usize, mby: usize) -> [[u8; 6]; 4] {
         let below = if self.joins_below(mbx, mby) { 3 } else { 0 };
         let left = if mbx > 0 { 3 } else { 0 };
+        let [across, down] = match self.mb(mbx, mby) {
+            Some(mb) if self.by_block => middles(mb),
+            _ => [[0; 6]; 2],
+        };
         [
             [3, 3, below, below, below, below],
-            [0; 6],
+            across,
             [left, 3, left, 3, left, left],
-            [0; 6],
+            down,
         ]
     }
 
-    /// The same where edges are chosen by the blocks' coding.
-    fn some_edges(&self, mbx: usize, mby: usize) -> [[u8; 6]; 4] {
-        let mut edges = [[0; 6]; 4];
+    /// The same where the edges between blocks are chosen by their coding too. `before` are the
+    /// blocks of the macroblock to the left, which this one's take the place of.
+    fn some_edges(&self, mbx: usize, mby: usize, before: &mut Blocks) -> [[u8; 6]; 4] {
         let Some(mb) = self.mb(mbx, mby) else {
-            return edges;
+            return [[0; 6]; 4];
         };
+        if mb.intra == 0x3F {
+            // Every edge of an intra block is filtered.
+            before.solid = [15; 6];
+            return self.all_edges(mbx, mby);
+        }
         let here = self.blocks(mb, mbx, mby);
-        let [below, across, left, down] = &mut edges;
+        let other = std::mem::replace(before, here);
+        let (mut below, mut left) = ([0; 6], [0; 6]);
         if !mb.is_plain() || mb.four_mv {
             [below[0], below[1]] = [0, 1].map(|i| between(&here, i, &here, i + 2, false));
             [left[1], left[3]] = [0, 2].map(|i| between(&here, i, &here, i + 1, true));
@@ -311,27 +338,12 @@ impl Picture<'_> {
             [below[2], below[3], below[4], below[5]] =
                 [(2, 0), (3, 1), (4, 4), (5, 5)].map(|(i, j)| between(&here, i, &under, j, false));
         }
-        if let Some(before) = mbx.checked_sub(1)
-            && let Some(other) = self.mb(before, mby)
-        {
-            let other = self.blocks(other, before, mby);
+        if mbx > 0 {
             [left[0], left[2], left[4], left[5]] =
                 [(1, 0), (3, 2), (4, 4), (5, 5)].map(|(i, j)| between(&other, i, &here, j, true));
         }
-        if !mb.is_plain() {
-            let (split_across, split_down) = mb.splits();
-            let halves = across.iter_mut().zip(down).zip(mb.coded);
-            for (blk, ((across, down), coded)) in halves.enumerate() {
-                if split_across >> blk & 1 == 1 {
-                    *across = (coded | coded >> 2) & 3;
-                }
-                if split_down >> blk & 1 == 1 {
-                    let pairs = coded | coded >> 1;
-                    *down = pairs & 1 | pairs >> 1 & 2;
-                }
-            }
-        }
-        edges
+        let [across, down] = middles(mb);
+        [below, across, left, down]
     }
 
     /// `PQUANT` as the kernels take it.

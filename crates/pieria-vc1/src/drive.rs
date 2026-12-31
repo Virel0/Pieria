@@ -70,6 +70,7 @@ impl<'a> Pic<'a> {
         let mut result = Ok(());
         let mut last = None;
         for mby in rows.0..rows.1.min(self.mb_h) {
+            self.st.start_row(mby);
             for mbx in 0..self.mb_w {
                 result = self.macroblock(mbx, mby);
                 if result.is_ok() && self.bits.overrun() {
@@ -77,7 +78,6 @@ impl<'a> Pic<'a> {
                 }
                 if result.is_err() {
                     // What was read of a macroblock cut short doesn't count.
-                    self.st.cut_short = true;
                     if let Some(mb) = self.mb_mut(mbx, mby) {
                         mb.decoded = false;
                         mb.intra = 0;
