@@ -304,12 +304,13 @@ Pieria already has, with no codec of its own:
     the fast search with its choices weighed (preset 5 at first, whose pictures fell apart in
     dark scenes), with the deblocking filter and CDEF and with CDFs carried from picture to
     picture. Pictures of 500,000 samples or more are split into two columns and two rows of tiles, by their
-    size alone, so that a run's bytes are the same on any number of threads. It
-    codes a picture as it comes, predicted from the one before, so none is held back or reordered,
-    and it takes odd sizes. It has to be named: `auto` refuses AV1, as at equal bytes
-    this encoder is slower than ffmpeg's SVT-AV1 at preset 10 on a fast processor, and its pictures
-    score lower by luma SSIM (`docs/benchmarks/2026-12-30-av1-live.md`). A host that has SVT-AV1 keeps it
-    until the speed rule is met.
+    size alone, so that a run's bytes are the same on any number of threads.
+    Pictures are coded in groups of 2 (Decided 2026-12-31), the second first and hidden and the first
+    between two others, so a picture's bytes come up to three groups after it; units are still in the
+    order shown, each with one picture, and a segment starts with a key picture as before. A picture
+    decoded on the processor is read where the decoder has it. It takes odd sizes. It has to be named:
+    `auto` refuses AV1, as at equal bytes this encoder's pictures score lower than SVT-AV1's by luma
+    SSIM. It meets the speed rule (`docs/benchmarks/2026-12-31-av1-live-speed.md`).
     `--bitrate` is held on average, with `cbr` as with `vbr`: the encoder has no cap, and the rate
     counts only for the level claimed. `--qp` is the quantizer index, 1 to 255: 0 would be
     coding without loss, which it doesn't do.

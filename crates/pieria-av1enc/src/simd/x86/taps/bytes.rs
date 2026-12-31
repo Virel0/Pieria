@@ -101,7 +101,7 @@ fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], out: &mut 
     for x in (0..w).step_by(8) {
         let mut held = Held::new(input, w, x);
         for r in 0..h {
-            let both = held.next(input, w, (x, r), &taps);
+            let both = held.next::<11>(input, w, (x, r), &taps);
             let mut lanes = [0u8; 8];
             // SAFETY: the array holds the 8 bytes written.
             unsafe {

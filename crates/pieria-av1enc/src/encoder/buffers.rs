@@ -8,8 +8,10 @@ use pieria_core::Error;
 use super::flow::{INVALID, Source};
 use super::{Encoder, Picture};
 use crate::frame::{FrameState, Grid};
+use crate::lean::Rows;
 use crate::parallel;
 use crate::plane::{Band, Plane, Samples};
+use crate::planes_in::Planes;
 
 /// The most sets of planes kept: a frame's source, the room its CDEF is made in, and the
 /// reconstruction of the frame before the one a sequence predicts from.
@@ -85,14 +87,46 @@ impl Spare {
 impl Encoder {
     /// `picture`, its planes checked to be of the settings' sizes.
     pub(super) fn source<'a>(&self, picture: &Picture<'a>) -> Result<Source<'a>, Error> {
-        let (width, height) = (self.settings.width as usize, self.settings.height as usize);
         let planes = [picture.y, picture.u, picture.v];
-        let sizes: [(usize, usize); 3] = std::array::from_fn(|plane| {
+        let mut both = planes.iter().zip(self.sizes());
+        match both.all(|(p, (w, h))| p.len() == w * h) {
+            true => self.source_of(crate::planes_in::rows(planes, self.sizes())),
+            false => Err(INVALID),
+        }
+    }
+
+    /// Refuses `planes` that aren't of the settings' sizes and depth.
+    pub(crate) fn takes(&self, planes: &Planes) -> Result<(), Error> {
+        let deep = matches!(planes, Planes::Ten(_));
+        match planes.sizes() == self.sizes().map(|(w, h)| w * h)
+            && deep == (self.settings.bit_depth > 8)
+        {
+            true => Ok(()),
+            false => Err(INVALID),
+        }
+    }
+
+    /// The width and height of a picture's planes.
+    pub(crate) fn sizes(&self) -> [(usize, usize); 3] {
+        let (width, height) = (self.settings.width as usize, self.settings.height as usize);
+        std::array::from_fn(|plane| {
             let sub = usize::from(plane > 0);
             (width.div_ceil(1 << sub), height.div_ceil(1 << sub))
-        });
+        })
+    }
+
+    /// [`Encoder::source`] for `planes` in samples of any size, which may hold more than the
+    /// picture past each row's end and past the last row.
+    pub(super) fn source_of<'a, S>(
+        &self,
+        planes: [Rows<'a, S>; 3],
+    ) -> Result<Source<'a, S>, Error> {
+        let sizes = self.sizes();
         let mut both = planes.iter().zip(&sizes);
-        if both.any(|(p, (w, h))| p.len() != w * h) {
+        let short = |(samples, stride): &Rows<'_, S>, &(w, h): &(usize, usize)| {
+            *stride < w || samples.len() < stride * (h - 1) + w
+        };
+        if both.any(|(rows, size)| short(rows, size)) {
             return Err(INVALID);
         }
         let max = (1u16 << self.settings.bit_depth) - 1;
@@ -105,7 +139,7 @@ impl Encoder {
         let Source { planes, max, .. } = self.source(picture)?;
         // A sample past the depth sets a bit that none within it has.
         let all = |plane: &[u16]| plane.iter().fold(0, |all, &s| all | s);
-        match planes.iter().all(|plane| all(plane) <= max) {
+        match planes.iter().all(|(plane, _)| all(plane) <= max) {
             true => Ok(()),
             false => Err(INVALID),
         }
@@ -168,7 +202,7 @@ impl Encoder {
             let (samples, &size) = (planes.get(plane)?, sizes.get(plane)?);
             Some(copy_in(
                 &mut band,
-                samples,
+                samples.0,
                 size,
                 (top, 64 >> plane.min(1)),
                 max,

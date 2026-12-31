@@ -9,7 +9,7 @@ fn parts_repeat_the_last_row_and_column_past_the_picture() {
     };
     let (y, u) = (plane(70, 66), plane(35, 33));
     let source = Source {
-        planes: [&y, &u, &u],
+        planes: [(&y, 70), (&u, 35), (&u, 35)],
         sizes: [(70, 66), (35, 33), (35, 33)],
         max: 6569,
     };

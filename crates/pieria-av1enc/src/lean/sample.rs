@@ -1,6 +1,7 @@
 //! A sample as a plane holds it: a byte for a picture of 8 bits, 16 bits for one of 10.
 //! What differs between the two is here, so that the rest is written once.
 
+use crate::planes_in::{Given, Planes, rows};
 use crate::simd;
 use crate::simd::cdef::Tap;
 
@@ -29,9 +30,19 @@ pub(crate) trait Sample:
         stop: u64,
     ) -> u64;
 
+    /// [`simd::three::three`], for samples it has code for.
+    #[inline]
+    fn three(_: Rows<'_, Self>, _: [(&[Self], usize, usize); 2], _: usize) -> Option<[u64; 3]> {
+        None
+    }
+
     /// The sum of the squared differences of `a` and `b`, as long as the shorter, at most
     /// 64 samples.
     fn squares(a: &[Self], b: &[Self]) -> u32;
+
+    /// The planes `given` holds, of the width and height `sizes` gives, if they are of such
+    /// samples.
+    fn planes(given: &Given, sizes: [(usize, usize); 3]) -> Option<[Rows<'_, Self>; 3]>;
 
     /// The samples `wide` holds, each of which fits one of these: where they lie if they
     /// are of this size, else copied into `room`.
@@ -55,6 +66,30 @@ pub(crate) trait Sample:
 /// The largest sample of a depth.
 pub(crate) fn most<T: Sample>() -> u16 {
     (1u16 << T::DEPTH) - 1
+}
+
+/// Copies `line`, a row of a block, to the start of `row` if it holds as much: rows as long
+/// as blocks are without a call for each.
+#[inline(always)]
+pub(crate) fn copy_line<T: Copy>(line: &[T], row: &mut [T]) {
+    #[inline(always)]
+    fn of<const N: usize, T: Copy>(line: &[T], row: &mut [T]) {
+        if let (Some(line), Some(row)) = (line.first_chunk::<N>(), row.first_chunk_mut::<N>()) {
+            *row = *line;
+        }
+    }
+    match line.len() {
+        4 => of::<4, T>(line, row),
+        8 => of::<8, T>(line, row),
+        16 => of::<16, T>(line, row),
+        32 => of::<32, T>(line, row),
+        64 => of::<64, T>(line, row),
+        n => {
+            if let Some(row) = row.get_mut(..n) {
+                row.copy_from_slice(line);
+            }
+        }
+    }
 }
 
 impl Sample for u8 {
@@ -82,13 +117,32 @@ impl Sample for u8 {
         simd::bytes::sad(simd::level(), &pair, stop)
     }
 
+    #[inline]
+    fn three(
+        block: Rows<'_, Self>,
+        sides: [(&[Self], usize, usize); 2],
+        n: usize,
+    ) -> Option<[u64; 3]> {
+        simd::three::three(simd::level(), block, sides, n)
+    }
+
+    fn planes(given: &Given, sizes: [(usize, usize); 3]) -> Option<[Rows<'_, Self>; 3]> {
+        match given {
+            Given::Own(Planes::Eight(planes)) => {
+                Some(rows(planes.each_ref().map(Vec::as_slice), sizes))
+            }
+            Given::Shared(picture) => Some([0, 1, 2].map(|plane| picture.plane(plane))),
+            Given::Own(Planes::Ten(_)) => None,
+        }
+    }
+
     fn held<'a>(wide: &'a [u16], room: &'a mut Vec<Self>) -> &'a [Self] {
         room.clear();
         room.extend(wide.iter().map(|&s| s as u8));
         room
     }
 
-    #[inline]
+    #[inline(always)]
     fn cdef(window: &[Self], stride: usize, taps: &[Tap], out: &mut [[Self; 8]; 8]) -> bool {
         let block = simd::cdef::bytes::Block {
             window,
@@ -98,7 +152,7 @@ impl Sample for u8 {
         simd::cdef::bytes::filter_block(simd::level(), &block, taps, out)
     }
 
-    #[inline]
+    #[inline(always)]
     fn squares(a: &[Self], b: &[Self]) -> u32 {
         // A difference fits a byte and its square 16 bits, so the compiler multiplies
         // sixteen at a time and adds them up in pairs.
@@ -144,11 +198,20 @@ impl Sample for u16 {
         simd::rows::sad_block(simd::level(), &pair, stop)
     }
 
+    fn planes(given: &Given, sizes: [(usize, usize); 3]) -> Option<[Rows<'_, Self>; 3]> {
+        match given {
+            Given::Own(Planes::Ten(planes)) => {
+                Some(rows(planes.each_ref().map(Vec::as_slice), sizes))
+            }
+            _ => None,
+        }
+    }
+
     fn held<'a>(wide: &'a [u16], _: &'a mut Vec<Self>) -> &'a [Self] {
         wide
     }
 
-    #[inline]
+    #[inline(always)]
     fn cdef(window: &[Self], stride: usize, taps: &[Tap], out: &mut [[Self; 8]; 8]) -> bool {
         let block = simd::cdef::Block {
             window,
@@ -159,7 +222,7 @@ impl Sample for u16 {
         simd::cdef::filter_block(simd::level(), &block, taps, out)
     }
 
-    #[inline]
+    #[inline(always)]
     fn squares(a: &[Self], b: &[Self]) -> u32 {
         // Differences of 10 bits and a sign in 16-bit lanes, their squares added in 32.
         let mut sum = 0i32;

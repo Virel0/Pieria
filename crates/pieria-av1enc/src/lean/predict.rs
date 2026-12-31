@@ -3,9 +3,10 @@
 //! 7.11.3.3 gives past the frame's edges.
 
 use super::planes::Plane;
-use super::sample::{Sample, most};
+use super::sample::{Sample, copy_line, most};
 use crate::frame::Mv;
 use crate::inter::{SCALE_SUBPEL_BITS, start, taps_16};
+use crate::simd;
 
 /// The most rows a first pass makes: a block of 64, the seven more the second filter
 /// reads, and the one more that vectors a quarter sample either side of another take.
@@ -39,6 +40,7 @@ fn place((plane, x, y): (usize, usize, usize), mv: Mv) -> ((i64, usize), (i64, u
 /// Predicts the `w` × `h` block of the plane numbered `at.0` at column `at.1` of row
 /// `at.2` from `reference`, that plane of the frame before, moved by `mv`, into `out` by
 /// rows.
+#[inline(always)]
 pub(crate) fn predict<T: Sample>(
     reference: &Plane<T>,
     at: (usize, usize, usize),
@@ -51,7 +53,7 @@ pub(crate) fn predict<T: Sample>(
     if fx == 0 && fy == 0 {
         let rows = reference.from(ix, iy).chunks(reference.stride());
         for (line, row) in out.chunks_mut(w).take(h).zip(rows) {
-            line.copy_from_slice(row.get(..line.len()).unwrap_or(&[]));
+            copy_line(row.get(..line.len()).unwrap_or(&[]), line);
         }
         return;
     }
@@ -62,6 +64,7 @@ pub(crate) fn predict<T: Sample>(
 
 /// The first pass for a block `w` wide whose first column is `ix` and whose filter is that
 /// of phase `fx`: `rows` rows of the reference from row `top`, filtered along the row.
+#[inline(always)]
 fn first<T: Sample>(
     reference: &Plane<T>,
     (ix, fx): (i64, usize),
@@ -88,6 +91,7 @@ fn first<T: Sample>(
 /// The second pass and the clip to the depth, into `out`: the `w` × `h` block filtered
 /// down the columns with the filter of phase `fy` from `rows`, the first pass's from 3
 /// above the block's first row, or from its first if `fy` is 0.
+#[inline(always)]
 fn second<T: Sample>(rows: &[i16], (w, h): (usize, usize), fy: usize, out: &mut [T]) {
     if fy == 0 {
         let max = most::<T>() as i16;
@@ -103,6 +107,7 @@ fn second<T: Sample>(rows: &[i16], (w, h): (usize, usize), fy: usize, out: &mut 
 /// One frame's part of a prediction from two frames (7.11.3.4 with `InterRound1` 7): the
 /// `w` × `h` block at column `at.1` of row `at.2` of the plane numbered `at.0`, moved by
 /// `mv` in `reference`, at sixteen times a sample's scale, into `out` by rows.
+#[inline(always)]
 pub(crate) fn predict_wide<T: Sample>(
     reference: &Plane<T>,
     at: (usize, usize, usize),
@@ -118,23 +123,13 @@ pub(crate) fn predict_wide<T: Sample>(
         return;
     }
     first(reference, (ix, fx), (iy - 3, h + 7), w, &mut passes.rows);
-    let taps = taps_16(if h <= 4 { 4 } else { 0 }, fy).map(i32::from);
-    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
-        let from = passes.rows.get(r * w..(r + 8) * w).unwrap_or(&[]);
-        let mut sums = [0i32; 64];
-        for (row, t) in from.chunks(w).zip(taps) {
-            for (s, &v) in sums.iter_mut().zip(row) {
-                *s += i32::from(v) * t;
-            }
-        }
-        for (d, s) in line.iter_mut().zip(sums) {
-            *d = ((s + 64) >> 7) as i16;
-        }
-    }
+    let taps = taps_16(if h <= 4 { 4 } else { 0 }, fy);
+    simd::taps::part(simd::level(), &passes.rows, (w, h), &taps, out);
 }
 
 /// The mean of two frames' parts as [`predict_wide`] makes them, rounded and clipped to
 /// the depth (7.11.3.1, `COMPOUND_AVERAGE`), into `out`.
+#[inline(always)]
 pub(crate) fn average<T: Sample>(a: &[i16], b: &[i16], out: &mut [T]) {
     let max = i32::from(most::<T>());
     for (d, (&a, &b)) in out.iter_mut().zip(a.iter().zip(b)) {

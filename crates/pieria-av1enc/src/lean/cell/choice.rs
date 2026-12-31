@@ -5,8 +5,8 @@ use super::Search;
 use crate::frame::{Block, Inter, Node, Refs, Second};
 use crate::lean::left::{self, Left};
 use crate::lean::predict::{average, predict, predict_wide};
-use crate::lean::sample::Sample;
-use crate::lean::trial::{Tried, error, trial};
+use crate::lean::sample::{Sample, copy_line};
+use crate::lean::trial::{Tried, trial};
 use crate::quant::estimate_bits;
 use crate::search::inter::Candidate;
 use crate::search::{INTER_BITS, LIVE_SKIP};
@@ -22,6 +22,8 @@ pub(super) struct Choice {
     skipped: bool,
     /// `skip`: no plane has a level.
     pub(super) skip: bool,
+    /// How many rows of each plane's levels hold any, from the first.
+    rows: [usize; 3],
     pub(super) cost: f64,
 }
 
@@ -41,6 +43,20 @@ impl<T: Sample> Search<'_, '_, T> {
     /// work's predictions, the luma one being the one a refinement kept if `luma`; and
     /// what it leaves of each.
     fn predicted(
+        &mut self,
+        inter: (&Inter, Second),
+        at: (usize, usize, u32),
+        luma: bool,
+    ) -> [Left; 3] {
+        crate::simd::wider(
+            #[inline(always)]
+            || self.predicted_plain(inter, at, luma),
+        )
+    }
+
+    /// [`Search::predicted`], to be compiled for the instructions of its caller.
+    #[inline(always)]
+    fn predicted_plain(
         &mut self,
         (inter, second): (&Inter, Second),
         (x, y, bsl): (usize, usize, u32),
@@ -91,8 +107,7 @@ impl<T: Sample> Search<'_, '_, T> {
             }
             let pred = pred.get(..side * side).unwrap_or(&[]);
             let source = cell.source.from(plane, at.0, at.1);
-            let error = error(pred, side, source, shown) as f64;
-            *leaves = Left::of((pred, side), source, error);
+            *leaves = Left::of((pred, side), source, shown);
         }
         leaves
     }
@@ -117,13 +132,15 @@ impl<T: Sample> Search<'_, '_, T> {
             second,
             skipped: true,
             skip: true,
+            rows: [0; 3],
             cost: skip_cost,
         };
         if bsl == 4 || !self.cell.coefficients {
             return skipped;
         }
         let quantizers = [&self.cell.tools.luma.0, &self.cell.tools.chroma.0];
-        let Some([try_y, try_u, try_v]) = left::tried(&leaves, quantizers, self.cell.bounds.spare)
+        let Some([try_y, try_u, try_v]) =
+            left::tried(&leaves, (quantizers, T::DEPTH), self.cell.bounds.spare)
         else {
             return skipped;
         };
@@ -150,6 +167,7 @@ impl<T: Sample> Search<'_, '_, T> {
             second,
             skipped: false,
             skip: trials.iter().all(|t| t.end == 0),
+            rows: trials.map(|t| t.rows),
             cost,
         }
     }
@@ -238,17 +256,17 @@ impl<T: Sample> Search<'_, '_, T> {
             };
             let first = (((r * 4) % 64) >> sub) * wide + (((c * 4) % 64) >> sub);
             let rows = into.get_mut(first..).unwrap_or(&mut []).chunks_mut(wide);
-            for (line, row) in from.chunks(side).take(side).zip(rows) {
-                if let Some(row) = row.get_mut(..side) {
-                    row.copy_from_slice(line);
-                }
+            for (line, row) in from.chunks_exact(side).take(side).zip(rows) {
+                copy_line(line, row);
             }
-            if let (false, Some(made), Some(kept)) = (
-                choice.skipped,
-                work.levels.get_mut(plane),
+            // The rows past those are left out: a level that isn't held is zero.
+            let rows = choice.rows.get(plane).copied().unwrap_or(0);
+            if let (Some(made), Some(kept)) = (
+                work.levels
+                    .get_mut(plane)
+                    .and_then(|l| l.get_mut(..rows * side)),
                 levels.get_mut(plane),
             ) {
-                let made = made.get_mut(..side * side).unwrap_or(&mut []);
                 kept.extend_from_slice(made);
                 made.fill(0);
             }

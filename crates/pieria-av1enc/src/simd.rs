@@ -48,6 +48,7 @@ mod held;
 pub(crate) mod quant;
 pub(crate) mod rows;
 pub(crate) mod taps;
+pub(crate) mod three;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 
@@ -102,6 +103,18 @@ pub(crate) fn narrowly<R>(f: impl FnOnce() -> R) -> R {
         made
     }
     #[cfg(not(target_arch = "x86_64"))]
+    f()
+}
+
+/// Runs `f`, compiled for AVX2 on an x86-64 processor that has it: what `f` holds that is
+/// compiled into it, its own loops and the functions marked to be, then makes the most of the
+/// wider registers, and gives the same values.
+#[inline(always)]
+pub(crate) fn wider<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    if level().0 == Kind::Sse41 && x86::wide() {
+        return x86::wider(f);
+    }
     f()
 }
 

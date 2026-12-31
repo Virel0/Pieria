@@ -212,7 +212,7 @@ pub(crate) fn direction(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block
 }
 
 /// [`direction`] for the block whose row `i` is `row(i)`: each sample at 8 bits, less 128.
-#[inline]
+#[inline(always)]
 pub(crate) fn direction_of(row: impl Fn(usize) -> [i16; 8]) -> Block {
     let mut partial = [[0i16; 16]; 8];
     let [d0, d1, d2, d3, d4, d5, d6, d7] = &mut partial;
@@ -229,32 +229,15 @@ pub(crate) fn direction_of(row: impl Fn(usize) -> [i16; 8]) -> Block {
         add_from(d6, 0, x);
         add_from(d7, i / 2, x);
     }
-    let div = |i: usize| i64::from(CDEF_DIV_TABLE.get(i).copied().unwrap_or(0));
-    let sq = |d: usize, k: usize| {
-        let v = i64::from(
-            partial
-                .get(d)
-                .and_then(|row| row.get(k))
-                .copied()
-                .unwrap_or(0),
-        );
-        v * v
-    };
-    let cost: [i64; 8] = std::array::from_fn(|d| match d {
-        2 | 6 => (0..8).map(|i| sq(d, i)).sum::<i64>() * div(8),
-        0 | 4 => {
-            (0..7)
-                .map(|i| (sq(d, i) + sq(d, 14 - i)) * div(i + 1))
-                .sum::<i64>()
-                + sq(d, 7) * div(8)
+    // Each direction's squared sums, each over the number of samples it adds up, times 840.
+    // The numbers of a direction add up to 64 and a sample is at most 128 either way, so
+    // a cost is at most 840 · 64 · 128² = 880,803,840.
+    let mut cost = [0i32; 8];
+    for (cost, (sums, over)) in cost.iter_mut().zip(partial.iter().zip(&COST_OVER)) {
+        for (&v, &over) in sums.iter().zip(over) {
+            *cost += i32::from(v) * i32::from(v) * over;
         }
-        _ => {
-            (0..5).map(|j| sq(d, 3 + j)).sum::<i64>() * div(8)
-                + (0..3)
-                    .map(|j| (sq(d, j) + sq(d, 10 - j)) * div(2 * j + 2))
-                    .sum::<i64>()
-        }
-    });
+    }
     let (mut best_cost, mut dir) = (0, 0);
     for (i, &c) in cost.iter().enumerate() {
         if c > best_cost {
@@ -265,9 +248,40 @@ pub(crate) fn direction_of(row: impl Fn(usize) -> [i16; 8]) -> Block {
     let opposite = cost.get((dir + 4) & 7).copied().unwrap_or(0);
     Block {
         dir,
-        var: ((best_cost - opposite) >> 10) as i32,
+        var: (best_cost - opposite) >> 10,
     }
 }
+
+/// What the square of each direction's sums counts for in its cost: 840 over how many
+/// samples of the block the sum adds up, `Div_Table` of that number; nothing for a sum the
+/// direction doesn't have.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "worked out while compiling, which an index past the end would stop"
+)]
+const COST_OVER: [[i32; 16]; 8] = {
+    let mut over = [[0; 16]; 8];
+    let mut d = 0;
+    while d < 8 {
+        let mut k = 0;
+        while k < 16 {
+            // How many samples lie on line `k` of direction `d`.
+            let on = match d {
+                2 | 6 if k < 8 => 8,
+                0 | 4 if k < 8 => k + 1,
+                0 | 4 if k < 15 => 15 - k,
+                1 | 3 | 5 | 7 if k < 3 => 2 * k + 2,
+                1 | 3 | 5 | 7 if k < 8 => 8,
+                1 | 3 | 5 | 7 if k < 11 => 2 * (10 - k) + 2,
+                _ => 0,
+            };
+            over[d][k] = CDEF_DIV_TABLE[on];
+            k += 1;
+        }
+        d += 1;
+    }
+    over
+};
 
 /// Where an 8 × 8 block lies: its top left 4 × 4 block in the luma plane, and the frame.
 /// [`direction`] a sample at a time, as 7.15.2 lists it: what it is held to.

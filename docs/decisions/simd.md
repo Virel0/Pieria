@@ -115,6 +115,12 @@ shows a gain, and only under these rules:
   `simd`, after the usual check. The plain copy is its twin: the two do the same
   operations on each value in the same order, nothing is fused, so they agree bit for
   bit, floats included, and a test and the fuzz target hold them to that.
+- **Or a closure compiled again:** Decided 2026-12-31: `pieria-av1enc`'s `simd::wider` runs a
+  closure inside a function compiled for AVX2, after the usual check, so that loops of plain
+  integer Rust needn't be written in a macro. The closure and all it calls are
+  `#[inline(always)]`, without which they would be compiled plainly: that costs the gain, never
+  the result. The code is its own twin, the same source compiled plainly wherever the
+  processor lacks AVX2.
 - **Exact where the scalar code is:** integer code gives the same numbers as its twin, which
   may need conditions (sums known to fit their lanes); those are worked out, documented, and
   tested at their edges.

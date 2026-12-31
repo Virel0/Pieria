@@ -24,6 +24,7 @@ mod jobs;
 pub(crate) mod lean;
 mod plan;
 mod source;
+pub(crate) mod turns;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
@@ -50,7 +51,8 @@ use again::Passed;
 use filter::{FilterRows, Strip};
 use jobs::{Batch, Jobs, start, work};
 use plan::Plan;
-pub(super) use source::{INVALID, Source};
+pub(crate) use source::INVALID;
+pub(super) use source::Source;
 
 /// What searching a superblock leaves.
 struct Cell {

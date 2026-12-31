@@ -1,21 +1,25 @@
 //! What a sequence keeps between its frames coded this way, and how the encoder codes one.
 
-use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex};
 
 use pieria_core::Error;
 
 use super::{Lean, Window};
 use crate::cdf::Cdfs;
 use crate::coarse::Coarse;
+use crate::crew::Crew;
+use crate::encoder::flow::INVALID;
+use crate::encoder::flow::turns::{Share, Turns};
 use crate::encoder::tiled::Coding;
 use crate::encoder::{Encoded, Encoder, Picture};
 use crate::lean::cell::{Back, Moves, Work};
 use crate::lean::field::Field;
-use crate::lean::{Frame, Sample, source};
+use crate::lean::{Frame, Rows, Sample, source};
 use crate::obu::{self, kind};
 use crate::order::Order;
 use crate::plane::Plane;
+use crate::planes_in::{Given, Planes};
 use crate::quant::chroma_delta;
 
 /// A frame kept to predict from: its reconstruction, its borders filled, and the small
@@ -29,13 +33,25 @@ pub(crate) struct Stored<T> {
 }
 
 /// The frames a sequence predicts from, in planes of their samples' own size, and the
-/// buffers its frames are coded in.
-#[derive(Debug, Default)]
+/// buffers its frames are coded in. A copy shares both.
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Kept<T> {
-    /// The frames, each at its place; the last is the one being coded.
-    frames: Vec<Stored<T>>,
+    /// The frames, each at its place.
+    frames: Vec<Arc<Stored<T>>>,
     /// The place of the frame before, where each frame predicts from the one before.
     at: usize,
+    room: Arc<Room<T>>,
+}
+
+/// The buffers frames are coded in, shared by those coded beside each other.
+#[derive(Debug, Default)]
+pub(crate) struct Room<T> {
+    /// Frames no one reads any more, to be written again.
+    spare: Mutex<Vec<Stored<T>>>,
+    /// The threads, which stay from one frame to the next.
+    crew: Crew,
+    /// Which of the frames' threads work.
+    turns: Turns,
     /// The picture's superblocks and the threads' buffers, between frames.
     squares: Mutex<Vec<source::Square<T>>>,
     works: Mutex<Vec<Work<T>>>,
@@ -60,33 +76,70 @@ pub(crate) struct Places {
     pub(crate) spans: (u8, u8),
     /// How many threads code it.
     pub(crate) threads: usize,
+    /// For a frame that codes on the threads others leave idle: how many may be at work.
+    pub(crate) under: Option<usize>,
 }
 
-impl<T: Sample> Clone for Kept<T> {
-    /// The frames to predict from, without the buffers.
-    fn clone(&self) -> Self {
-        Self {
-            frames: self.frames.clone(),
-            at: self.at,
-            ..Self::default()
+/// What one inter frame reads: the frames it predicts from, and the buffers it is coded in.
+#[derive(Debug, Clone)]
+pub(crate) struct Shown<T> {
+    last: Arc<Stored<T>>,
+    back: Option<Arc<Stored<T>>>,
+    room: Arc<Room<T>>,
+}
+
+impl<T: Sample> Shown<T> {
+    /// A frame to write, whose samples may be anything.
+    pub(crate) fn blank(&self) -> Stored<T> {
+        self.room.blank()
+    }
+
+    /// Lets the frames go, and `written`, which no frame predicts from, for a later one.
+    pub(crate) fn finish(self, written: Stored<T>) {
+        if let Ok(mut spare) = self.room.spare.lock() {
+            spare.push(written);
         }
+    }
+}
+
+impl<T: Sample> Room<T> {
+    /// A frame to write, whose samples may be anything.
+    fn blank(&self) -> Stored<T> {
+        let spare = self.spare.lock().ok().and_then(|mut spare| spare.pop());
+        spare.unwrap_or_default()
     }
 }
 
 impl<T: Sample> Kept<T> {
-    /// Takes out the frame at `place`, an empty one if there is none yet.
-    pub(crate) fn take(&mut self, place: usize) -> Stored<T> {
-        if self.frames.len() <= place {
-            self.frames.resize_with(place + 1, Stored::default);
-        }
-        let stored = self.frames.get_mut(place);
-        stored.map(std::mem::take).unwrap_or_default()
+    /// The threads its frames are coded on.
+    pub(crate) fn crew(&self) -> &Crew {
+        &self.room.crew
     }
 
-    /// Puts `stored` at `place`, which [`Kept::take`] made.
+    /// What a frame reads that predicts from those `places` names; none if one isn't kept.
+    pub(crate) fn shown(&self, places: &Places) -> Option<Shown<T>> {
+        let at = |place: usize| self.frames.get(place).cloned();
+        Some(Shown {
+            last: at(places.last)?,
+            back: match places.back {
+                Some(place) => Some(at(place)?),
+                None => None,
+            },
+            room: Arc::clone(&self.room),
+        })
+    }
+
+    /// Puts `stored` at `place`; what was there is written again later, if no frame still
+    /// reads it.
     pub(crate) fn put(&mut self, place: usize, stored: Stored<T>) {
+        if self.frames.len() <= place {
+            self.frames.resize_with(place + 1, Arc::default);
+        }
         if let Some(slot) = self.frames.get_mut(place) {
-            *slot = stored;
+            let old = std::mem::replace(slot, Arc::new(stored));
+            if let (Some(old), Ok(mut spare)) = (Arc::into_inner(old), self.room.spare.lock()) {
+                spare.push(old);
+            }
         }
     }
 
@@ -96,7 +149,7 @@ impl<T: Sample> Kept<T> {
         let [luma, ..] = planes;
         let (width, rows) = (luma.width(), luma.rows());
         self.at = 0;
-        let mut stored = self.take(0);
+        let mut stored = self.room.blank();
         if !stored.frame.is(width, rows) {
             stored.frame = Frame::new(width, rows);
         }
@@ -139,6 +192,12 @@ impl<T: Sample> Stored<T> {
     }
 }
 
+/// What a frame predicts from isn't there.
+pub(crate) const MISSING: Error = Error::Invalid {
+    at: 0,
+    what: "AV1 encoder reference planes",
+};
+
 /// A frame coded this way: its OBUs, the CDFs it saves, its quantizer, and the sum of
 /// absolute differences its superblocks' searches were left with.
 pub(crate) type Placed = (Vec<u8>, Cdfs, u8, u64);
@@ -169,10 +228,17 @@ impl Encoder {
             order: None,
             spans: (1, 0),
             threads: self.threads.get(),
+            under: None,
         };
-        let mut room = kept.take(places.into);
-        let coded = self.encode_placed(picture, (kept, &mut room), cdfs, quantizer, &places);
+        let shown = kept.shown(&places).ok_or(MISSING)?;
+        let mut room = shown.blank();
+        let mut planes = Planes::new(T::DEPTH);
+        planes.fill([picture.y, picture.u, picture.v])?;
+        let planes = Given::Own(planes);
+        let planes = T::planes(&planes, self.sizes()).ok_or(INVALID)?;
+        let coded = self.encode_placed(planes, (&shown, &mut room), cdfs, quantizer, &places);
         let reconstruction = self.cropped(&room);
+        drop(shown);
         kept.put(places.into, room);
         let (obus, saved, qindex, sad) = coded?;
         kept.at = places.into;
@@ -199,13 +265,13 @@ impl Encoder {
         })
     }
 
-    /// Encodes `picture` as an inter frame predicting from the frames of `kept` that
-    /// `places` names, into `room`, taken out of the place it names, starting from `cdfs` if they carry, at
-    /// `quantizer` or coarser ones until it fits.
+    /// Encodes `picture` as an inter frame predicting from the frames of `shown`,
+    /// which `places` names, into `room`, starting from `cdfs` if they carry, at `quantizer`
+    /// or coarser ones until it fits.
     pub(crate) fn encode_placed<T: Sample>(
         &self,
-        picture: &Picture<'_>,
-        (kept, room): (&Kept<T>, &mut Stored<T>),
+        picture: [Rows<'_, T>; 3],
+        (shown, room): (&Shown<T>, &mut Stored<T>),
         cdfs: Option<&Cdfs>,
         quantizer: u8,
         places: &Places,
@@ -214,7 +280,7 @@ impl Encoder {
         let mut qindex = quantizer.max(1);
         loop {
             let at = (qindex, true);
-            if let Some(coded) = self.lean_attempt(picture, (kept, room), cdfs, at, places)? {
+            if let Some(coded) = self.lean_attempt(picture, (shown, room), cdfs, at, places)? {
                 return Ok(coded);
             }
             if qindex == u8::MAX {
@@ -222,7 +288,7 @@ impl Encoder {
             }
             qindex = qindex.saturating_add((qindex / 2).max(32));
         }
-        self.lean_attempt(picture, (kept, room), cdfs, (u8::MAX, false), places)?
+        self.lean_attempt(picture, (shown, room), cdfs, (u8::MAX, false), places)?
             .ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder: a frame without coefficients past its byte bound",
@@ -233,8 +299,8 @@ impl Encoder {
     /// the frame's OBUs would be more than its bound.
     fn lean_attempt<T: Sample>(
         &self,
-        picture: &Picture<'_>,
-        (kept, room): (&Kept<T>, &mut Stored<T>),
+        picture: [Rows<'_, T>; 3],
+        (shown, room): (&Shown<T>, &mut Stored<T>),
         saved: Option<&Cdfs>,
         (qindex, coefficients): (u8, bool),
         places: &Places,
@@ -243,7 +309,7 @@ impl Encoder {
             Some(saved) => saved.loaded(),
             None => Cdfs::new(qindex),
         };
-        let source = self.source(picture)?;
+        let source = self.source_of(picture)?;
         let frame = self.bare_frame(qindex);
         let mut filters = self.known_filters(&frame);
         filters.order = places.order;
@@ -252,15 +318,7 @@ impl Encoder {
             room.frame = Frame::new(width, rows);
         }
         room.coarse = std::mem::take(&mut room.coarse).sized(width, rows);
-        let missing = Error::Invalid {
-            at: 0,
-            what: "AV1 encoder reference planes",
-        };
-        let last = kept.frames.get(places.last).ok_or(missing.clone())?;
-        let back = match places.back {
-            Some(place) => Some(kept.frames.get(place).ok_or(missing)?),
-            None => None,
-        };
+        let (last, back, kept) = (&shown.last, shown.back.as_deref(), &shown.room);
         let lean = Lean {
             frame: &frame,
             picture: source,
@@ -301,6 +359,11 @@ impl Encoder {
                 carried: saved.is_some(),
                 threads: places.threads.max(1),
             },
+            share: places.order.map(|_| Share {
+                turns: &kept.turns,
+                under: places.under,
+            }),
+            crew: &kept.crew,
             works: &kept.works,
             windows: &kept.windows,
         };

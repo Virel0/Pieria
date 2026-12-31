@@ -11,7 +11,7 @@ use super::motion::{self, Tried};
 use super::planes::Frame;
 use super::predict::Passes;
 use super::sample::Sample;
-use super::source::Square;
+use super::source::View;
 use super::trial::{Room, Tools};
 use crate::coarse::Coarse;
 use crate::frame::{
@@ -21,7 +21,7 @@ use crate::motion::{APART_LIMIT, Spot};
 use crate::mvstack;
 use crate::preset::Bounds;
 use crate::search::retry::Retry;
-use crate::search::{LIVE_REFINE, candidate, vector};
+use crate::search::{LIVE_REFINE, candidate, live_step, vector};
 
 /// A frame's sizes.
 #[derive(Debug, Clone, Copy)]
@@ -122,7 +122,7 @@ pub(crate) struct Cell<'a, T> {
     /// The tile the superblock lies in.
     pub(crate) tile: TileRect,
     /// The picture's superblock.
-    pub(crate) source: &'a Square<T>,
+    pub(crate) source: View<'a, T>,
     /// The frame before.
     pub(crate) reference: &'a Frame<T>,
     /// The small copies of its luma plane.
@@ -226,8 +226,7 @@ impl<T: Sample> Search<'_, '_, T> {
         let n = 4usize << bsl;
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
-        // The quantizer's step in samples.
-        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
+        let step = self.step();
         let spot = Spot {
             x,
             y,
@@ -272,6 +271,11 @@ impl<T: Sample> Search<'_, '_, T> {
             self.retries.push(Retry { r, c, cost });
         }
         self.apply(r, c, bsl, &choice)
+    }
+
+    /// The step the search's bounds are held against, in samples.
+    fn step(&self) -> u64 {
+        live_step(&self.cell.tools.luma.0, T::DEPTH)
     }
 
     /// Whether the square `spot`, predicted by `mv` with the sum of absolute differences

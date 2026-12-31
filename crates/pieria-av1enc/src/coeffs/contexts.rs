@@ -44,24 +44,29 @@ impl Room {
     /// position `last`, the last in scan order that isn't zero, are zero; the contexts of
     /// rows without levels up to it are left out, and are of no use.
     pub(super) fn contexts(&mut self, levels: &[i32], tx: usize, last: usize) -> [&[u8]; 2] {
-        match tx {
-            0 => self.fill::<4>(levels, tx, last),
-            1 => self.fill::<8>(levels, tx, last),
-            2 => self.fill::<16>(levels, tx, last),
-            _ => self.fill::<32>(levels, tx, last),
-        }
+        crate::simd::wider(
+            #[inline(always)]
+            || match tx {
+                0 => self.fill::<4>(levels, tx, last),
+                1 => self.fill::<8>(levels, tx, last),
+                2 => self.fill::<16>(levels, tx, last),
+                _ => self.fill::<32>(levels, tx, last),
+            },
+        );
         [&self.base, &self.br]
     }
 
     /// [`Room::contexts`] for a block `N` wide.
+    #[inline(always)]
     fn fill<const N: usize>(&mut self, levels: &[i32], tx: usize, last: usize) {
         // The last diagonal with a level reaches this row at most.
         let rows = (last / N + last % N + 1).min(N);
         let most = GOLOMB_ABOVE + 1;
         let (from, _) = levels.as_chunks::<N>();
         let nothing = [0; N];
-        let from = from.iter().take(rows).chain([&nothing; REACH]);
-        for (held, from) in self.held.chunks_mut(STRIDE).zip(from) {
+        let from = from.iter().chain(std::iter::repeat(&nothing));
+        let held = self.held.chunks_mut(STRIDE).take(rows + REACH);
+        for (held, from) in held.zip(from) {
             if let Some((held, past)) = held.split_first_chunk_mut::<N>() {
                 for (h, l) in held.iter_mut().zip(from) {
                     *h = l.unsigned_abs().min(most) as u8;

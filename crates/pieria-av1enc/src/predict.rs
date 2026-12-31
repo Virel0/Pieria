@@ -198,20 +198,35 @@ fn dc(e: &Edges, place: &Place, out: &mut [u16]) {
 
 /// The smooth processes (7.11.2.6).
 fn smooth(e: &Edges, log2: u32, mode: u8, out: &mut [u16]) {
-    let weights: &[u16] = match log2 {
-        2 => &SM_WEIGHTS_4,
-        3 => &SM_WEIGHTS_8,
-        4 => &SM_WEIGHTS_16,
-        _ => &SM_WEIGHTS_32,
+    crate::simd::wider(
+        #[inline(always)]
+        || match log2 {
+            2 => smooth_of::<4>(e, &SM_WEIGHTS_4, mode, out),
+            3 => smooth_of::<8>(e, &SM_WEIGHTS_8, mode, out),
+            4 => smooth_of::<16>(e, &SM_WEIGHTS_16, mode, out),
+            _ => smooth_of::<32>(e, &SM_WEIGHTS_32, mode, out),
+        },
+    );
+}
+
+/// [`smooth`] for a block `N` wide, a row at a time, for the compiler to work out several
+/// samples at once.
+#[inline(always)]
+fn smooth_of<const N: usize>(e: &Edges, weights: &[u16; N], mode: u8, out: &mut [u16]) {
+    let edge = |of: &[i32; EDGE]| -> [i32; N] {
+        std::array::from_fn(|k| of.get(k + 1).copied().unwrap_or(0))
     };
-    let w = 1usize << log2;
-    let last = (w - 1) as i64;
-    let weight = |k: usize| i32::from(weights.get(k).copied().unwrap_or(0));
-    for (i, line) in out.chunks_mut(w).enumerate().take(w) {
-        for (j, p) in line.iter_mut().enumerate() {
-            let (wy, wx) = (weight(i), weight(j));
-            let vertical = wy * e.above(j as i64) + (256 - wy) * e.left(last);
-            let horizontal = wx * e.left(i as i64) + (256 - wx) * e.above(last);
+    let (above, left) = (edge(&e.above), edge(&e.left));
+    let weights = weights.map(i32::from);
+    let last = N as i64 - 1;
+    // What the last sample of the other edge adds to each column.
+    let far = weights.map(|w| (256 - w) * e.above(last));
+    let rows = out.as_chunks_mut::<N>().0.iter_mut();
+    for ((line, wy), left) in rows.zip(weights).zip(left) {
+        let low = (256 - wy) * e.left(last);
+        let columns = line.iter_mut().zip(above).zip(weights.iter().zip(far));
+        for ((p, above), (wx, far)) in columns {
+            let (vertical, horizontal) = (wy * above + low, wx * left + far);
             let v = match mode {
                 mode::SMOOTH => (vertical + horizontal + 256) >> 9,
                 mode::SMOOTH_V => (vertical + 128) >> 8,

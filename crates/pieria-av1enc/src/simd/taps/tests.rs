@@ -1,6 +1,6 @@
-use super::{along, along_twin, down, down_twin, plain};
-use crate::simd::levels;
+use super::{along, along_twin, down, down_twin, part, part_twin, plain};
 use crate::simd::plain::{filter_columns, filter_rows};
+use crate::simd::{levels, narrowly};
 use crate::tables::SUBPEL_FILTERS;
 
 /// Numbers from a fixed seed, 0 to `below - 1`.
@@ -101,6 +101,58 @@ fn every_filter_and_block_equals_the_twins() {
             }
         }
     }
+}
+
+#[test]
+fn a_part_of_two_equals_the_twin() {
+    let mut rng = Lcg(23);
+    let sides: &[usize] = if cfg!(miri) {
+        &[4, 8, 16]
+    } else {
+        &[4, 8, 16, 32, 64, 6]
+    };
+    for (&n, phase) in sides
+        .iter()
+        .flat_map(|n| (0..16).map(move |phase| (n, phase)))
+    {
+        let filter = if n <= 4 { 4 } else { 0 };
+        for (max, ends) in [(255, false), (1023, false), (1023, true)] {
+            let s = samples(&mut rng, (n + 7) * (n + 7), max, ends);
+            let mut first = vec![0; n * (n + 7)];
+            let across = taps_of(filter, rng.next(16) as usize);
+            along_twin((&s, n + 7), (n, n + 7), &across, &mut first);
+            let taps = taps_of(filter, phase);
+            let mut twin = vec![1; n * n];
+            part_twin(&first, (n, n), &taps, &mut twin);
+            // The sums again one by one, in 32 bits: none is past 16.
+            let one = |i: usize| -> i32 {
+                let sum: i32 = (0..8)
+                    .map(|t| i32::from(first[i + t * n]) * i32::from(taps[t]))
+                    .sum();
+                (sum + 64) >> 7
+            };
+            assert!(
+                twin.iter()
+                    .enumerate()
+                    .all(|(i, &v)| i32::from(v) == one(i))
+            );
+            for at in levels() {
+                let mut v = vec![2; n * n];
+                part(at, &first, (n, n), &taps, &mut v);
+                assert_eq!(v, twin, "{n} {phase} {at:?}");
+                v.fill(3);
+                narrowly(|| part(at, &first, (n, n), &taps, &mut v));
+                assert_eq!(v, twin, "{n} {phase} {at:?} without the wider instructions");
+            }
+        }
+    }
+    // An input a value short, or an output, is left alone.
+    let mut out = vec![5; 64];
+    for at in levels() {
+        part(at, &[1; 119], (8, 8), &taps_of(0, 3), &mut out);
+        part(at, &[1; 200], (8, 9), &taps_of(0, 3), &mut out);
+    }
+    assert!(out.iter().all(|&v| v == 5));
 }
 
 #[test]

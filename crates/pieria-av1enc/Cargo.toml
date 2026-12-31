@@ -15,6 +15,7 @@ twins = []
 [dependencies]
 pieria-av1-tables = { path = "../pieria-av1-tables" }
 pieria-core = { path = "../pieria-core" }
+pieria-videnc = { path = "../pieria-videnc" }
 
 [dev-dependencies]
 pieria-bits = { path = "../pieria-bits" }
