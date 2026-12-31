@@ -20,6 +20,7 @@ class Tools:
     render_node: str = "/dev/dri/renderD128"
     # What Pieria's bit rate is multiplied by, so that both sides spend the same bits.
     bits: float = 1.0
+    vmaf: bool = False
 
     def read(self, *args):
         done = subprocess.run([str(a) for a in args], capture_output=True, check=True)

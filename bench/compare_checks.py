@@ -59,13 +59,14 @@ def same_file(name):
 
 def loudness(tools, file, ours, theirs):
     mine = json.loads(ours.stdout.read_text())["integrated_lufs"]
-    shown = float(re.search(r'"input_i"\s*:\s*"([-\d.]+)"', theirs.said).group(1))
+    shown = re.search(r'"input_i"\s*:\s*"([-\d.]+)"', theirs.said)
     # `loudnorm` strays from BS.1770, so the meter itself decides (docs/decisions/loudness.md).
     meter = subprocess.run([tools.ffmpeg, "-hide_banner", "-nostats", "-nostdin", "-i", str(file),
                             "-map", "0:a:0", "-vn", "-af", "ebur128", "-f", "null", "-"],
                            capture_output=True, text=True).stderr
     other = float(re.findall(r"I:\s*([-\d.]+) LUFS", meter)[-1])
-    return abs(mine - other) <= 0.1, f"{mine:.2f} LUFS, ebur128 {other:.1f}, loudnorm {shown:.2f}"
+    return abs(mine - other) <= 0.1, f"{mine:.2f} LUFS, ebur128 {other:.1f}" + (
+        f", loudnorm {float(shown.group(1)):.2f}" if shown else "")
 
 
 def ratio(one, two):
@@ -176,6 +177,25 @@ def ssim(tools, one, two, scale):
     return float(found.group(1)) if found else 0.0
 
 
+def vmaf(tools, one, two, scale):
+    """VMAF's default model, the mean of all pictures; None where ffmpeg hasn't got it."""
+    graph = (f"[0:v]settb=1/24,setpts=N,format=yuv420p[a];[1:v]settb=1/24,setpts=N,{scale}"
+             f"format=yuv420p[b];[a][b]libvmaf=n_threads={os.cpu_count()}")
+    said = subprocess.run([tools.ffmpeg, "-hide_banner", "-nostdin", "-i", str(one), "-i",
+                           str(two), "-lavfi", graph, "-fps_mode", "passthrough", "-f", "null",
+                           "-"], capture_output=True, text=True).stderr
+    found = re.search(r"VMAF score: ([\d.]+)", said)
+    return float(found.group(1)) if found else None
+
+
+def scores(tools, file, path, size):
+    """How near the pictures of `path` are to `file`'s, by SSIM and, if asked for, VMAF."""
+    scale = f"scale={size['width']}:{size['height']}:flags=bicubic,"
+    found = {"ssim": ssim(tools, [path], [file], scale)}
+    seen = vmaf(tools, path, file, scale) if tools.vmaf else None
+    return found if seen is None else {**found, "vmaf": seen}
+
+
 def video_of(tools, path):
     said = json.loads(tools.read(tools.ffprobe, "-v", "error", "-select_streams", "v:0",
                                  "-count_packets", "-show_entries",
@@ -220,9 +240,11 @@ def encoded(scored):
             note += f"; the file holds {held}"
             same = same and one["nb_read_packets"] == held
         if scored:
-            scale = f"scale={one['width']}:{one['height']}:flags=bicubic,"
-            a, b = (ssim(tools, [p], [file], scale) for p in (mine, other))
-            note += f"; SSIM {a:.4f}, ffmpeg {b:.4f}"
-            same = same and a > b - 0.02
+            ours.scores, theirs.scores = (scores(tools, file, p, one) for p in (mine, other))
+            for key, form in (("ssim", ".4f"), ("vmaf", ".2f")):
+                if key in ours.scores and key in theirs.scores:
+                    note += (f"; {key.upper()} {ours.scores[key]:{form}}, "
+                             f"ffmpeg {theirs.scores[key]:{form}}")
+            same = same and ours.scores["ssim"] > theirs.scores["ssim"] - 0.02
         return same, note
     return check

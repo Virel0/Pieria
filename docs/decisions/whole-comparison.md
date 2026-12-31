@@ -45,3 +45,18 @@ it. Shares are compared because hosted machines differ from night to night and b
 turns on the same one. A slowdown that stays becomes the usual share after four nights, so a failed
 run has to be looked at. The ratios themselves come from other hardware and a synthetic film, so
 the targets are still judged on real films and the machines of the notes in `docs/benchmarks/`.
+
+Decided 2026-12-30
+
+**`--tuned` tries ffmpeg with faster options too,** in a table of its own: faster presets, a quicker
+scaler, a plain loudness meter, a card's fastest level (`bench/compare_tuned.py`). Each variant is
+given the bits of the host's command, and is called as good as Pieria only where its answer is right
+and its pictures lose no more than 0.0005 of SSIM and 0.25 of VMAF against Pieria's. It says what a
+host could have by tuning, and where Pieria has room left. The target stays the host's own
+command: a job isn't slower for a user because of options nobody runs.
+
+**`--vmaf` scores pictures by VMAF beside SSIM,** as SSIM alone hid a loss of the H.265 encoder
+(`hevc-cpu-encoder.md`). It's an option because it takes longer than the jobs do.
+
+**The VA-API commands are the host's again:** a variable rate, key pictures 600 apart, and pictures
+the chip can't decode handed to it. They had left the rate control to the driver.

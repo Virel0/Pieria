@@ -78,9 +78,10 @@ def on_the_processor():
     yield job("one MP4 file", "h264.mkv", HD, {"height": 720, "whole": "mp4"},
               {"filters": [small, flat], "whole": "mp4"})
 
-    def x265():
-        return {"fmp4": True, "encoder": ["-c:v", "libx265", "-preset", "veryfast", "-x265-params",
-                                          "log-level=error", "-tag:v", "hvc1"]}
+    def x265(profile="main"):
+        return {"fmp4": True, "encoder": ["-c:v", "libx265", "-preset", "veryfast", "-forced-idr",
+                                          "1", "-x265-params", "log-level=error", "-tag:v",
+                                          "hvc1", "-profile:v", profile]}
 
     yield job("to H.265", "h264.mkv", HD, {"height": 720, "codec": "h265"},
               {"filters": [small, flat], **x265()})
@@ -90,22 +91,29 @@ def on_the_processor():
               {"filters": [flat], **x265()})
     yield job("HDR10 to H.265, 544 lines, kept HDR10", "hdr10.mkv", LOW,
               {"height": 544, "codec": "h265"},
-              {"filters": ["scale=-2:544", "format=yuv420p10le"], **x265()})
+              {"filters": ["scale=-2:544", "format=yuv420p10le"], **x265("main10")})
 
 
 def on_a_gpu():
     """Both sides on the same GPU: VA-API, or an NVIDIA card with a media server's
     CUDA filters against Vulkan Video (NVDEC for VC-1) and NVENC."""
-    vaapi = ["-hwaccel", "vaapi", "-hwaccel_device", "NODE", "-hwaccel_output_format", "vaapi"]
+    chip = ["-init_hw_device", "vaapi=va:NODE", "-filter_hw_device", "va"]
+    vaapi = [*chip, "-hwaccel", "vaapi", "-hwaccel_device", "va", "-hwaccel_output_format",
+             "vaapi"]
     cuda = ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]
-    sources = (("H.264", "h264.mkv", "nv12"), ("H.265", "hevc.mkv", "nv12"),
-               ("10-bit H.265", "hevc-10.mkv", "nv12"), ("AV1", "av1.mkv", "nv12"),
-               ("MPEG-2", "mpeg2.ts", "nv12"), ("VP9", "vp9.webm", "nv12"))
+    sources = (("H.264", "h264.mkv"), ("H.265", "hevc.mkv"), ("10-bit H.265", "hevc-10.mkv"),
+               ("AV1", "av1.mkv"), ("MPEG-2", "mpeg2.ts"), ("VP9", "vp9.webm"))
     for card in ("vaapi", "nvidia"):
         api, encoder = ("vaapi", "vaapi") if card == "vaapi" else ("vulkan", "nvenc")
-        before, scale = (vaapi, "scale_vaapi") if card == "vaapi" else (cuda, "scale_cuda")
+        before = vaapi if card == "vaapi" else cuda
         end = "vaapi" if card == "vaapi" else "nvenc"
-        tuned = [] if card == "vaapi" else ["-preset", "p4", "-forced-idr", "1"]
+        steered = (["-rc_mode", "VBR", "-g", "600"] if card == "vaapi" else
+                   ["-preset", "p4", "-forced-idr", "1"])
+
+        def scaled(size=""):
+            if card == "nvidia":
+                return [f"scale_cuda={size}format=nv12"]
+            return ["format=nv12|vaapi", "hwupload", f"scale_vaapi={size}format=nv12"]
 
         def job(name, file, rate, our, their, codec="h264", **options):
             made = {"h264": "h264", "h265": "hevc"}[codec]
@@ -113,32 +121,28 @@ def on_a_gpu():
             scored = options.pop("scored", True)
             return Job(f"transcode, {card}", name, file,
                        ours(file, rate, our.pop("api", api), encoder, codec=codec, **our),
-                       theirs(file, rate, ["-c:v", f"{made}_{end}", *tuned, "-profile:v", profile,
+                       theirs(file, rate, ["-c:v", f"{made}_{end}", *steered, "-profile:v", profile,
                                            *(["-tag:v", "hvc1"] if codec == "h265" else [])],
                               before=their.pop("before", before), fmp4=codec == "h265", **their),
                        check.encoded(scored=scored), segments="whole" not in our,
                        match_bits=True, uses_gpu=True, **options)
 
-        for name, file, form in sources:
-            if (card, name) == ("vaapi", "AV1"):
-                continue
+        for name, file in sources:
             # Named VA-API processes only H.264 and H.265; a host leaves the rest to `auto`.
             named = card == "nvidia" or name.endswith(("H.264", "H.265"))
             yield job(f"{name} to 720 lines", file, HD,
                       {"height": 720, **({} if named else {"api": "auto"})},
-                      {"filters": [f"{scale}=w=-2:h=720:format={form}"]})
-        if card == "vaapi":
-            # The low-power GPU here has no AV1 decoder: ffmpeg decodes on the processor and uploads.
-            yield job("AV1 to 720 lines", "av1.mkv", HD, {"height": 720, "api": "auto"},
-                      {"before": ["-vaapi_device", "NODE"],
-                       "filters": ["format=nv12", "hwupload", "scale_vaapi=w=-2:h=720:format=nv12"]})
-        yield job("H.264 at its own size", "h264.mkv", FULL, {}, {})
+                      # The low-power GPU here has no AV1 decoder: the processor hands it frames.
+                      {"filters": scaled("w=-2:h=720:"),
+                       **({"before": chip} if (card, name) == ("vaapi", "AV1") else {})})
+        yield job("H.264 at its own size", "h264.mkv", FULL, {},
+                  {"filters": scaled() if card == "vaapi" else []})
         yield job("10-bit H.265 to H.265, own size", "hevc-10.mkv", FULL,
-                  {"extra": ("--depth", "8")}, {"filters": [f"{scale}=format=nv12"]}, codec="h265")
+                  {"extra": ("--depth", "8")}, {"filters": scaled()}, codec="h265")
         yield job("the last segment, after a seek", "h264.mkv", HD, {"height": 720, "seek": 4},
-                  {"filters": [f"{scale}=w=-2:h=720:format=nv12"], "seek": 4}, scored=False)
+                  {"filters": scaled("w=-2:h=720:"), "seek": 4}, scored=False)
         yield job("three at once", "hevc.mkv", HD, {"height": 720},
-                  {"filters": [f"{scale}=w=-2:h=720:format=nv12"]}, together=3)
+                  {"filters": scaled("w=-2:h=720:")}, together=3)
         if card == "nvidia":
             yield job("HDR10 to SDR, 720 lines", "hdr10.mkv", HD,
                       {"height": 720, "extra": ("--tonemap", "sdr", "--depth", "8")},
