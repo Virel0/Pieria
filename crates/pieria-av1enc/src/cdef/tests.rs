@@ -251,3 +251,41 @@ fn the_chosen_strengths_never_add_error() {
         assert!(after <= before, "case {case}: {after} vs {before}");
     }
 }
+
+#[test]
+fn a_row_at_a_time_finds_the_direction_a_sample_at_a_time_does() {
+    let mut state = 3u32;
+    for bit_depth in [8u8, 10] {
+        for spread in [1u32, 4, 40, 1 << bit_depth] {
+            // 24 columns of 20 rows: blocks inside, and past the right and bottom edges.
+            let mut p = Plane::new(24, 20, 0);
+            for y in 0..20 {
+                for x in 0..24 {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let wave = (x as u32 * 3 + y as u32 * 5) % spread;
+                    let s = (wave + (state >> 9) % spread).min((1 << bit_depth) - 1);
+                    p.set(x, y, s as u16);
+                }
+            }
+            for (x0, y0) in [(0, 0), (8, 8), (13, 5), (16, 12), (20, 8), (8, 16), (24, 0)] {
+                let plain = super::direction_plain(&p, x0, y0, bit_depth);
+                assert_eq!(
+                    direction(&p, x0, y0, bit_depth),
+                    plain,
+                    "{x0} {y0} {spread}"
+                );
+            }
+        }
+        // The largest sums: a block of the largest samples, and of the least.
+        let full = Plane::new(8, 8, (1 << bit_depth) - 1);
+        assert_eq!(
+            direction(&full, 0, 0, bit_depth),
+            super::direction_plain(&full, 0, 0, bit_depth)
+        );
+        let none = Plane::new(8, 8, 0);
+        assert_eq!(
+            direction(&none, 0, 0, bit_depth),
+            super::direction_plain(&none, 0, 0, bit_depth)
+        );
+    }
+}

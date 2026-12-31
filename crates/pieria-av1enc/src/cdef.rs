@@ -187,27 +187,37 @@ fn floor_log2(x: i32) -> i32 {
     31 - x.leading_zeros() as i32
 }
 
-/// The CDEF direction process (7.15.2) for the 8 × 8 luma block whose top left is `x0`, `y0`.
-pub(crate) fn direction(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block {
-    let mut partial = [[0i32; 15]; 8];
-    for i in 0..8 {
-        for (j, &s) in p.row(x0, y0 + i, 8).iter().enumerate() {
-            let x = (i32::from(s) >> (bit_depth - 8)) - 128;
-            for (d, k) in [
-                (0, i + j),
-                (1, i + j / 2),
-                (2, i),
-                (3, 3 + i - j / 2),
-                (4, 7 + i - j),
-                (5, 3 - i / 2 + j),
-                (6, j),
-                (7, i / 2 + j),
-            ] {
-                if let Some(v) = partial.get_mut(d).and_then(|row| row.get_mut(k)) {
-                    *v += x;
-                }
-            }
+/// Adds `values` to those of `sums` from `at` on.
+#[inline(always)]
+fn add_from<const N: usize>(sums: &mut [i16; 16], at: usize, values: [i16; N]) {
+    if let Some(into) = sums.get_mut(at..at + N) {
+        for (sum, v) in into.iter_mut().zip(values) {
+            *sum += v;
         }
+    }
+}
+
+/// The CDEF direction process (7.15.2) for the 8 × 8 luma block whose top left is `x0`, `y0`.
+/// A row of the block is added to each direction's sums at once, at the place the row and
+/// the direction give its first sample: a sum takes at most 8 samples of 8 bits.
+pub(crate) fn direction(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block {
+    let mut partial = [[0i16; 16]; 8];
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = &mut partial;
+    for i in 0..8 {
+        let mut x = [0i16; 8];
+        for (x, &s) in x.iter_mut().zip(p.row(x0, y0 + i, 8)) {
+            *x = ((s >> (bit_depth - 8)) as i16) - 128;
+        }
+        let [a, b, c, d, e, f, g, h] = x;
+        let pairs = [a + b, c + d, e + f, g + h];
+        add_from(d0, i, x);
+        add_from(d1, i, pairs);
+        add_from(d2, i, [pairs.iter().sum::<i16>()]);
+        add_from(d3, i, [g + h, e + f, c + d, a + b]);
+        add_from(d4, i, [h, g, f, e, d, c, b, a]);
+        add_from(d5, 3 - i / 2, x);
+        add_from(d6, 0, x);
+        add_from(d7, i / 2, x);
     }
     let div = |i: usize| i64::from(CDEF_DIV_TABLE.get(i).copied().unwrap_or(0));
     let sq = |d: usize, k: usize| {
@@ -250,6 +260,56 @@ pub(crate) fn direction(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block
 }
 
 /// Where an 8 × 8 block lies: its top left 4 × 4 block in the luma plane, and the frame.
+/// [`direction`] a sample at a time, as 7.15.2 lists it: what it is held to.
+#[cfg(test)]
+pub(crate) fn direction_plain(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block {
+    let mut partial = [[0i32; 15]; 8];
+    for i in 0..8 {
+        for (j, &s) in p.row(x0, y0 + i, 8).iter().enumerate() {
+            let x = (i32::from(s) >> (bit_depth - 8)) - 128;
+            for (d, k) in [
+                (0, i + j),
+                (1, i + j / 2),
+                (2, i),
+                (3, 3 + i - j / 2),
+                (4, 7 + i - j),
+                (5, 3 - i / 2 + j),
+                (6, j),
+                (7, i / 2 + j),
+            ] {
+                partial[d][k] += x;
+            }
+        }
+    }
+    let div = |i: usize| i64::from(CDEF_DIV_TABLE[i]);
+    let sq = |d: usize, k: usize| i64::from(partial[d][k]) * i64::from(partial[d][k]);
+    let cost: [i64; 8] = std::array::from_fn(|d| match d {
+        2 | 6 => (0..8).map(|i| sq(d, i)).sum::<i64>() * div(8),
+        0 | 4 => {
+            (0..7)
+                .map(|i| (sq(d, i) + sq(d, 14 - i)) * div(i + 1))
+                .sum::<i64>()
+                + sq(d, 7) * div(8)
+        }
+        _ => {
+            (0..5).map(|j| sq(d, 3 + j)).sum::<i64>() * div(8)
+                + (0..3)
+                    .map(|j| (sq(d, j) + sq(d, 10 - j)) * div(2 * j + 2))
+                    .sum::<i64>()
+        }
+    });
+    let (mut best_cost, mut dir) = (0, 0);
+    for (i, &c) in cost.iter().enumerate() {
+        if c > best_cost {
+            (best_cost, dir) = (c, i);
+        }
+    }
+    Block {
+        dir,
+        var: ((best_cost - cost[(dir + 4) & 7]) >> 10) as i32,
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct At {
     /// The 4 × 4 block row.
