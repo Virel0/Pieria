@@ -349,6 +349,7 @@ impl Encoder {
             },
             cdef: self.tools.cdef.then(set),
             lr: None,
+            order: None,
         }
     }
 }

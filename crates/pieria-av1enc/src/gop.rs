@@ -43,6 +43,8 @@ pub struct Gop {
     lean: Option<Lean>,
     /// Whether `lean` holds the frame before this one.
     fresh: bool,
+    /// The groups of pictures coded out of order, where there are any.
+    between: between::Between,
 }
 
 /// A frame to predict from in planes of its samples' own size: bytes at 8 bits.
@@ -106,6 +108,7 @@ impl Gop {
             live: false,
             lean: None,
             fresh: false,
+            between: between::Between::default(),
         })
     }
 
@@ -122,7 +125,7 @@ impl Gop {
     /// first).
     pub fn with_tools(mut self, tools: Tools) -> Self {
         self.encoder = self.encoder.with_tools(tools);
-        self
+        self.settle()
     }
 
     /// The sequence coding each frame on up to `threads` threads, as
@@ -136,7 +139,7 @@ impl Gop {
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.live = preset.effort().live;
         self.encoder = self.encoder.with_preset(preset);
-        self
+        self.settle()
     }
 
     /// The sequence giving each frame's reconstruction, as [`Encoder::with_reconstruction`]
@@ -294,6 +297,9 @@ fn sized(
     *rate = state;
     Ok(coded)
 }
+
+mod ahead;
+mod between;
 
 #[cfg(test)]
 mod tests;

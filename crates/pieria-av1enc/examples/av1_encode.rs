@@ -47,13 +47,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None => Preset::SLOWEST,
         Some("default") => Preset::default(),
         Some("live") => Preset::LIVE,
+        Some("live2") => Preset::LIVE,
+        Some("live4") => Preset::LIVE,
+        Some("live8") => Preset::LIVE,
         Some(n) => Preset::new(n.parse()?),
     };
+    #[allow(unused_mut)]
     let mut gop = Gop::tiled(settings, key_interval, &tiling, &Limits::default())?
         .with_tools(tools)
         .with_threads(Threads::new(threads))
         .with_preset(preset)
         .with_rate(rate)?;
+    let between = match rest.get(6).map(String::as_str) {
+        Some("live2") => 2,
+        Some("live4") => 4,
+        Some("live8") => 8,
+        _ => 1,
+    };
+    let between = std::env::var("K_GOP")
+        .ok()
+        .and_then(|g| g.parse().ok())
+        .unwrap_or(between);
+    gop = gop.with_between(between);
     // The reconstruction is copied out only if it is written.
     if rest.first().is_some_and(|name| name != "-") {
         gop = gop.with_reconstruction();
@@ -85,7 +100,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // One vector for every frame's samples.
     let mut samples: Vec<u16> = Vec::new();
-    for (n, raw) in frames.iter().enumerate() {
+    let mut shown = 0u64;
+    let mut write = |units: &[pieria_av1enc::Encoded],
+                     n: &mut u64,
+                     out: &mut std::io::BufWriter<std::fs::File>,
+                     recon: &mut Option<std::io::BufWriter<std::fs::File>>|
+     -> Result<(), Box<dyn std::error::Error>> {
+        for coded in units {
+            if ivf {
+                out.write_all(&ivf_frame_header(u32::try_from(coded.data.len())?, *n))?;
+            }
+            *n += 1;
+            out.write_all(&coded.data)?;
+            if let Some(recon) = recon.as_mut() {
+                for plane in &coded.reconstruction {
+                    for &s in plane {
+                        if wide {
+                            recon.write_all(&s.to_le_bytes())?;
+                        } else {
+                            recon.write_all(&[s as u8])?;
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    };
+    for raw in &frames {
         samples.clear();
         if wide {
             let pairs = raw.as_chunks::<2>().0;
@@ -95,26 +136,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let (y, chroma) = samples.split_at(w * h);
         let (u, v) = chroma.split_at(cw * ch);
-        let coded = gop.encode(&Picture { y, u, v })?;
-        if ivf {
-            out.write_all(&ivf_frame_header(
-                u32::try_from(coded.data.len())?,
-                n as u64,
-            ))?;
-        }
-        out.write_all(&coded.data)?;
-        if let Some(recon) = recon.as_mut() {
-            for plane in &coded.reconstruction {
-                for &s in plane {
-                    if wide {
-                        recon.write_all(&s.to_le_bytes())?;
-                    } else {
-                        recon.write_all(&[s as u8])?;
-                    }
-                }
-            }
-        }
+        let units = gop.push(&Picture { y, u, v })?;
+        write(&units, &mut shown, &mut out, &mut recon)?;
     }
+    let units = gop.flush()?;
+    write(&units, &mut shown, &mut out, &mut recon)?;
     out.flush()?;
     if let Some(mut recon) = recon {
         recon.flush()?;

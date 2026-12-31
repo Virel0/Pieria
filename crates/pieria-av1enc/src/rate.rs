@@ -34,6 +34,15 @@ const MAX_SLOPE: f64 = 8.0;
 /// differences outweigh the step's.
 const MOVED: f64 = 0.05;
 
+/// The first quantizer whose AC step at `bit_depth` is `factor` times that of `quantizer`
+/// or more.
+pub(crate) fn scaled(bit_depth: u8, quantizer: u8, factor: f64) -> u8 {
+    let step = f64::from(ac_q(bit_depth, quantizer)) * factor;
+    (1..=u8::MAX)
+        .find(|&q| f64::from(ac_q(bit_depth, q)) >= step)
+        .unwrap_or(u8::MAX)
+}
+
 /// How a sequence picks each frame's quantizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Rate {

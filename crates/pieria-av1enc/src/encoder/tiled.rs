@@ -163,7 +163,8 @@ impl Coding<'_> {
             qindex: frame.qindex,
         };
         let start = (tile, self.cdfs.clone());
-        let mut writer = TileWriter::of_tile(&frame.grid, coded, start, self.bound, self.inter);
+        let mut writer = TileWriter::of_tile(&frame.grid, coded, start, self.bound, self.inter)
+            .with_order(self.filters.order.as_ref());
         if let Some((cdef, choices)) = &self.filters.cdef {
             writer = writer.with_cdef(cdef.bits, choices);
         }

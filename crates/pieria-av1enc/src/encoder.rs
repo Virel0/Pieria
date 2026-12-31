@@ -100,6 +100,11 @@ pub struct Encoder {
     reconstruction: bool,
     /// Buffers kept between frames.
     spare: buffers::Spare,
+    /// Whether the stream has order hints, its frames coded in another order than shown.
+    pub(crate) ordered: bool,
+    /// What the header of the next frame coded step by step says of its place, in such a
+    /// stream.
+    pub(crate) order: Option<crate::order::Order>,
 }
 
 /// What an inter frame predicts from: the reconstruction of the frame before and, where the
@@ -169,6 +174,8 @@ impl Encoder {
             preset: Preset::SLOWEST,
             reconstruction: false,
             spare: buffers::Spare::default(),
+            ordered: false,
+            order: None,
         })
     }
 
@@ -244,8 +251,9 @@ impl Encoder {
     }
 
     /// The sequence header OBU's payload.
-    fn header(&self) -> Vec<u8> {
-        obu::sequence_header_at(&self.stream(), self.tools, self.level, &self.signal)
+    pub(crate) fn header(&self) -> Vec<u8> {
+        let with = (&self.signal, self.ordered);
+        obu::sequence_header_with(&self.stream(), self.tools, self.level, with)
     }
 
     /// The sequence header OBU, as an AV1 configuration record's `configOBUs` carry it.
@@ -473,6 +481,7 @@ impl Encoder {
         }
         let mut filters = Filters {
             lf,
+            order: self.order,
             ..Filters::default()
         };
         let deblocked = self.tools.restoration.then(|| frame.recon.clone());

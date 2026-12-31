@@ -2,7 +2,10 @@
 //! the choices of [`crate::Preset::LIVE`], block for block, on planes with borders and in
 //! buffers the thread keeps.
 
+mod between;
 mod choice;
+
+pub(crate) use between::{Back, Moves};
 
 use super::motion::{self, Tried};
 use super::planes::Frame;
@@ -11,7 +14,9 @@ use super::sample::Sample;
 use super::source::Square;
 use super::trial::{Room, Tools};
 use crate::coarse::Coarse;
-use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Grid, Mv, Node, SB4, TileRect, inter_mode};
+use crate::frame::{
+    ALLOW_HIGH_PRECISION_MV, Block, Grid, Mv, Node, SB4, Second, TileRect, inter_mode,
+};
 use crate::motion::{APART_LIMIT, Spot};
 use crate::mvstack;
 use crate::preset::Bounds;
@@ -43,6 +48,9 @@ pub(crate) struct Work<T> {
     /// Its levels; zeros between blocks.
     levels: [Vec<i32>; 3],
     room: Room,
+    /// Each frame's part of a prediction from two, and a block of luma predicted so nearly.
+    wide: [Vec<i16>; 2],
+    near: Vec<T>,
     /// The superblock's reconstruction, by plane: 64 × 64, then twice 32 × 32.
     pub(crate) samples: [Vec<T>; 3],
 }
@@ -60,6 +68,8 @@ impl<T: Sample> Default for Work<T> {
             coded: square(32),
             levels: std::array::from_fn(|plane| vec![0; side(plane, 32) * side(plane, 32)]),
             room: Room::default(),
+            wide: [vec![0; 64 * 64], vec![0; 64 * 64]],
+            near: vec![T::default(); 64 * 64],
             samples: square(64),
         }
     }
@@ -113,6 +123,10 @@ pub(crate) struct Cell<'a, T> {
     pub(crate) reference: &'a Frame<T>,
     /// The small copies of its luma plane.
     pub(crate) coarse: &'a Coarse,
+    /// The frame shown after this one, if it predicts from one.
+    pub(crate) back: Option<Back<'a, T>>,
+    /// What its blocks may start from.
+    pub(crate) moves: Moves<'a>,
     /// Whether blocks may have coefficients.
     pub(crate) coefficients: bool,
     /// How near a prediction must come for a square to be coded whole.
@@ -127,6 +141,8 @@ struct Search<'a, 'b, T> {
     grid: Grid,
     /// The coarse search's vector for each quarter of the superblock.
     quarters: [Mv; 4],
+    /// The same in the frame shown after.
+    back_quarters: [Mv; 4],
     retries: Vec<Retry>,
 }
 
@@ -134,7 +150,12 @@ impl<T: Sample> Cell<'_, T> {
     /// Decides and reconstructs the superblock at 4 × 4 block `r`, `c` as inter blocks,
     /// starting from the vectors `scouts`, its own first: its partition, its part of the
     /// grid and the blocks to try again as intra blocks, with its samples in the work's.
-    pub(crate) fn search(&mut self, r: usize, c: usize, scouts: &[Mv]) -> (Node, Grid, Vec<Retry>) {
+    pub(crate) fn search(
+        &mut self,
+        r: usize,
+        c: usize,
+        [scouts, back_scouts]: [&[Mv]; 2],
+    ) -> (Node, Grid, Vec<Retry>) {
         let own = TileRect {
             row_start: r,
             row_end: (r + SB4).min(self.tile.row_end),
@@ -153,14 +174,34 @@ impl<T: Sample> Cell<'_, T> {
         let mut starts = Hints::of(scouts);
         starts.push([0, 0]);
         let block = &self.source.means().quarter;
-        let quarters = (self.coarse).quarters_of(block, (c * 4, r * 4), starts.all());
+        // One vector to start from is the references' own: the small copies aren't asked.
+        let alone = |scouts: &[Mv]| match scouts {
+            [one] if self.back.is_some() => Some([*one; 4]),
+            _ => None,
+        };
+        let quarters = alone(scouts)
+            .unwrap_or_else(|| (self.coarse).quarters_of(block, (c * 4, r * 4), starts.all()));
+        let back_quarters = match &self.back {
+            Some(_) if alone(back_scouts).is_some() => alone(back_scouts).unwrap_or_default(),
+            Some(back) => {
+                let mut starts = Hints::of(back_scouts);
+                starts.push([0, 0]);
+                (back.coarse).quarters_of(block, (c * 4, r * 4), starts.all())
+            }
+            None => [[0, 0]; 4],
+        };
+        let two = self.back.is_some();
         let mut search = Search {
             cell: self,
             grid,
             quarters,
+            back_quarters,
             retries: Vec::new(),
         };
-        let node = search.node(r, c, 4, &Hints::of(scouts));
+        let node = match two {
+            true => search.node_two(r, c, 4, &[Hints::of(scouts), Hints::of(back_scouts)]),
+            false => search.node(r, c, 4, &Hints::of(scouts)),
+        };
         (node, search.grid, search.retries)
     }
 }
@@ -220,7 +261,7 @@ impl<T: Sample> Search<'_, '_, T> {
         let candidate = candidate(&stack, origin, mv);
         // Predicted well enough, the block goes without residual, its transform not tried.
         let well = sad * LIVE_WELL <= area * step;
-        let choice = self.evaluate(&candidate, (x, y, bsl), (!well, luma));
+        let choice = self.evaluate(&candidate, Second::default(), (x, y, bsl), (!well, luma));
         if bsl < 4 && !choice.skip && sad > area * step {
             let cost = choice.cost;
             self.retries.push(Retry { r, c, cost });
@@ -287,12 +328,12 @@ impl<T: Sample> Search<'_, '_, T> {
     /// predicted alike without residual.
     fn joined(&mut self, r: usize, c: usize, bsl: u32, quarters: &[Node; 4]) -> Option<Node> {
         let part = |node: &Node| match node {
-            Node::Block(b) if b.skip && b.bsl + 1 == bsl => b.inter,
+            Node::Block(b) if b.skip && b.bsl + 1 == bsl => b.inter.map(|i| (i, b.second)),
             _ => None,
         };
         let [first, rest @ ..] = quarters;
-        let inter = part(first)?;
-        if !rest.iter().all(|q| part(q) == Some(inter)) {
+        let (inter, second) = part(first)?;
+        if !rest.iter().all(|q| part(q) == Some((inter, second))) {
             return None;
         }
         let block = Block {
@@ -302,6 +343,7 @@ impl<T: Sample> Search<'_, '_, T> {
             y_mode: inter.mode,
             skip: true,
             inter: Some(inter),
+            second,
             ..Block::default()
         };
         self.grid.store(&block);

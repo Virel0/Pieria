@@ -2,8 +2,8 @@
 //! without residual and with it.
 
 use super::Search;
-use crate::frame::{Block, Inter, Node};
-use crate::lean::predict::predict;
+use crate::frame::{Block, Inter, Node, Refs, Second};
+use crate::lean::predict::{average, predict, predict_wide};
 use crate::lean::sample::Sample;
 use crate::lean::trial::{Tried, error, trial};
 use crate::search::INTER_BITS;
@@ -14,6 +14,8 @@ use crate::tables::tx_type;
 /// `skipped`, else its reconstructions with their residuals, and its levels the work's.
 pub(super) struct Choice {
     inter: Inter,
+    /// Which frames it predicts from, and its second vector.
+    second: Second,
     /// Whether it goes without residual, none having been kept.
     skipped: bool,
     /// `skip`: no plane has a level.
@@ -36,7 +38,12 @@ impl<T: Sample> Search<'_, '_, T> {
     /// Predicts the block at luma sample `x`, `y` moved by `inter`'s vector into the
     /// work's predictions, the luma one being the one a refinement kept if `luma`; and the
     /// squared error of the three.
-    fn predicted(&mut self, inter: &Inter, (x, y, bsl): (usize, usize, u32), luma: bool) -> f64 {
+    fn predicted(
+        &mut self,
+        (inter, second): (&Inter, Second),
+        (x, y, bsl): (usize, usize, u32),
+        luma: bool,
+    ) -> f64 {
         let n = 4usize << bsl;
         let mut error_of = 0.0;
         for plane in 0..3 {
@@ -44,13 +51,30 @@ impl<T: Sample> Search<'_, '_, T> {
             let (side, at) = (n >> sub, (x >> sub, y >> sub));
             let shown = self.shown(plane, at, side);
             let cell = &mut *self.cell;
-            let (Some(reference), Some(pred)) = (
+            let back = cell
+                .back
+                .as_ref()
+                .and_then(|b| b.reference.planes.get(plane));
+            let (Some(last), Some(pred)) = (
                 cell.reference.planes.get(plane),
                 cell.work.preds.get_mut(plane),
             ) else {
                 continue;
             };
-            if plane == 0 && luma {
+            let reference = match (second.refs, back) {
+                (Refs::Back, Some(back)) => back,
+                _ => last,
+            };
+            if let (Refs::Both, Some(back), Some(pred)) =
+                (second.refs, back, pred.get_mut(..side * side))
+            {
+                let at = (plane, at.0, at.1);
+                let [a, b] = &mut cell.work.wide;
+                let passes = &mut cell.work.passes;
+                predict_wide(last, at, (side, side), inter.mv, a, passes);
+                predict_wide(back, at, (side, side), second.mv, b, passes);
+                average(a, b, pred);
+            } else if plane == 0 && luma {
                 std::mem::swap(pred, &mut cell.work.tried.kept);
             } else if let Some(pred) = pred.get_mut(..side * side) {
                 let at = (plane, at.0, at.1);
@@ -76,13 +100,16 @@ impl<T: Sample> Search<'_, '_, T> {
     pub(super) fn evaluate(
         &mut self,
         candidate: &Candidate,
+        second: Second,
         (x, y, bsl): (usize, usize, u32),
         (coded, luma): (bool, bool),
     ) -> Choice {
         let mode_cost = self.cell.tools.lambda * (INTER_BITS + candidate.bits);
-        let skip_cost = self.predicted(&candidate.inter, (x, y, bsl), luma) + mode_cost;
+        let with = (&candidate.inter, second);
+        let skip_cost = self.predicted(with, (x, y, bsl), luma) + mode_cost;
         let skipped = Choice {
             inter: candidate.inter,
+            second,
             skipped: true,
             skip: true,
             cost: skip_cost,
@@ -110,6 +137,7 @@ impl<T: Sample> Search<'_, '_, T> {
         }
         Choice {
             inter: candidate.inter,
+            second,
             skipped: false,
             skip: trials.iter().all(|t| t.end == 0),
             cost,
@@ -199,6 +227,7 @@ impl<T: Sample> Search<'_, '_, T> {
             skip: choice.skip,
             levels,
             inter: Some(choice.inter),
+            second: choice.second,
         };
         self.grid.store(&block);
         Node::Block(Box::new(block))

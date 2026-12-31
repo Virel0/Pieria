@@ -115,6 +115,16 @@ pub(crate) struct Bounds {
     pub(crate) whole_64: u64,
     /// For a smaller square to be coded whole without looking at its quarters.
     pub(crate) whole: u64,
+    /// In a frame between two others: for a block to go without its transform tried, for a
+    /// search to stop, and for vectors found without a search to do; and how many steps a
+    /// sample a block tried again as an intra block is past.
+    pub(crate) well: u64,
+    /// See `well`.
+    pub(crate) enough: u64,
+    /// See `well`.
+    pub(crate) early: u64,
+    /// See `well`.
+    pub(crate) retry: u64,
 }
 
 impl Effort {
@@ -126,10 +136,18 @@ impl Effort {
             true => Bounds {
                 whole_64: 24,
                 whole: 1,
+                well: 24,
+                enough: 16,
+                early: 16,
+                retry: 1,
             },
             false => Bounds {
                 whole_64: 8,
                 whole: 8,
+                well: 24,
+                enough: 16,
+                early: 16,
+                retry: 1,
             },
         }
     }

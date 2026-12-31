@@ -320,6 +320,7 @@ impl Search<'_> {
             skip: choice.skip,
             levels: choice.levels,
             inter: Some(choice.inter),
+            second: Default::default(),
         };
         self.frame.grid.store(&block);
         (Node::Block(Box::new(block)), choice.cost)

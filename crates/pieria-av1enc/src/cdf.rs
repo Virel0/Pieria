@@ -10,6 +10,7 @@ mod coeff3;
 mod defaults;
 mod inter;
 
+use pieria_av1_tables::cdf_inter;
 use pieria_core::Error;
 
 pub(crate) use defaults::{RESTORATION_TYPE, USE_SGRPROJ, USE_WIENER};
@@ -92,6 +93,18 @@ pub(crate) struct InterCdfs {
     pub(crate) ref_mv: [u16; 18],
     /// `DrlModeCdf[ 3 ][ 3 ]`.
     pub(crate) drl_mode: [u16; 9],
+    /// `CompModeCdf[ 5 ][ 3 ]`.
+    pub(crate) comp_mode: [u16; 15],
+    /// `CompRefTypeCdf[ 5 ][ 3 ]`.
+    pub(crate) comp_ref_type: [u16; 15],
+    /// `CompRefCdf[ 3 ][ 3 ][ 3 ]`.
+    pub(crate) comp_ref: [u16; 27],
+    /// `CompBwdRefCdf[ 3 ][ 2 ][ 3 ]`.
+    pub(crate) comp_bwd_ref: [u16; 18],
+    /// `SkipModeCdf[ 3 ][ 3 ]`.
+    pub(crate) skip_mode: [u16; 9],
+    /// `CompoundModeCdf[ 8 ][ 9 ]`.
+    pub(crate) compound_mode: [u16; 72],
     /// The motion vector CDFs of `MvCtx` 0 (`MV_INTRABC_CONTEXT`, the other, is for intra
     /// block copy).
     pub(crate) mv: MvCdfs,
@@ -142,6 +155,12 @@ impl InterCdfs {
             zero_mv: inter::ZERO_MV,
             ref_mv: inter::REF_MV,
             drl_mode: inter::DRL_MODE,
+            comp_mode: cdf_inter::COMP_MODE,
+            comp_ref_type: cdf_inter::COMP_REF_TYPE,
+            comp_ref: cdf_inter::COMP_REF,
+            comp_bwd_ref: cdf_inter::COMP_BWD_REF,
+            skip_mode: cdf_inter::SKIP_MODE,
+            compound_mode: cdf_inter::COMPOUND_MODE,
             mv: MvCdfs {
                 joint: inter::MV_JOINT,
                 class: inter::MV_CLASS,
@@ -241,7 +260,7 @@ impl Cdfs {
     }
 
     /// Every table, with the length of each CDF in it.
-    fn tables_mut(&mut self) -> [(&mut [u16], usize); 42] {
+    fn tables_mut(&mut self) -> [(&mut [u16], usize); 48] {
         let (k, i) = (&mut self.coeff, &mut self.inter);
         let mv = &mut i.mv;
         [
@@ -287,6 +306,12 @@ impl Cdfs {
             (&mut mv.bit[..], 3),
             (&mut mv.fr[..], 5),
             (&mut mv.hp[..], 3),
+            (&mut i.comp_mode[..], 3),
+            (&mut i.comp_ref_type[..], 3),
+            (&mut i.comp_ref[..], 3),
+            (&mut i.comp_bwd_ref[..], 3),
+            (&mut i.compound_mode[..], 9),
+            (&mut i.skip_mode[..], 3),
         ]
     }
 }

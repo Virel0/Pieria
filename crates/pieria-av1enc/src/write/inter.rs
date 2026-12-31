@@ -1,7 +1,8 @@
 //! `inter_frame_mode_info( )` (5.11.18) after `skip`: `is_inter`, then an intra block's modes
 //! (5.11.22) or an inter block's reference frame, mode, stack index and motion vector
-//! (5.11.23 to 5.11.26), with no segmentation, CDEF, delta quantizers, compound prediction,
-//! motion modes or switchable filters to code.
+//! (5.11.23 to 5.11.26), with no segmentation, delta quantizers, skip mode, motion modes or
+//! switchable filters to code. The reference frames, and the mode and vectors of a block
+//! with two, are in `refs`.
 
 use pieria_core::Error;
 
@@ -47,23 +48,16 @@ impl<W: Sink> TileWriter<'_, W> {
         &mut self,
         b: &Block,
         inter: Inter,
-        neighbours: [Option<Entry>; 2],
+        _neighbours: [Option<Entry>; 2],
     ) -> Result<(), Error> {
-        // read_ref_frames( ): single_ref_p1, p3 and p4 all 0 for LAST_FRAME. Their contexts
-        // compare the neighbours using LAST_FRAME with those using frames that never occur
-        // here, so all three are 1 without such a neighbour and 2 with one.
-        let last = neighbours.iter().flatten().filter(|e| e.inter).count();
-        let ctx = if last == 0 { 1 } else { 2 };
-        for k in [0, 2, 3] {
-            let cdf = at(&mut self.cdfs.inter.single_ref, ctx * 6 + k, 3)?;
-            self.w.symbol(0, cdf);
-        }
-        let stack = mvstack::find_with(
+        let refs = b.second.refs;
+        self.ref_frames(b, refs)?;
+        let stack = mvstack::find_for(
             self.grid,
             (|r, c| self.written(r, c), |r, c| self.coded_new(r, c)),
             self.tile,
             (b.r, b.c, b.bsl),
-            ALLOW_HIGH_PRECISION_MV,
+            (refs, ALLOW_HIGH_PRECISION_MV),
         );
         let mismatch = Error::Invalid {
             at: 0,
@@ -71,15 +65,21 @@ impl<W: Sink> TileWriter<'_, W> {
         };
         // A block searched without its mode takes the one that codes its vector here.
         let inter = if inter.mode == inter_mode::ANY {
-            let inter = stack.code(inter.mv, ALLOW_HIGH_PRECISION_MV);
+            let inter = match refs.compound() {
+                true => stack.code_pair(inter.mv, b.second.mv, ALLOW_HIGH_PRECISION_MV),
+                false => stack.code(inter.mv, ALLOW_HIGH_PRECISION_MV),
+            };
             let inter = inter.ok_or(mismatch.clone())?;
-            if inter.mode == inter_mode::NEWMV {
+            if inter_mode::has_new(inter.mode) {
                 self.mark_new(b);
             }
             inter
         } else {
             inter
         };
+        if refs.compound() {
+            return self.compound_block(inter, b.second.mv, &stack);
+        }
         let k = &mut self.cdfs.inter;
         let new = inter.mode == inter_mode::NEWMV;
         self.w
@@ -132,6 +132,62 @@ impl<W: Sink> TileWriter<'_, W> {
             Ok(())
         } else {
             Err(mismatch)
+        }
+    }
+}
+
+impl<W: Sink> TileWriter<'_, W> {
+    /// Whether block `b` is written in skip mode: it has no residual and predicts from
+    /// both frames with the vectors of the stack's first entry.
+    pub(super) fn in_skip_mode(&self, b: &Block) -> bool {
+        let Some(inter) = b.inter else {
+            return false;
+        };
+        if !b.skip || !b.second.refs.compound() || inter.mode != inter_mode::ANY {
+            return false;
+        }
+        let stack = mvstack::find_for(
+            self.grid,
+            (|r, c| self.written(r, c), |r, c| self.coded_new(r, c)),
+            self.tile,
+            (b.r, b.c, b.bsl),
+            (b.second.refs, ALLOW_HIGH_PRECISION_MV),
+        );
+        (stack.mv(0), stack.second(0)) == (inter.mv, b.second.mv)
+    }
+
+    /// Whether the 4 × 4 block at `r`, `c` was written in skip mode.
+    pub(super) fn skip_moded(&self, r: usize, c: usize) -> bool {
+        let t = self.tile;
+        let w = t.col_end - t.col_start;
+        t.inside(r as isize, c as isize)
+            && r >= self.new_top()
+            && self
+                .skip_modes
+                .get((r - self.new_top()) * w + c - t.col_start)
+                .copied()
+                .unwrap_or(false)
+    }
+
+    /// `skip_modes`, with room for every row it holds.
+    pub(super) fn skip_modes_mut(&mut self) -> &mut Vec<bool> {
+        if self.skip_modes.is_empty() {
+            let across = self.tile.col_end - self.tile.col_start;
+            self.skip_modes = vec![false; across * (self.rows.end - self.new_top())];
+        }
+        &mut self.skip_modes
+    }
+
+    /// Records that block `b` is written in skip mode.
+    pub(super) fn mark_skip_mode(&mut self, b: &Block) {
+        let t = self.tile;
+        let (w, n) = (t.col_end - t.col_start, 1usize << b.bsl);
+        let top = self.new_top();
+        let flags = self.skip_modes_mut();
+        for row in b.r..(b.r + n).min(t.row_end) {
+            let from = (row - top) * w + b.c - t.col_start;
+            let flags = flags.iter_mut().skip(from);
+            flags.take(n.min(t.col_end - b.c)).for_each(|f| *f = true);
         }
     }
 }

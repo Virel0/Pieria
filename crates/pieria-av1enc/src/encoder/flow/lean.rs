@@ -25,7 +25,8 @@ use crate::encoder::symbols;
 use crate::encoder::tiled::{Coding, Written};
 use crate::forward::Forward;
 use crate::frame::{FrameState, Grid, Mv, ROWS_ABOVE, SB4, TileRect};
-use crate::lean::cell::{self, Dims, Work};
+use crate::lean::cell::{self, Back, Dims, Moves, Work};
+use crate::lean::field::Field;
 use crate::lean::planes::Band;
 use crate::lean::trial::Tools;
 use crate::lean::{Frame, Sample, source};
@@ -33,7 +34,7 @@ use crate::preset::Effort;
 use crate::search::REACH;
 pub(crate) use bridge::Window;
 use bridge::{Filtering, Unfiltered};
-pub(crate) use kept::Kept;
+pub(crate) use kept::{Kept, Places};
 
 /// A superblock row of the reconstruction: its band of every plane.
 pub(super) struct Strip<'a, T> {
@@ -58,6 +59,18 @@ pub(super) struct Lean<'a, T> {
     /// The frame before and the small copies of its luma plane.
     pub(super) reference: &'a Frame<T>,
     pub(super) coarse: &'a Coarse,
+    /// The frame shown after this one, if it predicts from one.
+    pub(super) back: Option<Back<'a, T>>,
+    /// Whether the reconstruction is of no use once the frame is coded: no frame predicts
+    /// from it and no one asked for it, so the in-loop filters aren't run on it.
+    pub(super) bare: bool,
+    /// The multiplier, as a share of the preset's.
+    pub(super) weight: f64,
+    /// What its blocks may start from.
+    pub(super) moves: Moves<'a>,
+    /// Whether nothing predicts from the frame, so that what it leaves out is not carried
+    /// on.
+    pub(super) leaf: bool,
     /// The transforms, for the blocks tried again.
     pub(super) forward: &'a Forward,
     pub(super) coefficients: bool,
@@ -79,6 +92,8 @@ struct Hand<'a, T> {
     size: (usize, usize),
     /// Each superblock's vector from the coarse search, found by the first thread to ask.
     scouts: Vec<OnceLock<Mv>>,
+    /// The same in the frame shown after.
+    back_scouts: Vec<OnceLock<Mv>>,
     /// The superblocks searched, by rows.
     cells: Vec<RwLock<Option<Cell>>>,
     /// Each superblock row of the reconstruction.
@@ -99,6 +114,7 @@ impl<T: Sample> Lean<'_, T> {
         &self,
         recon: &mut Frame<T>,
         small: &mut Coarse,
+        field: &mut Field,
     ) -> Result<Option<Vec<Written>>, Error> {
         let frame = self.frame;
         let size = (frame.mi_rows.div_ceil(SB4), frame.mi_cols.div_ceil(SB4));
@@ -110,7 +126,7 @@ impl<T: Sample> Lean<'_, T> {
         let parts = filters.as_ref().map_or(1, Filtering::parts);
         let plan = Plan::new(&rects, lanes, size.0).parts(parts);
         let quantizer = crate::quant::Quantizer::new(frame.bit_depth, frame.qindex);
-        let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA;
+        let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA * self.weight;
         let Some(quick) = self.forward.quicker() else {
             return Ok(None);
         };
@@ -131,6 +147,7 @@ impl<T: Sample> Lean<'_, T> {
             },
             size,
             scouts: (0..size.0 * size.1).map(|_| OnceLock::new()).collect(),
+            back_scouts: (0..size.0 * size.1).map(|_| OnceLock::new()).collect(),
             cells: (0..size.0 * size.1).map(|_| RwLock::new(None)).collect(),
             recon: rows.map(strip).collect(),
             passed: tiles
@@ -147,6 +164,17 @@ impl<T: Sample> Lean<'_, T> {
         thread::scope(|scope| start(scope, &work, threads));
         if self.source.invalid() {
             return Err(INVALID);
+        }
+        field.clear(frame.mi_cols, frame.mi_rows);
+        for (at, cell) in hand.cells.iter().enumerate() {
+            let (r, c) = (at / size.1 * SB4, at % size.1 * SB4);
+            if let Ok(cell) = cell.read()
+                && let Some(cell) = cell.as_ref()
+            {
+                let rows = (r, (r + SB4).min(frame.mi_rows));
+                let cols = (c, (c + SB4).min(frame.mi_cols));
+                field.take(&cell.grid, rows, cols, self.moves.spans);
+            }
         }
         let plan = shared.0.into_inner().ok();
         Ok(plan.and_then(Plan::lanes).and_then(symbols::written))
@@ -179,6 +207,9 @@ impl<T: Sample> Jobs for Hand<'_, T> {
     fn filter(&self, job: usize) -> Option<()> {
         let parts = self.filters.as_ref().map_or(1, Filtering::parts);
         let (k, part) = (job / parts, job % parts);
+        if self.lean.bare {
+            return Some(());
+        }
         if let Some(filters) = self.filters.as_ref() {
             let grid = self.grid(filters.reads(k, part))?;
             filters.filter((k, part), &grid, &self.recon)?;
@@ -205,7 +236,24 @@ impl<T: Sample> Hand<'_, T> {
 
     /// The coarse search's vector for the superblock at row `i`, column `j` of superblocks.
     fn scout(&self, i: usize, j: usize) -> Option<Mv> {
-        let found = self.scouts.get(i * self.size.1 + j)?;
+        self.scout_in(&self.scouts, self.lean.coarse, (i, j))
+    }
+
+    /// [`Hand::scout`] in the frame shown after; zero without one.
+    fn scout_back(&self, i: usize, j: usize) -> Option<Mv> {
+        let back = self.lean.back.as_ref()?;
+        self.scout_in(&self.back_scouts, back.coarse, (i, j))
+    }
+
+    /// The vector of the superblock at row `i`, column `j` in the frame whose small copies
+    /// are `coarse`, kept in `scouts`.
+    fn scout_in(
+        &self,
+        scouts: &[OnceLock<Mv>],
+        coarse: &Coarse,
+        (i, j): (usize, usize),
+    ) -> Option<Mv> {
+        let found = scouts.get(i * self.size.1 + j)?;
         if let Some(&found) = found.get() {
             return Some(found);
         }
@@ -213,7 +261,7 @@ impl<T: Sample> Hand<'_, T> {
         let at = (j * 64, i * 64);
         // Found here even if another thread is finding it: both find the same, and
         // neither waits.
-        let mv = (self.lean.coarse).superblock_of(&square.means().eighth, at, REACH);
+        let mv = coarse.superblock_of(&square.means().eighth, at, REACH);
         Some(*found.get_or_init(|| mv))
     }
 
@@ -222,7 +270,27 @@ impl<T: Sample> Hand<'_, T> {
         let (tile, r) = self.top(t, k)?;
         let (lean, frame) = (self.lean, self.lean.frame);
         let source = lean.source.square(r / SB4, c / SB4)?;
-        let starts = beside(|i, j| self.scout(i, j), self.size, (r / SB4, c / SB4));
+        // A frame nothing predicts from starts from how its references' blocks moved,
+        // and looks on the small copies only where they say nothing.
+        let centre = (
+            (c * 4 + 32).min(frame.width - 1),
+            (r * 4 + 32).min(frame.height - 1),
+        );
+        let moved = lean.moves.towards(centre);
+        let scouted = !lean.leaf || moved.is_none() || crate::lean::knob("SC", 0) == 1;
+        let mut starts = match scouted {
+            true => beside(|i, j| self.scout(i, j), self.size, (r / SB4, c / SB4)),
+            false => Vec::new(),
+        };
+        let mut back_starts = match (lean.back, scouted) {
+            (Some(_), true) => beside(|i, j| self.scout_back(i, j), self.size, (r / SB4, c / SB4)),
+            _ => Vec::new(),
+        };
+        if let Some([first, second]) = moved {
+            let whole = |mv: Mv| [mv[0] & !7, mv[1] & !7];
+            starts.push(whole(first));
+            back_starts.push(whole(second));
+        }
         let mut cell = cell::Cell {
             tools: self.tools,
             dims: Dims {
@@ -235,11 +303,26 @@ impl<T: Sample> Hand<'_, T> {
             source,
             reference: lean.reference,
             coarse: lean.coarse,
+            back: lean.back,
+            moves: lean.moves,
             coefficients: lean.coefficients,
-            bounds: lean.effort.bounds(),
+            bounds: match lean.leaf {
+                true => {
+                    let k = |name, default| crate::lean::knob(name, default) as u64;
+                    crate::preset::Bounds {
+                        whole_64: k("W64", 8),
+                        whole: k("WH", 1),
+                        well: k("WELL", 6),
+                        enough: k("EN", 8),
+                        early: k("EARLY", 4),
+                        retry: k("RETRY", 3),
+                    }
+                }
+                false => lean.effort.bounds(),
+            },
             work,
         };
-        let (node, grid, again) = cell.search(r, c, &starts);
+        let (node, grid, again) = cell.search(r, c, [&starts, &back_starts]);
         let mut bands = self.recon.get(r / SB4)?.bands.write().ok()?;
         for (plane, (band, samples)) in bands.iter_mut().zip(&work.samples).enumerate() {
             let (sub, side) = (plane.min(1), 64 >> plane.min(1));

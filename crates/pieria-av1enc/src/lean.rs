@@ -7,6 +7,7 @@
 
 pub(crate) mod cdef;
 pub(crate) mod cell;
+pub(crate) mod field;
 pub(crate) mod motion;
 pub(crate) mod planes;
 pub(crate) mod predict;
@@ -16,3 +17,15 @@ pub(crate) mod trial;
 
 pub(crate) use planes::{Frame, Plane};
 pub(crate) use sample::Sample;
+
+#[allow(missing_docs, clippy::all)]
+pub(crate) fn knob(name: &str, default: i64) -> i64 {
+    static KNOBS: std::sync::OnceLock<std::collections::HashMap<String, i64>> =
+        std::sync::OnceLock::new();
+    let all = KNOBS.get_or_init(|| {
+        std::env::vars()
+            .filter_map(|(k, v)| Some((k.strip_prefix("K_")?.to_string(), v.parse().ok()?)))
+            .collect()
+    });
+    all.get(name).copied().unwrap_or(default)
+}

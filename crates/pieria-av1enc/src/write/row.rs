@@ -28,6 +28,8 @@ pub(crate) struct Below {
     contexts: [[Vec<u8>; 2]; 3],
     /// Which 4 × 4 blocks of the row's last [`ROWS_ABOVE`] rows were written as `NEWMV`.
     new_mvs: Vec<bool>,
+    /// Which 4 × 4 blocks of the row's last row were written in skip mode.
+    skip_modes: Vec<bool>,
 }
 
 impl Below {
@@ -40,6 +42,7 @@ impl Below {
                 [vec![0; n], vec![0; n]]
             }),
             new_mvs: vec![false; (tile.col_end - tile.col_start) * ROWS_ABOVE],
+            skip_modes: vec![false; tile.col_end - tile.col_start],
         }
     }
 }
@@ -103,6 +106,20 @@ impl<'a> TileWriter<'a, Tokens> {
         if self.rows.start - self.new_top() != ROWS_ABOVE {
             return;
         }
+        // Skip mode's context reads the row just above alone.
+        let last = (ROWS_ABOVE - 1) * across;
+        for (j, _) in above
+            .skip_modes
+            .iter()
+            .enumerate()
+            .take(to)
+            .skip(from)
+            .filter(|f| *f.1)
+        {
+            if let Some(flag) = self.skip_modes_mut().get_mut(last + j) {
+                *flag = true;
+            }
+        }
         for (i, line) in above.new_mvs.chunks(across.max(1)).enumerate() {
             for (j, _) in line.iter().enumerate().take(to).skip(from).filter(|f| *f.1) {
                 if let Some(flag) = self.new_mvs_mut().get_mut(i * across + j) {
@@ -126,10 +143,16 @@ impl<'a> TileWriter<'a, Tokens> {
                 }
             }
         }
+        let across = tile.col_end - tile.col_start;
+        let bottom = self.rows.start + SB4 - 1;
+        for col in c..(c + SB4).min(tile.col_end) {
+            if let Some(flag) = below.skip_modes.get_mut(col - tile.col_start) {
+                *flag = self.skip_moded(bottom, col);
+            }
+        }
         if self.new_mvs.is_empty() {
             return;
         }
-        let across = tile.col_end - tile.col_start;
         let first = self.rows.start + SB4 - ROWS_ABOVE;
         for (i, line) in below.new_mvs.chunks_mut(across.max(1)).enumerate() {
             let row = first + i;
