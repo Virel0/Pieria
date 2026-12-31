@@ -14,7 +14,7 @@ use crate::transform::{Row, inverse_1d};
 
 mod quick;
 
-pub(crate) use quick::{Differences, Quick, Steps};
+pub(crate) use quick::{Differences, Quick, Steps, turn};
 
 /// How large the single coefficients are that the bases are measured with: large enough that
 /// the inverse's rounding is lost in it.
@@ -27,6 +27,14 @@ pub(crate) struct Room {
     narrow: [Vec<f32>; 2],
     /// Levels turned about.
     turned: Vec<i32>,
+}
+
+impl Room {
+    /// The levels of the last block [`Quick::levels_of`] made, turned about: the level of
+    /// row `k`, column `x` at `x * rows + k`, for the rows it wrote.
+    pub(crate) fn turned(&self) -> &[i32] {
+        &self.turned
+    }
 }
 
 /// The 1D forward bases of every size and kind.

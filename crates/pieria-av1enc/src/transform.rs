@@ -3,7 +3,7 @@
 //! shifts and clamps. The decoder runs exactly these on the coefficients the encoder sends,
 //! so the encoder's reconstruction runs them too.
 
-mod lanes;
+pub(crate) mod lanes;
 
 use crate::tables::{COS128, TRANSFORM_ROW_SHIFT, tx_type};
 

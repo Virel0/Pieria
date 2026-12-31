@@ -12,6 +12,7 @@
 //! bits before a fifth is added). After it the values may wrap, and the result is thrown
 //! away, as the single transform's is.
 
+pub(crate) mod fused;
 mod narrow;
 
 use self::narrow::Narrow;

@@ -37,6 +37,11 @@ impl Quantizer {
         }
     }
 
+    /// The DC step, in the units of the coefficients.
+    pub(crate) fn dc(&self) -> i32 {
+        self.dc
+    }
+
     /// The AC step, in the units of the coefficients.
     pub(crate) fn ac(&self) -> i32 {
         self.ac

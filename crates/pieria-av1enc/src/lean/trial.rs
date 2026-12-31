@@ -6,6 +6,7 @@ use super::sample::{Rows, Sample, most};
 use crate::forward::{Differences, Quick, Steps};
 use crate::quant::{Quantizer, estimate_bits};
 use crate::tables::tx_type::DCT_DCT;
+use crate::transform::lanes::fused::{Dequant, Turned, inverse_onto};
 use crate::transform::{inverse_2d_alone, inverse_2d_first};
 
 /// What every trial of a frame works with.
@@ -97,6 +98,51 @@ pub(crate) fn error<T: Sample>(
     total
 }
 
+/// The reconstruction of the transform block `4 << tx` wide predicted as `pred` whose
+/// levels are `levels`, ending at `end` and all zero past their first `rows` rows, the
+/// last block the room's forward transform made, into `recon`; false, with `recon` of no
+/// use, if the inverse transform leaves the ranges 7.13.2 requires.
+fn inverse<T: Sample>(
+    tools: &Tools<'_>,
+    (tx, end, rows): (usize, usize, usize),
+    (levels, pred): (&[i32], &[T]),
+    recon: &mut [T],
+    room: &mut Room,
+) -> bool {
+    let w = 4usize << tx;
+    let n = w * w;
+    let (dc, ac) = (tools.quantizer.dc(), tools.quantizer.ac());
+    if end > 1 && tx > 0 {
+        let turned = Turned {
+            levels: room.forward.turned(),
+            held: rows,
+        };
+        return inverse_onto(turned, tx, Dequant { dc, ac }, pred, recon);
+    }
+    let dequant = room.dequant.get_mut(..n).unwrap_or(&mut []);
+    let inverse = room.inverse.get_mut(..n).unwrap_or(&mut []);
+    let inverted = match (end, levels.first()) {
+        // A block of one level, the first, takes two transforms of one row.
+        (1, Some(&first)) => {
+            let first = Dequant::of(first, dc, u32::from(tx >= 3));
+            inverse_2d_alone(first, tx, T::DEPTH, inverse)
+        }
+        _ => {
+            // Only the rows that hold levels are read, in eights.
+            let used = (rows.next_multiple_of(8) * w).min(n);
+            if let (Some(some), Some(into)) = (levels.get(..used), dequant.get_mut(..used)) {
+                tools.quantizer.dequantize(some, tx, into);
+            }
+            inverse_2d_first(dequant, (tx, rows), DCT_DCT, T::DEPTH, inverse)
+        }
+    };
+    let max = i32::from(most::<T>());
+    for ((r, &p), d) in recon.iter_mut().zip(pred).zip(&*inverse) {
+        *r = T::of((Into::<i32>::into(p) + d).clamp(0, max) as u16);
+    }
+    inverted
+}
+
 /// Codes the transform block `4 << tx` wide whose samples are `source` and whose
 /// prediction is `pred`, of which `shown` columns and rows lie in the frame: its levels
 /// into `levels`, which must hold zeros, and its reconstruction into `recon`, both by rows.
@@ -108,35 +154,17 @@ pub(crate) fn trial<T: Sample>(
     room: &mut Room,
 ) -> Tried {
     let w = 4usize << tx;
-    let n = w * w;
     let block = Block { source, pred };
     let made = (tools.quick).levels_of(&block, tx, &tools.steps, levels, &mut room.forward);
     let (mut end, rows) = (made.end, made.rows);
-    recon.copy_from_slice(pred.get(..recon.len()).unwrap_or(&[]));
-    if end > 0 {
-        let dequant = room.dequant.get_mut(..n).unwrap_or(&mut []);
-        let inverse = room.inverse.get_mut(..n).unwrap_or(&mut []);
-        // Only the rows that hold levels are read, in eights.
-        let used = (rows.next_multiple_of(8) * w).min(n);
-        if let (Some(some), Some(into)) = (levels.get(..used), dequant.get_mut(..used)) {
-            tools.quantizer.dequantize(some, tx, into);
-        }
-        // A block of one level, the first, takes two transforms of one row.
-        let inverted = match (end, dequant.first()) {
-            (1, Some(&first)) => inverse_2d_alone(first, tx, T::DEPTH, inverse),
-            _ => inverse_2d_first(dequant, (tx, rows), DCT_DCT, T::DEPTH, inverse),
-        };
-        if inverted {
-            let max = i32::from(most::<T>());
-            for (r, d) in recon.iter_mut().zip(&*inverse) {
-                *r = T::of((Into::<i32>::into(*r) + d).clamp(0, max) as u16);
-            }
-        } else {
-            // Coefficients whose inverse transform leaves the ranges 7.13.2 requires
-            // aren't sent: the block is coded without them, as its prediction.
-            levels.fill(0);
-            end = 0;
-        }
+    if end > 0 && !inverse(tools, (tx, end, rows), (levels, pred), recon, room) {
+        // Coefficients whose inverse transform leaves the ranges 7.13.2 requires aren't
+        // sent: the block is coded without them, as its prediction.
+        levels.fill(0);
+        end = 0;
+    }
+    if end == 0 {
+        recon.copy_from_slice(pred.get(..recon.len()).unwrap_or(&[]));
     }
     let distortion = error(recon, w, source, shown) as f64;
     Tried {
