@@ -98,6 +98,8 @@ pub(crate) struct Hls<'a> {
     open: Option<(usize, i64)>,
     /// Its temporary file, removed if the run stops before the segment is whole.
     leftovers: Leftovers,
+    /// The number of the last segment asked for.
+    last: usize,
 }
 
 enum Muxer {
@@ -117,6 +119,7 @@ impl<'a> Hls<'a> {
         Ok(Self {
             dir,
             out: Segments::new(dir, first, starts_ns, CLOCK, fmp4),
+            last: (first + starts_ns.len()).saturating_sub(1),
             offset_ns,
             video: None,
             audio: None,
@@ -222,7 +225,10 @@ impl Output for Hls<'_> {
         }
         self.open = None;
         let length = seconds(segment.end_ns.saturating_sub(start));
-        self.out.end(segment.number, &bytes, length)?;
+        match segment.number == self.last {
+            true => self.out.end_last(segment.number, &bytes, length)?,
+            false => self.out.end(segment.number, &bytes, length)?,
+        }
         self.leftovers.forget(&part);
         Ok(())
     }

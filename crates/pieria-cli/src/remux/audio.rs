@@ -62,7 +62,7 @@ pub(super) fn copy(
         None => ts.finish(),
     };
     let last = last.map_err(failure)?;
-    end(&mut out, &last)?;
+    out.end_last(last.segment, last.bytes, length(&last))?;
     out.finish()?;
     cut.tell(source, file, limits);
     Ok(())
@@ -100,6 +100,10 @@ fn write(out: &mut Output<'_>, step: &Step<'_>) -> Result<(), Failure> {
 }
 
 fn end(out: &mut Output<'_>, ended: &Ended<'_>) -> Result<(), Failure> {
-    let length = seconds(rescale_ns_back(ended.length, CLOCK));
-    out.end(ended.segment, ended.bytes, length)
+    out.end(ended.segment, ended.bytes, length(ended))
+}
+
+/// How long an ended segment is, in seconds.
+fn length(ended: &Ended<'_>) -> f64 {
+    seconds(rescale_ns_back(ended.length, CLOCK))
 }
