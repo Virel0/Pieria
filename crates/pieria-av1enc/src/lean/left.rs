@@ -134,7 +134,8 @@ mod tests {
             area: 256,
             error: 0.0,
         };
-        let ask = |y: f64, u: f64, v: f64| tried(&[of(0, y), of(1, u), of(1, v)], [&q[0], &q[1]], 1.0);
+        let ask =
+            |y: f64, u: f64, v: f64| tried(&[of(0, y), of(1, u), of(1, v)], [&q[0], &q[1]], 1.0);
         assert_eq!(ask(4.4, 1.9, 1.9), None);
         assert_eq!(ask(4.7, 1.9, 1.9), Some([true, false, false]));
         assert_eq!(ask(2.9, 2.2, 1.9), Some([false, true, false]));

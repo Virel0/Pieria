@@ -123,7 +123,8 @@ impl<T: Sample> Search<'_, '_, T> {
             return skipped;
         }
         let quantizers = [&self.cell.tools.luma.0, &self.cell.tools.chroma.0];
-        let Some([try_y, try_u, try_v]) = left::tried(&leaves, quantizers, self.cell.bounds.spare) else {
+        let Some([try_y, try_u, try_v]) = left::tried(&leaves, quantizers, self.cell.bounds.spare)
+        else {
             return skipped;
         };
         // No trial costs less than nothing, so once those made cost what going without

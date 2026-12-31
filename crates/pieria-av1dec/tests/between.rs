@@ -176,7 +176,7 @@ fn pictures_that_hardly_change_fill_groups_of_four_and_eight() {
     // A group's first unit holds its last frame, those between that others predict from,
     // and the first picture's own: three frames in a group of 4, four in one of 8.
     for (between, depth) in [(4, 8), (8, 8), (8, 10)] {
-        let units = check(((200, 136), depth, (40, QUALITY), 2, between), 60, &[]);
+        let units = check(((200, 136), depth, (20, QUALITY), 2, between), 60, &[]);
         let most = units.iter().map(frames_in).max().unwrap();
         assert_eq!(
             most,
