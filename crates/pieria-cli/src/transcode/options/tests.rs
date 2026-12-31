@@ -98,6 +98,36 @@ fn a_quality_is_the_processors_h265_encoders_alone() {
 }
 
 #[test]
+fn a_speed_is_the_processors_h265_encoders_at_a_bit_rate() {
+    let base = "in.mkv out.mkv --video 0 --format mkv --speed";
+    let live = |rest: &str| {
+        let o = options(&args(&format!("{base} {rest}")));
+        o.map(|o| o.encoder.quality_level == LIVE)
+    };
+    assert_eq!(
+        live("live --codec h265 --encoder cpu --bitrate 4M"),
+        Some(true)
+    );
+    assert_eq!(live("usual --codec h265 --encoder cpu"), Some(false));
+    // A driver's level isn't taken for it.
+    assert_eq!(
+        live("usual --codec h265 --encoder cpu --bitrate 4M --quality-level 1"),
+        Some(false)
+    );
+    for wrong in [
+        "live --codec h265 --bitrate 4M",
+        "live --codec h265 --encoder nvenc --bitrate 4M",
+        "live --codec h264 --encoder cpu --bitrate 4M",
+        "live --codec h265 --encoder cpu",
+        "live --codec h265 --encoder cpu --qp 20",
+        "live --codec h265 --encoder cpu --quality 20",
+        "fast --codec h265 --encoder cpu --bitrate 4M",
+    ] {
+        assert_eq!(live(wrong), None, "{wrong}");
+    }
+}
+
+#[test]
 fn burns_subtitles_in_with_their_stream_and_fonts() {
     let o = options(&args(&format!(
         "{BASE} --subtitles in.mkv --subtitle-stream 3 --fonts /path/to/fonts"

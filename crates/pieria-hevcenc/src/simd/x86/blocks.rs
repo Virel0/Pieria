@@ -10,6 +10,7 @@ use std::arch::x86_64::{
 
 use super::{total, turned};
 use crate::pixels::Lines;
+use crate::simd::rows::Rows;
 
 /// Eight bytes as 16-bit numbers.
 #[inline]
@@ -78,6 +79,23 @@ pub(super) fn left_words(source: Lines<'_, u16>, means: [Lines<'_, u16>; 2], n: 
 #[target_feature(enable = "sse4.1")]
 fn left<S: Copy>(
     source: Lines<'_, S>,
+    means: [Lines<'_, u16>; 2],
+    n: usize,
+    sample: impl Fn(&[S; 8]) -> __m128i,
+) -> [u32; 2] {
+    match n {
+        16 => left_by::<S, 16>(source, means, n, sample),
+        32 => left_by::<S, 32>(source, means, n, sample),
+        64 => left_by::<S, 64>(source, means, n, sample),
+        _ => left_by::<S, 8>(source, means, n, sample),
+    }
+}
+
+/// The same by bands of eight rows of `W` samples.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn left_by<S: Copy, const W: usize>(
+    source: Lines<'_, S>,
     [a, b]: [Lines<'_, u16>; 2],
     n: usize,
     sample: impl Fn(&[S; 8]) -> __m128i,
@@ -85,17 +103,30 @@ fn left<S: Copy>(
     let one = a.same(b);
     let (mut sum, mut most) = (0, 0);
     for y in (0..n).step_by(8) {
-        let (source, a) = (source.eight(y, n), a.eight(y, n));
-        let b = if one { a } else { b.eight(y, n) };
-        for x in 0..n / 8 {
-            let mut lines = [_mm_setzero_si128(); 8];
-            for (to, (source, (a, b))) in lines.iter_mut().zip(source.iter().zip(a.iter().zip(&b)))
-            {
-                if let (Some(source), Some(a), Some(b)) = (source.get(x), a.get(x), b.get(x)) {
-                    *to = _mm_sub_epi16(sample(source), _mm_avg_epu16(words(a), words(b)));
-                }
-            }
-            let part = hadamard(lines);
+        let rows = (
+            Rows::<_, W, 8>::of(source, [0, y]),
+            Rows::<_, W, 8>::of(a, [0, y]),
+            Rows::<_, W, 8>::of(b, [0, y]),
+        );
+        let (Some(source), Some(a), Some(b)) = rows else {
+            continue;
+        };
+        for x in 0..W / 8 {
+            let part = |rows: &Rows<'_, u16, W, 8>, k| {
+                let part = rows.row(k).as_chunks().0.get(x);
+                part.map_or(_mm_setzero_si128(), |part| words(part))
+            };
+            let less = |k, mean| {
+                let source = source.row(k).as_chunks().0.get(x);
+                source.map_or(mean, |source| _mm_sub_epi16(sample(source), mean))
+            };
+            let part = if one {
+                hadamard(std::array::from_fn(|k| less(k, part(&a, k))))
+            } else {
+                hadamard(std::array::from_fn(|k| {
+                    less(k, _mm_avg_epu16(part(&a, k), part(&b, k)))
+                }))
+            };
             sum += part;
             most = most.max(part);
         }
@@ -148,22 +179,32 @@ fn sad_by<const N: usize>(
     most: u64,
     line: impl Fn(&[u8; N], &[u8; N]) -> __m128i,
 ) -> u32 {
-    let mut lines = a.iter().zip(b.iter()).take(high);
     let mut sum = 0;
-    loop {
-        let mut eight = _mm_setzero_si128();
-        let mut count = 0;
-        for (a, b) in lines.by_ref().take(8) {
-            if let (Some(a), Some(b)) = (a.first_chunk(), b.first_chunk()) {
-                eight = _mm_add_epi64(eight, line(a, b));
+    let mut y = 0;
+    while y < high {
+        let mut some = _mm_setzero_si128();
+        let eight = (
+            Rows::<_, N, 8>::of(a, [0, y]),
+            Rows::<_, N, 8>::of(b, [0, y]),
+        );
+        if let (8.., (Some(a), Some(b))) = (high - y, eight) {
+            for k in 0..8 {
+                some = _mm_add_epi64(some, line(a.row(k), b.row(k)));
             }
-            count += 1;
+        } else {
+            for (a, b) in a.iter().zip(b.iter()).take(high).skip(y).take(8) {
+                if let (Some(a), Some(b)) = (a.first_chunk(), b.first_chunk()) {
+                    some = _mm_add_epi64(some, line(a, b));
+                }
+            }
         }
-        sum += halves(eight);
-        if count < 8 || u64::from(sum) > most {
-            return sum;
+        sum += halves(some);
+        y += 8;
+        if u64::from(sum) > most {
+            break;
         }
     }
+    sum
 }
 
 /// [`crate::pixels::squares_twin`] of bytes, for blocks of multiples of 8.

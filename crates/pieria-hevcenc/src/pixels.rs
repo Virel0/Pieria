@@ -27,19 +27,6 @@ impl<'a, T> Lines<'a, T> {
         self.data.chunks(self.stride)
     }
 
-    /// The first `n` samples of each of the eight lines from line `y` on, by eights: none of a
-    /// line that isn't there.
-    #[cfg(target_arch = "x86_64")]
-    #[inline(always)]
-    pub(crate) fn eight(self, y: usize, n: usize) -> [&'a [[T; 8]]; 8] {
-        let mut rest = self.data.get(y * self.stride..).unwrap_or_default();
-        std::array::from_fn(|_| {
-            let line = rest.get(..n).unwrap_or_default();
-            rest = rest.get(self.stride..).unwrap_or_default();
-            line.as_chunks().0
-        })
-    }
-
     /// Whether these are the lines of `other`: the very same ones, not just alike.
     #[inline(always)]
     pub(crate) fn same(self, other: Self) -> bool {

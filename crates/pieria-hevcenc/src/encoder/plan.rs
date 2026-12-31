@@ -30,6 +30,18 @@ pub(super) fn ahead(thorough: bool) -> usize {
     if thorough { AHEAD_THOROUGH } else { AHEAD }
 }
 
+/// In a live stream units under 32 are left out of a picture where the one before predicts more
+/// than so many of its blocks of 16 worse than by [`FAR`] quantiser's steps, squared and at half
+/// size: how many hundredths at least, and how many tenths of one fewer than all each step of haste
+/// takes off.
+const CROWDED: u64 = 10;
+const LESS: u64 = 27;
+const FAR: f64 = 16.0;
+
+/// How many hundredths of what a prediction from the samples around it leaves one from the picture
+/// before must leave of a block for the first to be tried in a live stream.
+const OWN: u64 = 60;
+
 /// A B picture others aren't predicted from.
 const B: Role = Role::B { reference: false };
 
@@ -240,6 +252,15 @@ impl<T: Sample> Core<'_, T> {
             picture.costs = waiting.look.shares(&self.shape, picture.header.key);
             picture.steps = all.steps(&waiting.look);
             picture.fine = all.fine(&waiting.look, !self.shape.thorough);
+        }
+        if self.shape.live {
+            // A quantiser's step, squared.
+            let step = 2f64.powf((f64::from(picture.header.qp) - 4.0) / 3.0);
+            let share = 100u64
+                .saturating_sub(LESS * self.shape.haste / 10)
+                .max(CROWDED);
+            picture.crowded = waiting.look.crowded(share, FAR * step);
+            picture.own = waiting.look.own(OWN);
         }
         let picture = Arc::new(picture);
         self.coding.push_back(Arc::clone(&picture));

@@ -38,11 +38,22 @@ impl<T: Sample> Coding<'_, T> {
     /// leaves, after a Hadamard transform. The prediction stays in
     /// the list's own scratch.
     pub(super) fn left_by(&mut self, at: [usize; 2], n: usize, list: usize, mv: Mv) -> u32 {
+        self.left_and_worst(at, n, list, mv)[0]
+    }
+
+    /// The same, and what its worst 8x8 leaves.
+    pub(super) fn left_and_worst(
+        &mut self,
+        at: [usize; 2],
+        n: usize,
+        list: usize,
+        mv: Mv,
+    ) -> [u32; 2] {
         let depth = self.pic.shape.depth;
         let (Some(reference), Some(source)) =
             (self.refs.get(list).copied().flatten(), self.pic.sought())
         else {
-            return u32::MAX;
+            return [u32::MAX; 2];
         };
         let from = From {
             reference,
@@ -51,12 +62,12 @@ impl<T: Sample> Coding<'_, T> {
         };
         let s = &mut self.row.scratch;
         let Some(fine) = s.fine.get_mut(list) else {
-            return u32::MAX;
+            return [u32::MAX; 2];
         };
         from.predict(at, mv, [n, n], &mut s.lines, fine);
         one(fine, depth, s.block.get_mut(..n * n).unwrap_or_default());
         let block = Lines::from(&s.block, n, [0; 2]);
-        left(source.block(at), [block; 2], n)[0]
+        left(source.block(at), [block; 2], n)
     }
 
     /// A vector into list `list` for the block of `n` samples at `at`. Units of 32 and 64 are

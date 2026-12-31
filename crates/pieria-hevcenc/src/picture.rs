@@ -9,7 +9,7 @@ use crate::cu::Mv;
 use crate::finish::Finish;
 use crate::inter::Reference;
 use crate::mvpred::Lists;
-use crate::params::{Header, Shape};
+use crate::params::{Header, Kind, Shape};
 use crate::plane::{Plane, Source, Strip};
 use crate::row::{Below, Row};
 use crate::sample::Sample;
@@ -56,6 +56,11 @@ pub(crate) struct Picture<T> {
     pub(crate) sought: Option<Plane<T>>,
     /// The vectors into each list to start searching from, for each block of 16, if there are any.
     pub(crate) starts: [Vec<Mv>; 2],
+    /// Whether each block of 16 may be coded from the samples around it, in a live stream.
+    pub(crate) own: Vec<bool>,
+    /// Whether, in a live stream, much of it is predicted from the one before so badly that bits
+    /// go there whatever is tried.
+    pub(crate) crowded: bool,
     /// How much coarser each block of 16 is coded, in 64ths of a step.
     pub(crate) fine: Vec<i16>,
     /// For each row of coding tree blocks, what the look ahead has its first ones cost
@@ -93,6 +98,8 @@ impl<T: Sample> Picture<T> {
             expected: 0,
             steps: Vec::new(),
             fine: Vec::new(),
+            own: Vec::new(),
+            crowded: false,
             starts: [Vec::new(), Vec::new()],
             tone: None,
             sought: None,
@@ -116,6 +123,11 @@ impl<T: Sample> Picture<T> {
     /// The picture's quantiser as its blocks have theirs, with [`Shape::offset`].
     pub(crate) fn qp(&self) -> u8 {
         self.header.qp.saturating_add_unsigned(self.shape.offset()) as u8
+    }
+
+    /// Whether the picture has sample adaptive offsets: of a live stream's, no B picture does.
+    pub(crate) fn offsets(&self) -> bool {
+        self.header.offset() && !(self.shape.live && self.header.kind == Kind::B)
     }
 
     /// The picture as one to predict from.
@@ -159,7 +171,7 @@ impl<T: Sample> Picture<T> {
             .iter()
             .map(|row| row.bytes.get().cloned().unwrap_or_default())
             .collect();
-        self.header.slice(&rows, out);
+        self.header.slice_with(&rows, self.offsets(), out);
     }
 
     /// The picture as decoders reconstruct it, as NV12 or P010 at the size shown, once it is

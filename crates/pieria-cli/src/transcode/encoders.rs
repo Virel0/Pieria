@@ -71,6 +71,9 @@ impl Choice {
     }
 }
 
+/// The [`Wanted::quality_level`] of pictures made as fast as they are played.
+pub(crate) const LIVE: u32 = 1;
+
 /// What the encoder is asked for, beside the pictures' size and rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Wanted {
@@ -81,7 +84,8 @@ pub(crate) struct Wanted {
     pub(crate) rate_control: Option<RateControl>,
     /// `--quality`, which goes before `rate_control`: only the processor's H.265 encoder has it.
     pub(crate) quality: Option<u8>,
-    /// Vulkan's or VA-API's quality level.
+    /// Vulkan's or VA-API's quality level, or for the processor's H.265 encoder [`LIVE`] where
+    /// `--speed live` asks for it.
     pub(crate) quality_level: u32,
     /// NVENC's preset, 1 to 7.
     pub(crate) preset: u8,

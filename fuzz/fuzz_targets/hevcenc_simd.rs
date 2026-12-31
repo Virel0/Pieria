@@ -3,7 +3,7 @@
 //! differences of two lines of any length, the forward transform along the lines of blocks of 4
 //! to 32 at any rounding, a residual's levels at any quantiser, the way back from any levels,
 //! what predictions leave of blocks, the sample adaptive offset of lines, turning blocks,
-//! squared differences, levels in a scan's order, and
+//! squared differences, what the look ahead asks of blocks, levels in a scan's order, and
 //! interpolation of blocks of any width up to 66 with each filter of the specification, across,
 //! down, and down again of any numbers.
 
@@ -174,6 +174,10 @@ fuzz_target!(|data: &[u8]| {
             let a: Vec<u8> = (0..how).map(|_| sample()).collect();
             let b: Vec<u8> = (0..how.rotate_left(3)).map(|_| sample()).collect();
             same(|at| kernels::apart(at, &a, &b));
+            // And what the look ahead asks of blocks, in lines of 10 bytes and more.
+            let strides = [how & 15, how >> 4].map(|more| 10 + usize::from(more));
+            let [a, b] = strides.map(|s| (0..9 * s + 10).map(|_| sample()).collect::<Vec<u8>>());
+            same(|at| kernels::looked(at, [&a, &b], strides));
         }
         2 => {
             let (width, height) = (1 + usize::from(how) % 66, 1 + usize::from(what >> 2) % 18);

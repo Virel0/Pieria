@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use pieria_gpu::encode::RateControl;
 
 use super::audio;
-use super::encoders::{Choice, VideoCodec, Wanted as EncoderWanted};
+use super::encoders::{Choice, LIVE, VideoCodec, Wanted as EncoderWanted};
 use crate::convert::mixing;
 use crate::gpu_decode::Api;
 use crate::gpu_decode::process::Wanted as Processing;
@@ -94,6 +94,7 @@ struct Given {
     codec: Option<VideoCodec>,
     qp: Option<u8>,
     quality: Option<u8>,
+    live: Option<bool>,
     bitrate: Option<u64>,
     cbr: Option<bool>,
     choice: Option<Choice>,
@@ -173,6 +174,7 @@ fn take(o: &mut Options, g: &mut Given, flag: &str, value: &OsString) -> Option<
         "--codec" => g.codec = Some(codec(value)?),
         "--qp" => g.qp = Some(value.parse().ok()?),
         "--quality" => g.quality = Some(value.parse().ok().filter(|q| *q <= 51)?),
+        "--speed" => g.live = Some(live(value)?),
         "--bitrate" => g.bitrate = Some(bits_per_second(value)?),
         "--rate-control" => g.cbr = Some(cbr(value)?),
         "--encoder" => g.choice = Some(Choice::named(value)?),
@@ -239,15 +241,27 @@ fn finish(mut o: Options, g: Given) -> Option<Options> {
         (None, None, None) => Some(RateControl::ConstantQp(DEFAULT_QP)),
     };
     o.encoder.choice = g.choice.unwrap_or(Choice::Auto);
-    // A constant quality is the processor's H.265 encoder's alone, named: `auto` would take a GPU's.
-    if g.quality.is_some() {
-        let its = (o.encoder.codec, o.encoder.choice) == (VideoCodec::H265, Choice::Cpu);
-        if !its || g.qp.is_some() || g.bitrate.is_some() {
-            return None;
-        }
-        o.encoder.quality = g.quality;
+    // A constant quality and a speed are the processor's H.265 encoder's alone, named: `auto` would
+    // take a GPU's.
+    let its = (o.encoder.codec, o.encoder.choice) == (VideoCodec::H265, Choice::Cpu);
+    if (g.quality.is_some() || g.live.is_some()) && !its {
+        return None;
     }
-    o.encoder.quality_level = g.quality_level;
+    if g.quality.is_some() && (g.qp.is_some() || g.bitrate.is_some()) {
+        return None;
+    }
+    o.encoder.quality = g.quality;
+    // What is played as it is made is held to a bit rate.
+    let live = g.live.unwrap_or(false);
+    if live && g.bitrate.is_none() {
+        return None;
+    }
+    // The processor's H.265 encoder has no quality levels but the one its speed stands for.
+    o.encoder.quality_level = match (its, live) {
+        (true, true) => LIVE,
+        (true, false) => 0,
+        (false, _) => g.quality_level,
+    };
     o.encoder.preset = g.preset.unwrap_or(DEFAULT_PRESET);
     o.encoder.device = g.device;
     if o.depth == Some(10) && o.encoder.codec == VideoCodec::H264 {
@@ -321,6 +335,14 @@ fn cbr(value: &str) -> Option<bool> {
     match value {
         "cbr" => Some(true),
         "vbr" => Some(false),
+        _ => None,
+    }
+}
+
+fn live(value: &str) -> Option<bool> {
+    match value {
+        "usual" => Some(false),
+        "live" => Some(true),
         _ => None,
     }
 }

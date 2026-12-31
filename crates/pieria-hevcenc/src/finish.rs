@@ -76,7 +76,7 @@ impl<T: Sample> Finish<T> {
         let mut offsets: Vec<Offsets> = Vec::with_capacity(columns);
         let mut bytes = None;
         for column in 0..columns {
-            if pic.header.offset() {
+            if pic.offsets() {
                 let near = [offsets.last().copied(), self.offsets.get(column).copied()];
                 let contexts = coder.contexts;
                 let qp = row.quantised.get(column).copied().unwrap_or(pic.qp());

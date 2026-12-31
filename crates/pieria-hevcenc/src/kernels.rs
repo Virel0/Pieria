@@ -129,6 +129,27 @@ pub fn sad_deep(
     simd::sad_deep(at.0, a, b, size, most)
 }
 
+/// What the look ahead asks of the blocks of 8x8 bytes that `a` and `b` start with, in lines of
+/// `strides`: their absolute differences, their squared ones, those of `a` to the places half a
+/// sample from the middle of the 10x10 that `b` starts with, and `a`'s sums.
+pub fn looked(at: Set, [a, b]: [&[u8]; 2], strides: [usize; 2]) -> (u32, u32, [u32; 8], [u32; 2]) {
+    let a = pixels::Lines {
+        data: a,
+        stride: strides[0],
+    };
+    let b = pixels::Lines {
+        data: b,
+        stride: strides[1],
+    };
+    let (sum, squares) = (simd::sad8(at.0, a, b), simd::squares8(at.0, a, b));
+    (
+        sum,
+        squares,
+        simd::near8(at.0, a, b),
+        simd::spread8(at.0, a),
+    )
+}
+
 /// How many samples of `line`, up to 64, there are in each category of the sample adaptive
 /// offset, and how much `source` is above them, given their neighbours on two sides.
 pub fn sorted(at: Set, source: &[u8], line: &[u8], sides: [&[u8]; 2]) -> [[i32; 2]; 4] {

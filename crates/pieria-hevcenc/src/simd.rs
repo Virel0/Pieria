@@ -6,7 +6,7 @@
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
 //! checking at run time that the processor has them, loads of whole arrays, and the rows of a
-//! block where they lie, checked once (`aarch64/rows.rs`). The functions take arrays, slices and
+//! block where they lie, checked once (`simd/rows.rs`). The functions take arrays, slices and
 //! integers, never pointers.
 //!
 //! - **Hadamard sums** ([`hadamard`]) of 8x8 differences of samples, in 16-bit lanes, a line to
@@ -23,6 +23,9 @@
 //! - **Lines for columns** ([`turn`]) of a square block, eight by eight.
 //! - **Squared differences** of bytes ([`squares`]) and, on aarch64, of samples of 10 bits
 //!   ([`squares_deep`]).
+//! - **What the look ahead asks** of blocks of 8x8 bytes, on x86-64: absolute differences
+//!   ([`sad8`]), squared ones ([`squares8`]), those to places half a sample off ([`near8`]), and
+//!   sums of samples and of their squares ([`spread8`]).
 //! - **Levels in the scan's order** ([`gathered`]), a sub-block at a time.
 //! - **Interpolation** of whole blocks of samples of 8 bits, across ([`across`]) and down
 //!   ([`down`]), and of 10 ([`across_deep`], [`down_deep`]), and down again ([`down_again`]) of
@@ -30,12 +33,14 @@
 
 use crate::pixels::Lines;
 use crate::transform::{Scale, Step};
-use crate::{inter, pixels, sao, scan, transform};
+use crate::{inter, look, pixels, sao, scan, transform};
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
 #[cfg(target_arch = "aarch64")]
 use aarch64 as vector;
+#[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+mod rows;
 #[cfg(target_arch = "x86_64")]
 mod x86;
 #[cfg(target_arch = "x86_64")]
@@ -163,6 +168,46 @@ pub(crate) fn sad(
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector if matches!(size[0], 8 | 16 | 32 | 64) => vector::sad(a, b, size, most),
         _ => pixels::sad_twin(a, b, size, most),
+    }
+}
+
+/// [`look::sad_twin`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn sad8(at: Level, a: Lines<'_, u8>, b: Lines<'_, u8>) -> u32 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::sad8(a, b),
+        _ => look::sad_twin(a, b),
+    }
+}
+
+/// [`look::squares_twin`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn squares8(at: Level, a: Lines<'_, u8>, b: Lines<'_, u8>) -> u32 {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::squares8(a, b),
+        _ => look::squares_twin(a, b),
+    }
+}
+
+/// [`look::near_twin`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn near8(at: Level, block: Lines<'_, u8>, around: Lines<'_, u8>) -> [u32; 8] {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::near8(block, around),
+        _ => look::near_twin(block, around),
+    }
+}
+
+/// [`look::spread_twin`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn spread8(at: Level, block: Lines<'_, u8>) -> [u32; 2] {
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        Kind::Vector => vector::spread8(block),
+        _ => look::spread_twin(block),
     }
 }
 

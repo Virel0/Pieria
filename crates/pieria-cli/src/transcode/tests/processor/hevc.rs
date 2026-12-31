@@ -168,6 +168,28 @@ fn a_finer_quality_is_a_larger_file_nearer_the_source() {
     }
 }
 
+#[test]
+fn a_live_speed_is_another_stream_of_the_same_pictures() {
+    for (input, depth) in [(PYRAMID, 8), (TEN, 10)] {
+        let source = pictures(Path::new(&file(input)));
+        let of = |speed: &str| {
+            let extra = format!("--codec h265 --format mkv --bitrate 400k --speed {speed}");
+            let (out, done) = run(&format!("h265-speed-{speed}"), input, &extra);
+            done.unwrap();
+            let got = pictures(&out);
+            let _ = std::fs::remove_file(out);
+            got
+        };
+        let (usual, live) = (of("usual"), of("live"));
+        assert_eq!([usual.len(), live.len()], [source.len(); 2]);
+        assert!(usual != live);
+        for (got, given) in live.iter().zip(&source) {
+            let lost = apart(&got.1, &given.1, depth);
+            assert!(lost < 100.0, "{input}: {lost}");
+        }
+    }
+}
+
 /// The mean square of the differences between two pictures of `depth` bits, in steps of 8 bits.
 fn apart(a: &[u8], b: &[u8], depth: u8) -> f64 {
     if depth == 8 {

@@ -148,7 +148,9 @@ and encodes a video stream on the GPU and converts an audio stream to AAC, into 
 starting at `--starts` (`docs/decisions/transcode.md`), and prints one line of JSON: the
 decoder's and encoder's interfaces and devices, the codec and format, the pictures' size and
 depth, and `segments`, `pictures`, `video_bytes`, `audio_frames` and `wall_seconds`. With
-`--format mp4|mkv` it writes one file instead, OUT, and takes no `--starts`.
+`--format mp4|mkv` it writes one file instead, OUT, and takes no `--starts`. `--speed live` has the
+processor's H.265 encoder keep up with playing, with `--encoder cpu` and a `--bitrate`; `usual` is
+the default.
 
 Why: Melete starts Pieria as a separate process, as it does ffmpeg, so a crash or a hostile file
 can't take the server down, and it needs to tell from the status alone whether to fall back to
