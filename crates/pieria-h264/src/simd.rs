@@ -72,8 +72,8 @@ pub(crate) use along::{chroma_along, chroma_along_twin, luma_along, luma_along_t
 pub(crate) use block::{copy, copy_twin, lift, lift_twin, put, put_mean, put_mean_twin, put_twin};
 pub(crate) use block::{copy_of, lift_of, mean, mean_of, put_mean_of, put_of};
 pub(crate) use filters::{
-    average, chroma_bilinear, chroma_pair, luma_centre, luma_horizontal, luma_quarter,
-    luma_vertical,
+    average, chroma_bilinear, chroma_pair, chroma_put, luma_centre, luma_horizontal, luma_put,
+    luma_quarter, luma_vertical,
 };
 pub(crate) use weighted::{Mix, put_mixed, put_mixed_twin, put_mixed_twin_of};
 

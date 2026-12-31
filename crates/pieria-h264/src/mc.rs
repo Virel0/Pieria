@@ -141,6 +141,9 @@ fn fetch<S: Kept>(
                     y as isize + (f.mv[1] >> 2) as isize,
                 );
                 done[0] = straight(dy, la, held(py, size.0), size, from);
+            } else if to.luma {
+                let to = (&mut dy[..], la.at, la.stride);
+                done[0] = interp::luma_put(held(py, size.0), size, (x, y), f.mv, (w, h), to, l);
             }
             if f.mvc[0] & 7 == 0 && f.mvc[1] & 7 == 0 {
                 let from = (
@@ -149,6 +152,11 @@ fn fetch<S: Kept>(
                 );
                 done[1] = to.chroma[0] && straight(dcb, ca, held(pcb, cw), (cw, ch), from);
                 done[2] = to.chroma[1] && straight(dcr, ca, held(pcr, cw), (cw, ch), from);
+            } else if to.chroma == [true; 2] {
+                let planes = [held(pcb, cw), held(pcr, cw)];
+                let to = ([&mut dcb[..], &mut dcr[..]], ca.at, ca.stride);
+                done[1] = interp::chroma_put(planes, (cw, ch), at, f.mvc, csize, to);
+                done[2] = done[1];
             }
         }
         made[0] = done[0] || interp::luma_held(held(py, size.0), size, (x, y), f.mv, (w, h), l);

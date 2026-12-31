@@ -234,6 +234,79 @@ pub fn chroma_pair(
     [vector, scalar]
 }
 
+/// `block`, whose rows of `w` samples are `pitch` apart, written over `h` rows of `plane` from
+/// `at.0`, `at.1` apart, all of which lie in it.
+fn over(
+    plane: &[u8],
+    at: (usize, usize),
+    (block, pitch): (&[u8], usize),
+    (w, h): (usize, usize),
+) -> Vec<u8> {
+    let mut plane = plane.to_vec();
+    for (i, row) in block.chunks(pitch).take(h).enumerate() {
+        let to = plane.iter_mut().skip(at.0 + i * at.1);
+        for (d, &s) in to.zip(row).take(w) {
+            *d = s;
+        }
+    }
+    plane
+}
+
+/// The luma prediction of a block as for [`luma`] at `fractions` quarters of a sample, not both
+/// 0, written straight over the rows of `plane` from `at.0`, `at.1` apart: whether the vector
+/// units did, the plane they left, and the plane the twin's prediction leaves, untouched where
+/// they didn't.
+pub fn luma_put(
+    plane: &[u8],
+    at: (usize, usize),
+    (win, tight): (&LumaWindow, bool),
+    fractions: (i32, i32),
+    (w, h): (usize, usize),
+) -> (bool, [Vec<u8>; 2]) {
+    use crate::mc::interp;
+    let src = source(win, (h + 5, w + 5), tight);
+    let mut vector = plane.to_vec();
+    let to = (&mut vector[..], at.0, at.1);
+    let done = simd::luma_put(src, fractions, (w, h), to, &mut [0; 256]);
+    if !done {
+        return (done, [vector, plane.to_vec()]);
+    }
+    let mut block = [0; 256];
+    match fractions {
+        (2, 0) => interp::horizontal_twin(src, 2, (w, h), &mut block),
+        (0, 2) => interp::vertical_twin(src, 2, (w, h), &mut block),
+        (2, 2) => interp::centre_twin(src, (w, h), &mut block),
+        _ => interp::quarter_twin(src, fractions, (w, h), &mut block),
+    }
+    (done, [vector, over(plane, at, (&block, 16), (w, h))])
+}
+
+/// Both chroma components' predictions of a block as for [`chroma_pair`], written straight over
+/// the rows of the planes `cb` and `cr`, as [`luma_put`] writes luma: what it gives, for each.
+pub fn chroma_put(
+    planes: [&[u8]; 2],
+    at: (usize, usize),
+    (wins, tight): ([&ChromaWindow; 2], bool),
+    eighths: (u16, u16),
+    (w, h): (usize, usize),
+) -> (bool, [[Vec<u8>; 2]; 2]) {
+    use crate::mc::interp;
+    let srcs = wins.map(|win| source(win, (h + 1, w + 1), tight));
+    let mut vector = planes.map(<[u8]>::to_vec);
+    let [cb, cr] = &mut vector;
+    let done = simd::chroma_put(srcs, eighths, (w, h), [cb, cr], at);
+    let twin = |plane: &[u8], src| {
+        if !done {
+            return plane.to_vec();
+        }
+        let mut block = [0; 64];
+        interp::chroma_twin(src, interp::weights(eighths), (w, h), &mut block);
+        over(plane, at, (&block, 8), (w, h))
+    };
+    let ([cb, cr], [from_cb, from_cr]) = (planes, srcs);
+    (done, [vector, [twin(cb, from_cb), twin(cr, from_cr)]])
+}
+
 /// Runs `$f::<W, P>` for a block `$w` wide (16, 8 or 4 of a luma prediction, whose rows are 16
 /// apart; 8, 4 or 2 of a chroma one, whose rows are 8 apart).
 macro_rules! sized {

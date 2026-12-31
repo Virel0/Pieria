@@ -45,6 +45,22 @@ fn rows_are_read_where_they_lie() {
 }
 
 #[test]
+fn parts_of_rows_are_read_where_they_lie() {
+    let mut p = plane(100);
+    let w = Window::<8, 4>::new(&mut p, 32, 20).unwrap();
+    assert_eq!(w.part(0, 0), w.row(0));
+    assert_eq!(w.part(1, 3), [55, 56]);
+    assert_eq!(w.part(3, 4), [96, 97, 98, 99]);
+    assert_eq!(w.part(3, 7), [99]);
+    // Past the row's end, or no such row.
+    assert_eq!(w.part(3, 5), [0; 4]);
+    assert_eq!(w.part(0, usize::MAX), [0; 2]);
+    assert_eq!(w.part(0, 0), [0; 9]);
+    assert_eq!(w.part(4, 0), [0]);
+    assert_eq!(w.part(usize::MAX, 0), [0; 8]);
+}
+
+#[test]
 fn writes_change_their_bytes_and_no_others() {
     let mut p = plane(100);
     let mut w = Window::<8, 4>::new(&mut p, 32, 20).unwrap();

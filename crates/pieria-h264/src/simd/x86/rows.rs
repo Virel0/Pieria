@@ -1,88 +1,43 @@
-//! The rows a prediction's filter reads, 16 samples from each: taken from windows of the
-//! reference plane that were checked to hold them all, once for the block, or a row at a time
-//! where the plane ends sooner.
+//! The rows a prediction's filter reads, more samples of each than it needs: where they lie in
+//! the reference plane, checked once for the block to be there, or in a copy where the plane ends
+//! sooner.
 
-use crate::mc::interp::{Lines, Src};
+use crate::mc::interp::{ROWS, STRIDE, Src};
 use crate::simd::window::Window;
 
-/// A block's rows of reference samples, asked for in order, each once.
-pub(super) trait Rows {
-    /// Row `i` from its first sample.
-    fn low(&mut self, i: usize) -> [u8; 16];
-    /// The row last asked for, from its ninth sample.
-    fn high(&self) -> [u8; 16];
-}
+/// `N` rows of `W` samples of a reference plane, or of a copy.
+pub(super) type Rows<'a, const N: usize, const W: usize> = Window<'a, W, N, &'a [u8]>;
 
-/// `N` rows known to lie in the plane, 24 samples of each where `WIDE`, else 16.
-pub(super) struct Checked<'a, const N: usize, const WIDE: bool> {
-    low: Window<'a, 16, N, &'a [u8]>,
-    high: Window<'a, 16, N, &'a [u8]>,
-    row: usize,
-}
-
-impl<'a, const N: usize, const WIDE: bool> Checked<'a, N, WIDE> {
-    /// The rows of `src`, if the plane holds them.
-    #[inline(always)]
-    pub(super) fn of(src: Src<'a>) -> Option<Self> {
-        let from = |at| Window::over(src.data, at, src.stride);
-        let high = if WIDE { src.origin + 8 } else { src.origin };
-        Some(Self {
-            low: from(src.origin)?,
-            high: from(high)?,
-            row: 0,
-        })
-    }
-}
-
-impl<const N: usize, const WIDE: bool> Rows for Checked<'_, N, WIDE> {
-    #[inline(always)]
-    fn low(&mut self, i: usize) -> [u8; 16] {
-        self.row = i;
-        self.low.row(i)
-    }
-
-    #[inline(always)]
-    fn high(&self) -> [u8; 16] {
-        self.high.row(self.row)
-    }
-}
-
-/// Rows cut from what is left of the plane, zeros past its end: a filter's last row in a
-/// reference plane may need fewer than 16 samples at the plane's end.
-pub(super) struct Cut<'a> {
-    lines: Lines<'a>,
-    row: &'a [u8],
-}
-
-impl<'a> Cut<'a> {
-    /// The rows `lines` gives.
-    pub(super) fn of(lines: Lines<'a>) -> Self {
-        Self { lines, row: &[] }
-    }
-}
-
-/// The first 16 samples of `row`, zeros past its end.
+/// The rows of `src`, if the plane holds them.
 #[inline(always)]
-fn first(row: &[u8]) -> [u8; 16] {
-    if let Some(all) = row.first_chunk() {
-        return *all;
-    }
-    let mut part = [0; 16];
-    for (d, &s) in part.iter_mut().zip(row) {
-        *d = s;
-    }
-    part
+pub(super) fn held<const N: usize, const W: usize>(src: Src<'_>) -> Option<Rows<'_, N, W>> {
+    Window::over(src.data, src.origin, src.stride)
 }
 
-impl Rows for Cut<'_> {
-    #[inline(always)]
-    fn low(&mut self, _: usize) -> [u8; 16] {
-        self.row = self.lines.row();
-        first(self.row)
-    }
+/// Room for a copy of any block's rows.
+pub(super) type Copy = [u8; ROWS * STRIDE];
 
-    #[inline(always)]
-    fn high(&self) -> [u8; 16] {
-        first(self.row.get(8..).unwrap_or_default())
+/// The samples of `src` as far as the plane goes and zeros after them: a filter's last rows may
+/// need fewer samples than it reads.
+#[cold]
+#[inline(never)]
+pub(super) fn copied(src: Src<'_>) -> Copy {
+    let mut copy = [0; ROWS * STRIDE];
+    let mut lines = src.lines(0, 0);
+    for row in copy.as_chunks_mut::<STRIDE>().0 {
+        for (d, &s) in row.iter_mut().zip(lines.row()) {
+            *d = s;
+        }
+    }
+    copy
+}
+
+/// A copy as a source.
+#[inline(always)]
+pub(super) fn of_copy(copy: &Copy) -> Src<'_> {
+    Src {
+        data: copy,
+        origin: 0,
+        stride: STRIDE,
     }
 }

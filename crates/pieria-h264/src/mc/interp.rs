@@ -276,6 +276,49 @@ pub(crate) fn luma_held<S: Kernels>(
     true
 }
 
+/// [`luma_held`] written straight to its place in a plane, `to` its rows, the first sample's place
+/// and the distance between them, for a vector with a fraction, with `room` for samples made on
+/// the way. Says whether it was.
+#[inline]
+pub(crate) fn luma_put<S: Kernels>(
+    plane: Whole<'_, S>,
+    size: (usize, usize),
+    (x, y): (usize, usize),
+    mv: [i32; 2],
+    (w, h): (usize, usize),
+    to: (&mut [S], usize, usize),
+    room: &mut [S; 256],
+) -> bool {
+    let at = (
+        x as isize + (mv[0] >> 2) as isize - 2,
+        y as isize + (mv[1] >> 2) as isize - 2,
+    );
+    plane
+        .inside(size, at, (w + 5, h + 5))
+        .is_some_and(|src| S::luma_put(src, (mv[0] & 3, mv[1] & 3), (w, h), to, room))
+}
+
+/// [`chroma_held`] written straight to its place in both planes, as [`luma_put`] writes luma.
+#[inline]
+pub(crate) fn chroma_put<S: Kernels>(
+    planes: [Whole<'_, S>; 2],
+    size: (usize, usize),
+    (x, y): (usize, usize),
+    mv: [i32; 2],
+    (w, h): (usize, usize),
+    (to, first, stride): ([&mut [S]; 2], usize, usize),
+) -> bool {
+    let at = (
+        x as isize + (mv[0] >> 3) as isize,
+        y as isize + (mv[1] >> 3) as isize,
+    );
+    let [Some(cb), Some(cr)] = planes.map(|p| p.inside(size, at, (w + 1, h + 1))) else {
+        return false;
+    };
+    let eighths = ((mv[0] & 7) as u16, (mv[1] & 7) as u16);
+    S::chroma_put([cb, cr], eighths, (w, h), to, (first, stride))
+}
+
 /// [`chroma_lines`] of both components from planes held whole, for a block whose samples all lie
 /// inside them, as [`luma_held`] takes a luma block's.
 #[inline]

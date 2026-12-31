@@ -1,16 +1,20 @@
-//! Inter prediction's interpolation with SSE2 ([`crate::simd`] says how each is exact).
+//! Inter prediction's interpolation ([`crate::simd`] says how each is exact): the luma filters
+//! with SSSE3, whose byte shuffle lays a row's samples out in pairs and whose
+//! `_mm_maddubs_epi16` multiplies each pair by its two taps and adds; the rest with SSE2.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_avg_epu8, _mm_cvtsi128_si32, _mm_loadu_si128,
-    _mm_madd_epi16, _mm_mullo_epi16, _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16,
-    _mm_set1_epi32, _mm_setzero_si128, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32,
-    _mm_srli_epi16, _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_sub_epi16,
-    _mm_unpackhi_epi8, _mm_unpackhi_epi16, _mm_unpacklo_epi8, _mm_unpacklo_epi16,
+    __m128i, _mm_add_epi16, _mm_add_epi32, _mm_avg_epu8, _mm_cvtsi128_si32, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_madd_epi16, _mm_maddubs_epi16, _mm_mullo_epi16, _mm_packs_epi32,
+    _mm_packus_epi16, _mm_set1_epi8, _mm_set1_epi16, _mm_set1_epi32, _mm_setr_epi8,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16, _mm_srai_epi32, _mm_srli_epi16,
+    _mm_srli_si128, _mm_storel_epi64, _mm_storeu_si128, _mm_unpackhi_epi8, _mm_unpackhi_epi16,
+    _mm_unpacklo_epi8, _mm_unpacklo_epi16, _mm_unpacklo_epi64,
 };
 
-use super::deblock::reg;
-use super::rows::{Checked, Cut, Rows};
+use super::deblock::{bytes, reg};
+use super::rows::{Rows, copied, held, of_copy};
 use crate::mc::interp::Src;
+use crate::simd::window::Window;
 
 /// What a half sample is averaged with before it is stored: nothing.
 const ALONE: u8 = 0;
@@ -18,74 +22,12 @@ const ALONE: u8 = 0;
 const BEFORE: u8 = 1;
 /// The second of them.
 const AFTER: u8 = 2;
-/// The sample already in the block.
+/// The sample of another prediction at its place, made before it.
 const OVER: u8 = 3;
 
-/// Runs a kernel compiled for the block's size: on rows checked once where there are `$n` for
-/// 16 lines (`$n8` for 8, `$n4` for 4) and the plane holds them all, else on rows cut one by one.
-/// `$wide` says whether a block 16 wide reads 24 samples of a row.
-macro_rules! sized {
-    ($kernel:ident, $m:ident, ($src:ident, $wh:ident, $out:ident), ($n:literal, $n8:literal, $n4:literal, $wide:literal)) => {
-        match $wh {
-            (16, 16) => sized!(@ $kernel::<16, 16, $m>, Checked<$n, $wide>, $src, $out),
-            (16, 8) => sized!(@ $kernel::<16, 8, $m>, Checked<$n8, $wide>, $src, $out),
-            (8, 16) => sized!(@ $kernel::<8, 16, $m>, Checked<$n, false>, $src, $out),
-            (8, 8) => sized!(@ $kernel::<8, 8, $m>, Checked<$n8, false>, $src, $out),
-            (4, 4) => sized!(@ $kernel::<4, 4, $m>, Checked<$n4, false>, $src, $out),
-            _ => {}
-        }
-        let rows = Cut::of($src.lines(0, 0));
-        match $wh.0 {
-            16 => $kernel::<16, 0, $m>(rows, $wh.1, $out),
-            8 => $kernel::<8, 0, $m>(rows, $wh.1, $out),
-            _ => $kernel::<4, 0, $m>(rows, $wh.1, $out),
-        }
-    };
-    (@ $kernel:expr, $rows:ty, $src:ident, $out:ident) => {
-        if let Some(rows) = <$rows>::of($src) {
-            return $kernel(rows, 0, $out);
-        }
-    };
-}
-
-/// The rows of a block: `H`, or `h` where `H` is 0.
-#[inline(always)]
-pub(super) fn height<const H: usize>(h: usize) -> usize {
-    if H == 0 { h } else { H }
-}
-
-/// The half samples along the rows of `src` from `r0`, averaged as `M` says.
-fn horizontal<const M: u8>(src: Src<'_>, r0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
-    let src = Src {
-        origin: src.at(r0, 0),
-        ..src
-    };
-    // SAFETY: the kernel needs SSE2, which `has_sse2` said the processor has before the caller
-    // came here.
-    unsafe {
-        sized!(luma_horizontal_sse2, M, (src, wh, out), (16, 8, 4, true));
-    }
-}
-
-/// The half samples down the columns of `src` from `c0`, averaged as `M` says.
-fn vertical<const M: u8>(src: Src<'_>, c0: usize, wh: (usize, usize), out: &mut [u8; 256]) {
-    let src = Src {
-        origin: src.at(0, c0),
-        ..src
-    };
-    // SAFETY: as for `horizontal`.
-    unsafe {
-        sized!(luma_vertical_sse2, M, (src, wh, out), (21, 13, 9, false));
-    }
-}
-
-/// The centre half samples, alone.
-fn centre<const M: u8>(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
-    // SAFETY: as for `horizontal`.
-    unsafe {
-        sized!(luma_centre_sse2, M, (src, wh, out), (21, 13, 9, true));
-    }
-}
+/// Where a block's samples go: a plane, or a prediction's own array, the first sample's place
+/// in it and the distance between rows.
+pub(super) type To<'a> = (&'a mut [u8], usize, usize);
 
 /// [`crate::simd::luma_horizontal`] on x86-64.
 pub(in crate::simd) fn luma_horizontal(
@@ -94,7 +36,11 @@ pub(in crate::simd) fn luma_horizontal(
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    horizontal::<ALONE>(src, r0, wh, out);
+    let src = Src {
+        origin: src.at(r0.saturating_sub(2), 0),
+        ..src
+    };
+    luma_put(src, (2, 0), wh, (out, 0, 16), &mut []);
 }
 
 /// [`crate::simd::luma_vertical`] on x86-64.
@@ -104,51 +50,111 @@ pub(in crate::simd) fn luma_vertical(
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    vertical::<ALONE>(src, c0, wh, out);
+    let src = Src {
+        origin: src.at(0, c0.saturating_sub(2)),
+        ..src
+    };
+    luma_put(src, (0, 2), wh, (out, 0, 16), &mut []);
 }
 
 /// [`crate::simd::luma_centre`] on x86-64.
 pub(in crate::simd) fn luma_centre(src: Src<'_>, wh: (usize, usize), out: &mut [u8; 256]) {
-    centre::<ALONE>(src, wh, out);
+    luma_put(src, (2, 2), wh, (out, 0, 16), &mut []);
 }
 
-/// [`crate::simd::luma_quarter`] on x86-64: a half sample is averaged with a whole one in the
-/// registers it was made from, and with another half sample as it is stored over it.
+/// [`crate::simd::luma_quarter`] on x86-64.
 pub(in crate::simd) fn luma_quarter(
     src: Src<'_>,
     (fx, fy): (i32, i32),
     wh: (usize, usize),
     out: &mut [u8; 256],
 ) {
-    let (row, column) = (2 + usize::from(fy == 3), 2 + usize::from(fx == 3));
-    match (fx, fy) {
-        (1, 0) => horizontal::<BEFORE>(src, 2, wh, out),
-        (_, 0) => horizontal::<AFTER>(src, 2, wh, out),
-        (0, 1) => vertical::<BEFORE>(src, 2, wh, out),
-        (0, _) => vertical::<AFTER>(src, 2, wh, out),
-        (2, _) => {
-            centre::<ALONE>(src, wh, out);
-            horizontal::<OVER>(src, row, wh, out);
-        }
-        (_, 2) => {
-            centre::<ALONE>(src, wh, out);
-            vertical::<OVER>(src, column, wh, out);
-        }
-        _ => {
-            horizontal::<ALONE>(src, row, wh, out);
-            vertical::<OVER>(src, column, wh, out);
+    let to = (&mut out[..], 0, 16);
+    if fx == 0 || fy == 0 {
+        luma_put(src, (fx, fy), wh, to, &mut []);
+    } else {
+        luma_put(src, (fx, fy), wh, to, &mut [0; 256]);
+    }
+}
+
+/// [`crate::simd::luma_put`] on x86-64.
+pub(in crate::simd) fn luma_put(
+    src: Src<'_>,
+    fractions: (i32, i32),
+    (w, h): (usize, usize),
+    to: To<'_>,
+    half: &mut [u8],
+) -> bool {
+    // SAFETY: `sized` needs SSSE3, which `has_ssse3` said the processor has before the caller
+    // came here.
+    unsafe {
+        match (w, h) {
+            (16, _) => sized::<16, 16, 21>(src, fractions, h, to, half),
+            (8, _) => sized::<8, 16, 21>(src, fractions, h, to, half),
+            (_, 4) => sized::<4, 4, 9>(src, fractions, h, to, half),
+            _ => sized::<4, 16, 21>(src, fractions, h, to, half),
         }
     }
 }
 
-/// [`crate::simd::average`] on x86-64.
-pub(in crate::simd) fn average(out: &mut [u8; 256], other: &[u8; 256], wh: (usize, usize)) {
-    // SAFETY: as for `luma_horizontal`.
-    unsafe {
-        match wh.0 {
-            16 => average_sse2::<16>(out, other, wh.1),
-            8 => average_sse2::<8>(out, other, wh.1),
-            _ => average_sse2::<4>(out, other, wh.1),
+/// [`luma_put`] for a block `W` wide, `H` high at most and predicted from `N` rows: one body for
+/// the heights a width comes in, which cost more in room in the instruction cache than they save
+/// in counting. Where the plane doesn't hold all `N`, they are copied first.
+#[target_feature(enable = "ssse3")]
+fn sized<const W: usize, const H: usize, const N: usize>(
+    src: Src<'_>,
+    fractions: (i32, i32),
+    h: usize,
+    (plane, first, stride): To<'_>,
+    half: &mut [u8],
+) -> bool {
+    let Some(rows) = held::<N, 24>(src) else {
+        let copy = copied(src);
+        let to = (plane, first, stride);
+        return held::<N, 24>(of_copy(&copy)).is_some()
+            && sized::<W, H, N>(of_copy(&copy), fractions, h, to, half);
+    };
+    let Some(mut to) = Window::<W, H>::new(plane, first, stride) else {
+        return false;
+    };
+    filtered(&rows, fractions, h, &mut to, half);
+    true
+}
+
+/// The samples at `fractions` of a block from its rows: a half sample is averaged with a whole
+/// one in the registers it was made from, and with another half sample from `half`, where that
+/// was put: read back from the plane, it would wait for the plane's own memory.
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn filtered<const W: usize, const H: usize, const N: usize>(
+    rows: &Rows<'_, N, 24>,
+    (fx, fy): (i32, i32),
+    h: usize,
+    to: &mut Window<'_, W, H>,
+    half: &mut [u8],
+) {
+    let (row, column) = (2 + usize::from(fy == 3), 2 + usize::from(fx == 3));
+    match (fx, fy) {
+        (1, 0) => horizontal::<W, H, N, BEFORE>(rows, 2, h, to, half),
+        (2, 0) => horizontal::<W, H, N, ALONE>(rows, 2, h, to, half),
+        (3, 0) => horizontal::<W, H, N, AFTER>(rows, 2, h, to, half),
+        (0, 1) => vertical::<W, H, N, BEFORE>(rows, 2, h, to, half),
+        (0, 2) => vertical::<W, H, N, ALONE>(rows, 2, h, to, half),
+        (0, _) => vertical::<W, H, N, AFTER>(rows, 2, h, to, half),
+        (2, 2) => centre(rows, h, to),
+        _ => {
+            if let Some(mut first) = Window::<W, H>::new(&mut *half, 0, 16) {
+                if fx == 2 || fy == 2 {
+                    centre(rows, h, &mut first);
+                } else {
+                    horizontal::<W, H, N, ALONE>(rows, row, h, &mut first, &[]);
+                }
+            }
+            if fx == 2 {
+                horizontal::<W, H, N, OVER>(rows, row, h, to, half);
+            } else {
+                vertical::<W, H, N, OVER>(rows, column, h, to, half);
+            }
         }
     }
 }
@@ -160,7 +166,7 @@ pub(in crate::simd) fn chroma_bilinear(
     wh: (usize, usize),
     out: &mut [u8; 64],
 ) {
-    // SAFETY: as for `luma_horizontal`.
+    // SAFETY: as for `average`.
     unsafe {
         match wh.0 {
             8 => chroma_bilinear_sse2::<8>(src, weights, wh.1, out),
@@ -211,57 +217,63 @@ pub(super) fn store<const W: usize>(row: &mut [u8], v: __m128i) {
     }
 }
 
-/// The 6-tap sums (8-241) `a - 5b + 20c + 20d - 5e + f` of six vectors of 16-bit samples, lane
-/// by lane: `5 (4 (c + d) - (b + e)) + a + f`. Samples are bytes, so every sum fits 16 bits.
+/// The 6-tap sums (8-241) `a - 5b + 20c + 20d - 5e + f` of 8 lanes from its samples in pairs of
+/// bytes: `a` and `f`, `b` and `e`, `c` and `d` side by side. A pair's products add to at most
+/// 10,200 and at least -2,550, so nothing saturates, and every sum fits 16 bits.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn sum6(v: [__m128i; 6]) -> __m128i {
-    let [a, b, c, d, e, f] = v;
-    let t = _mm_sub_epi16(
-        _mm_slli_epi16::<2>(_mm_add_epi16(c, d)),
-        _mm_add_epi16(b, e),
-    );
-    let five_t = _mm_add_epi16(_mm_slli_epi16::<2>(t), t);
-    _mm_add_epi16(five_t, _mm_add_epi16(a, f))
+#[target_feature(enable = "ssse3")]
+fn sum6([af, be, cd]: [__m128i; 3]) -> __m128i {
+    let ends = _mm_maddubs_epi16(af, _mm_set1_epi8(1));
+    let next = _mm_maddubs_epi16(be, _mm_set1_epi8(-5));
+    let inner = _mm_maddubs_epi16(cd, _mm_set1_epi8(20));
+    _mm_add_epi16(_mm_add_epi16(ends, next), inner)
 }
 
-/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded, and the
-/// whole samples before each and after each.
+/// The 6-tap sums along a row of the 8 samples from the low 13 bytes of `v`, unrounded.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn row_sums(v: __m128i) -> [__m128i; 3] {
-    let z = _mm_setzero_si128();
-    let before = _mm_unpacklo_epi8(_mm_srli_si128::<2>(v), z);
-    let after = _mm_unpacklo_epi8(_mm_srli_si128::<3>(v), z);
-    let sums = sum6([
-        _mm_unpacklo_epi8(v, z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<1>(v), z),
-        before,
-        after,
-        _mm_unpacklo_epi8(_mm_srli_si128::<4>(v), z),
-        _mm_unpacklo_epi8(_mm_srli_si128::<5>(v), z),
-    ]);
-    [sums, before, after]
+#[target_feature(enable = "ssse3")]
+fn row_sums(v: __m128i) -> __m128i {
+    let af = _mm_setr_epi8(0, 5, 1, 6, 2, 7, 3, 8, 4, 9, 5, 10, 6, 11, 7, 12);
+    let be = _mm_setr_epi8(1, 4, 2, 5, 3, 6, 4, 7, 5, 8, 6, 9, 7, 10, 8, 11);
+    let cd = _mm_setr_epi8(2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10);
+    sum6([
+        _mm_shuffle_epi8(v, af),
+        _mm_shuffle_epi8(v, be),
+        _mm_shuffle_epi8(v, cd),
+    ])
 }
 
 /// Stores a row of a block: the half samples of the sums `half` (8 lanes and the 8 after),
-/// averaged as `M` says with the whole samples `before` or `after` them, or with the row's own.
+/// averaged as `M` says with the whole sample `before` or `after` each, or with `over`'s.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn put<const W: usize, const M: u8>(
-    row: &mut [u8; 16],
-    half: [__m128i; 2],
-    [before, after]: [[__m128i; 2]; 2],
+#[target_feature(enable = "ssse3")]
+fn put<const W: usize, const H: usize, const M: u8>(
+    (to, i): (&mut Window<'_, W, H>, usize),
+    over: &[u8],
+    [low, high]: [__m128i; 2],
+    [before, after]: [__m128i; 2],
 ) {
-    let pack = |[low, high]: [__m128i; 2]| _mm_packus_epi16(low, high);
-    let v = pack([round5(half[0]), round5(half[1])]);
+    let v = _mm_packus_epi16(round5(low), round5(high));
     let v = match M {
-        BEFORE => _mm_avg_epu8(v, pack(before)),
-        AFTER => _mm_avg_epu8(v, pack(after)),
-        OVER => _mm_avg_epu8(v, reg(row)),
+        BEFORE => _mm_avg_epu8(v, before),
+        AFTER => _mm_avg_epu8(v, after),
+        OVER => _mm_avg_epu8(v, reg(over.as_chunks().0.get(i).unwrap_or(&[0; 16]))),
         _ => v,
     };
-    store::<W>(row, v);
+    lay(to, i, v);
+}
+
+/// The first `W` samples of `v` (16, 8, 4 or 2) as row `i` of `to`.
+#[inline]
+#[target_feature(enable = "sse2")]
+pub(super) fn lay<const W: usize, const H: usize>(to: &mut Window<'_, W, H>, i: usize, v: __m128i) {
+    if W >= 16 {
+        to.put(i, 0, bytes(v));
+    } else if W == 8 {
+        to.put(i, 0, _mm_cvtsi128_si64(v).to_le_bytes());
+    } else if let Some(row) = _mm_cvtsi128_si32(v).to_le_bytes().first_chunk::<W>() {
+        to.put(i, 0, *row);
+    }
 }
 
 /// A half sample (8-243) of each 16-bit sum, before narrowing: `(sum + 16) >> 5`, which the
@@ -272,59 +284,81 @@ fn round5(sum: __m128i) -> __m128i {
     _mm_srai_epi16::<5>(_mm_add_epi16(sum, _mm_set1_epi16(16)))
 }
 
-/// [`luma_horizontal`] with SSE2: 8 samples of a row from 16 bytes, twice for 16.
+/// Row `i` of `rows`: its first 16 samples and, for a block 16 wide, the 16 from its ninth.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn luma_horizontal_sse2<const W: usize, const H: usize, const M: u8>(
-    mut rows: impl Rows,
+fn both<const W: usize, const N: usize>(rows: &Rows<'_, N, 24>, i: usize) -> [__m128i; 2] {
+    let low = reg(&rows.part(i, 0));
+    [low, if W >= 16 { reg(&rows.part(i, 8)) } else { low }]
+}
+
+/// The 6-tap sums along a row [`both`] gave: of its first 8 samples and, for a block 16 wide,
+/// of the 8 after.
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn row_sums_of<const W: usize>([low, high]: [__m128i; 2]) -> [__m128i; 2] {
+    let sums = row_sums(low);
+    [sums, if W >= 16 { row_sums(high) } else { sums }]
+}
+
+/// The half samples along the rows of `rows` from `r0`, averaged as `M` says: 8 samples of a row
+/// from 16 bytes, twice for 16.
+#[target_feature(enable = "ssse3")]
+fn horizontal<const W: usize, const H: usize, const N: usize, const M: u8>(
+    rows: &Rows<'_, N, 24>,
+    r0: usize,
     h: usize,
-    out: &mut [u8; 256],
+    to: &mut Window<'_, W, H>,
+    over: &[u8],
 ) {
-    let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
-    for (i, o) in block.enumerate() {
-        let [[low, b0, a0], [high, b1, a1]] = row_sums_of::<W>(&mut rows, i);
-        put::<W, M>(o, [low, high], [[b0, b1], [a0, a1]]);
+    for i in 0..h.min(H) {
+        let row = both::<W, N>(rows, r0 + i);
+        let [low, high] = row;
+        let whole = [
+            _mm_unpacklo_epi64(_mm_srli_si128::<2>(low), _mm_srli_si128::<2>(high)),
+            _mm_unpacklo_epi64(_mm_srli_si128::<3>(low), _mm_srli_si128::<3>(high)),
+        ];
+        put::<W, H, M>((to, i), over, row_sums_of::<W>(row), whole);
     }
 }
 
-/// Both halves of a row's 16 samples widened to 16 bits.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn widen(v: __m128i) -> [__m128i; 2] {
-    let z = _mm_setzero_si128();
-    [_mm_unpacklo_epi8(v, z), _mm_unpackhi_epi8(v, z)]
-}
-
-/// [`luma_vertical`] with SSE2: 16 samples of six rows widened, each half summed down. Five
-/// of the six rows are the row above's, kept widened from one row to the next.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn luma_vertical_sse2<const W: usize, const H: usize, const M: u8>(
-    mut rows: impl Rows,
+/// The half samples down the columns of `rows` from `c0`, averaged as `M` says: six rows' samples
+/// in pairs, two rows to a pair, each half summed down. Five of the six rows are the row above's.
+#[target_feature(enable = "ssse3")]
+fn vertical<const W: usize, const H: usize, const N: usize, const M: u8>(
+    rows: &Rows<'_, N, 24>,
+    c0: usize,
     h: usize,
-    out: &mut [u8; 256],
+    to: &mut Window<'_, W, H>,
+    over: &[u8],
 ) {
-    let z = [_mm_setzero_si128(); 2];
+    let z = _mm_setzero_si128();
     let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
     for (i, held) in [&mut b, &mut c, &mut d, &mut e, &mut f]
         .into_iter()
         .enumerate()
     {
-        *held = widen(reg(&rows.low(i)));
+        *held = reg(&rows.part(i, c0));
     }
-    let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
-    for (i, o) in block.enumerate() {
+    for i in 0..h.min(H) {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = widen(reg(&rows.low(5 + i)));
-        let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
-        let low = sum6([al, bl, cl, dl, el, fl]);
+        f = reg(&rows.part(5 + i, c0));
+        let low = sum6([
+            _mm_unpacklo_epi8(a, f),
+            _mm_unpacklo_epi8(b, e),
+            _mm_unpacklo_epi8(c, d),
+        ]);
         let high = if W >= 16 {
-            sum6([ah, bh, ch, dh, eh, fh])
+            sum6([
+                _mm_unpackhi_epi8(a, f),
+                _mm_unpackhi_epi8(b, e),
+                _mm_unpackhi_epi8(c, d),
+            ])
         } else {
             low
         };
-        put::<W, M>(o, [low, high], [c, d]);
+        put::<W, H, M>((to, i), over, [low, high], [c, d]);
     }
 }
 
@@ -358,26 +392,13 @@ fn centre8([a, b, c, d, e, f]: [__m128i; 6]) -> __m128i {
     _mm_packs_epi32(low, high)
 }
 
-/// The 6-tap sums along row `i` of its first 8 samples and, for a block 16 wide, of the 8 after.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn row_sums_of<const W: usize>(rows: &mut impl Rows, i: usize) -> [[__m128i; 3]; 2] {
-    let low = row_sums(reg(&rows.low(i)));
-    if W >= 16 {
-        [low, row_sums(reg(&rows.high()))]
-    } else {
-        [low, low]
-    }
-}
-
-/// [`luma_centre`] with SSE2: the row sums of each row of `src`, and the sums down six of
-/// them, five of which are the row above's, kept from one row to the next.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
-    mut rows: impl Rows,
+/// The centre half samples: the row sums of each row, and the sums down six of them, five of
+/// which are the row above's, kept from one row to the next.
+#[target_feature(enable = "ssse3")]
+fn centre<const W: usize, const H: usize, const N: usize>(
+    rows: &Rows<'_, N, 24>,
     h: usize,
-    out: &mut [u8; 256],
+    to: &mut Window<'_, W, H>,
 ) {
     let z = [_mm_setzero_si128(); 2];
     let [mut b, mut c, mut d, mut e, mut f] = [z; 5];
@@ -385,13 +406,12 @@ fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
         .into_iter()
         .enumerate()
     {
-        *held = row_sums_of::<W>(&mut rows, i).map(|[sums, ..]| sums);
+        *held = row_sums_of::<W>(both::<W, N>(rows, i));
     }
-    let block = out.as_chunks_mut::<16>().0.iter_mut().take(height::<H>(h));
-    for (i, o) in block.enumerate() {
+    for i in 0..h.min(H) {
         let a = b;
         [b, c, d, e] = [c, d, e, f];
-        f = row_sums_of::<W>(&mut rows, 5 + i).map(|[sums, ..]| sums);
+        f = row_sums_of::<W>(both::<W, N>(rows, 5 + i));
         let [[al, ah], [bl, bh], [cl, ch], [dl, dh], [el, eh], [fl, fh]] = [a, b, c, d, e, f];
         let l = centre8([al, bl, cl, dl, el, fl]);
         let hi = if W >= 16 {
@@ -399,23 +419,7 @@ fn luma_centre_sse2<const W: usize, const H: usize, const M: u8>(
         } else {
             l
         };
-        store::<W>(o, _mm_packus_epi16(l, hi));
-    }
-}
-
-/// [`average`] with SSE2: rounding means of bytes.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn average_sse2<const W: usize>(out: &mut [u8; 256], other: &[u8; 256], h: usize) {
-    for (o, p) in out
-        .as_chunks_mut::<16>()
-        .0
-        .iter_mut()
-        .zip(other.as_chunks::<16>().0)
-        .take(h)
-    {
-        let v = _mm_avg_epu8(load16(o), load16(p));
-        store::<W>(o, v);
+        lay(to, i, _mm_packus_epi16(l, hi));
     }
 }
 

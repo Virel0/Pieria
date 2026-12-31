@@ -65,7 +65,8 @@ pub(crate) fn put_mean_of<S: Kernels, const W: usize, const P: usize>(
 /// The means of two rows, each rounded up. A row of 16 is a loop the compiler makes one
 /// rounding average of; a narrower one, which it would work a sample at a time, is worked as
 /// one 64-bit number: `(a | b) - ((a ^ b) >> 1)` is the mean rounded up, and with the shift's
-/// bits kept from crossing into the sample below, every sample of the word is its own.
+/// bits kept from crossing into the sample below, every sample of the word is its own. x86-64
+/// has an instruction for the word too.
 #[inline(always)]
 pub(crate) fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
     let mut out = [0; W];
@@ -83,11 +84,26 @@ pub(crate) fn mean<const W: usize>(a: &[u8; W], b: &[u8; W]) -> [u8; W] {
         u64::from_le_bytes(bytes)
     };
     let (x, z) = (word(a), word(b));
-    let means = (x | z) - (((x ^ z) >> 1) & 0x7F7F_7F7F_7F7F_7F7F);
-    for (o, m) in out.iter_mut().zip(means.to_le_bytes()) {
+    for (o, m) in out.iter_mut().zip(mean_word(x, z).to_le_bytes()) {
         *o = m;
     }
     out
+}
+
+/// The means of the eight bytes of `x` and of `z`, each rounded up.
+#[inline(always)]
+fn mean_word(x: u64, z: u64) -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    if super::x86::has_sse2() {
+        return super::x86::mean_word(x, z);
+    }
+    mean_word_twin(x, z)
+}
+
+/// [`mean_word`] in plain Rust: its twin.
+#[inline(always)]
+pub(super) fn mean_word_twin(x: u64, z: u64) -> u64 {
+    (x | z) - (((x ^ z) >> 1) & 0x7F7F_7F7F_7F7F_7F7F)
 }
 
 /// Copies the `W` by `W` block of `src` (its sample at row 0 and column 0 the block's first)

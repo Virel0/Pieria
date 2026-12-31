@@ -370,3 +370,5 @@ fn the_4x4_inverse_transform_clips_as_its_twin_at_the_extremes() {
 mod across;
 mod along;
 mod bytes;
+mod idct8;
+mod puts;

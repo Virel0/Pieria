@@ -1,145 +1,156 @@
-//! Both chroma components' prediction at eighth samples together, with SSE2
+//! Both chroma components' prediction at eighth samples together, with SSSE3
 //! ([`crate::simd::chroma_pair`]).
 //!
-//! The four weights of (8-266) are products of an eighth across and one down, so a sample is
-//! worked in two steps that come to the same sum: `8 a + (b - a) fx` along a row, then
-//! `8 h + (i - h) fy` between a row's `h` and the next one's `i`, at most 64 times 255, and
-//! `(sum + 32) >> 6`. A row's `i` is the next row's `h` and is kept. With one of the eighths 0
-//! a step is left out: its sum is 8 times the other's, and `(8 s + 32) >> 6` is `(s + 4) >> 3`.
-//! Blocks 4 and 2 wide have both components in one register.
+//! A row's samples are laid out in pairs of bytes, each beside the one to its right, and a pair
+//! is multiplied by its two weights of (8-266) and added in one instruction: a sample is a pair
+//! of its row and one of the row below, whose pairs are kept for the next row. The four weights
+//! add up to 64, so a sum is at most 64 times 255. At a vector with no vertical fraction the
+//! lower pair's weights are 0 and it is left out. Blocks 4 and 2 wide have both components in
+//! one register.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi16, _mm_mullo_epi16, _mm_packus_epi16, _mm_set1_epi16, _mm_setzero_si128,
-    _mm_slli_epi16, _mm_srli_epi16, _mm_srli_si128, _mm_sub_epi16, _mm_unpacklo_epi8,
-    _mm_unpacklo_epi32,
+    __m128i, _mm_add_epi16, _mm_maddubs_epi16, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8,
+    _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16, _mm_srli_si128, _mm_unpacklo_epi64,
 };
 
 use super::deblock::reg;
-use super::mc::{height, store};
-use super::rows::{Checked, Cut, Rows};
-use crate::mc::interp::Src;
+use super::mc::lay;
+use super::rows::{Rows, copied, held, of_copy};
+use crate::mc::interp::{Src, weights};
+use crate::simd::window::Window;
 
 /// [`crate::simd::chroma_pair`] on x86-64.
 pub(in crate::simd) fn chroma_pair(
+    srcs: [Src<'_>; 2],
+    eighths: (u16, u16),
+    wh: (usize, usize),
+    [to_cb, to_cr]: [&mut [u8; 64]; 2],
+) {
+    chroma_put(srcs, eighths, wh, [to_cb, to_cr], (0, 8));
+}
+
+/// [`crate::simd::chroma_put`] on x86-64.
+pub(in crate::simd) fn chroma_put(
     [cb, cr]: [Src<'_>; 2],
     eighths: (u16, u16),
     (w, h): (usize, usize),
-    [to_cb, to_cr]: [&mut [u8; 64]; 2],
-) {
-    // SAFETY: the functions need SSE2, which `has_sse2` said the processor has before the
+    [to_cb, to_cr]: [&mut [u8]; 2],
+    (first, stride): (usize, usize),
+) -> bool {
+    let [Some(from_cb), Some(from_cr)] = [cb, cr].map(held) else {
+        let [cb, cr] = [cb, cr].map(copied);
+        let copies = [of_copy(&cb), of_copy(&cr)];
+        let there = copies.map(held::<9, 16>).iter().all(Option::is_some);
+        let to = [to_cb, to_cr];
+        return there && chroma_put(copies, eighths, (w, h), to, (first, stride));
+    };
+    // SAFETY: the functions need SSSE3, which `has_ssse3` said the processor has before the
     // caller came here.
     unsafe {
         match w {
             8 => {
-                for (src, to) in [(cb, to_cb), (cr, to_cr)] {
-                    match Checked::<9, false>::of(src).filter(|_| h == 8) {
-                        Some(rows) => predict::<8, 8, 1>([rows], eighths, 0, [to]),
-                        None => predict::<8, 0, 1>([cut(src)], eighths, h, [to]),
-                    }
-                }
+                let to = [to_cb, to_cr].map(|to| Window::new(to, first, stride));
+                let [Some(to_cb), Some(to_cr)] = to else {
+                    return false;
+                };
+                predict::<8, 1>([from_cb], eighths, h, [to_cb]);
+                predict::<8, 1>([from_cr], eighths, h, [to_cr]);
+                true
             }
-            4 => {
-                let rows = (h == 4).then(|| [cb, cr].map(Checked::<5, false>::of));
-                if let Some([Some(a), Some(b)]) = rows {
-                    predict::<4, 4, 2>([a, b], eighths, 0, [to_cb, to_cr]);
-                } else {
-                    predict::<4, 0, 2>([cut(cb), cut(cr)], eighths, h, [to_cb, to_cr]);
-                }
-            }
-            _ => predict::<2, 0, 2>([cut(cb), cut(cr)], eighths, h, [to_cb, to_cr]),
+            4 => both::<4>(
+                [from_cb, from_cr],
+                eighths,
+                h,
+                [to_cb, to_cr],
+                (first, stride),
+            ),
+            _ => both::<2>(
+                [from_cb, from_cr],
+                eighths,
+                h,
+                [to_cb, to_cr],
+                (first, stride),
+            ),
         }
     }
 }
 
-/// The rows of `src`, each cut from what is left of the plane.
-#[inline(always)]
-fn cut(src: Src<'_>) -> Cut<'_> {
-    Cut::of(src.lines(0, 0))
+/// [`chroma_put`] of blocks `W` wide, 4 or 2: both components' rows side by side.
+#[inline]
+#[target_feature(enable = "ssse3")]
+fn both<const W: usize>(
+    rows: [Rows<'_, 9, 16>; 2],
+    eighths: (u16, u16),
+    h: usize,
+    to: [&mut [u8]; 2],
+    (first, stride): (usize, usize),
+) -> bool {
+    let [Some(to_cb), Some(to_cr)] = to.map(|to| Window::new(to, first, stride)) else {
+        return false;
+    };
+    predict::<W, 2>(rows, eighths, h, [to_cb, to_cr]);
+    true
 }
 
-/// Row `i` of each of `rows` as 8 lanes of 16 bits, and the samples one to the right of
-/// them: 8 of the one where the block is 8 wide, else 4 of each of two.
+/// Row `i` of each of `rows` as pairs of bytes, each sample beside the one to the right of it:
+/// 8 pairs of the one where the block is 8 wide, else 4 of each of two.
 #[inline]
-#[target_feature(enable = "sse2")]
-fn row<const N: usize>(rows: &mut [impl Rows; N], i: usize) -> [__m128i; 2] {
-    let z = _mm_setzero_si128();
-    let [v, next] = match &mut rows[..] {
+#[target_feature(enable = "ssse3")]
+fn row<const N: usize>(rows: &[Rows<'_, 9, 16>; N], i: usize) -> __m128i {
+    match &rows[..] {
         [a, b] => {
-            let (v, u) = (reg(&a.low(i)), reg(&b.low(i)));
-            [
-                _mm_unpacklo_epi32(v, u),
-                _mm_unpacklo_epi32(_mm_srli_si128::<1>(v), _mm_srli_si128::<1>(u)),
-            ]
+            let v = _mm_unpacklo_epi64(reg(&a.row(i)), reg(&b.row(i)));
+            let pairs = _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 8, 9, 9, 10, 10, 11, 11, 12);
+            _mm_shuffle_epi8(v, pairs)
         }
         [a, ..] => {
-            let v = reg(&a.low(i));
-            [v, _mm_srli_si128::<1>(v)]
+            let pairs = _mm_setr_epi8(0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8);
+            _mm_shuffle_epi8(reg(&a.row(i)), pairs)
         }
-        [] => [z; 2],
-    };
-    [_mm_unpacklo_epi8(v, z), _mm_unpacklo_epi8(next, z)]
+        [] => _mm_setzero_si128(),
+    }
 }
 
-/// `8 a + (b - a) f` in each lane.
+/// The weights `a` and `b`, at most 64 each, of the two samples of every pair of bytes.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn between(a: __m128i, b: __m128i, f: __m128i) -> __m128i {
-    _mm_add_epi16(
-        _mm_slli_epi16::<3>(a),
-        _mm_mullo_epi16(_mm_sub_epi16(b, a), f),
-    )
+fn taps(a: u16, b: u16) -> __m128i {
+    _mm_set1_epi16((a | b << 8) as i16)
 }
 
 /// Stores the lanes of `v`, 0 to 255 each, as row `i` of the block `W` wide in each output.
 #[inline]
 #[target_feature(enable = "sse2")]
-fn put<const W: usize, const N: usize>(v: __m128i, out: &mut [&mut [u8; 64]; N], i: usize) {
+fn put<const W: usize, const N: usize>(v: __m128i, to: &mut [Window<'_, W, 8>; N], i: usize) {
     let mut v = _mm_packus_epi16(v, v);
-    for block in out {
-        if let Some(row) = block.as_chunks_mut::<8>().0.get_mut(i) {
-            store::<W>(row, v);
-        }
+    for block in to {
+        lay(block, i, v);
         v = _mm_srli_si128::<4>(v);
     }
 }
 
-/// [`chroma_pair`] of a block `W` wide and `H` high, or `h` where `H` is 0, of `N` components:
-/// one where `W` is 8 and both elsewhere.
-#[inline]
-#[target_feature(enable = "sse2")]
-fn predict<const W: usize, const H: usize, const N: usize>(
-    mut rows: [impl Rows; N],
+/// [`chroma_put`] of a block `W` wide and `h` high, 8 at most, of `N` components: one where `W`
+/// is 8 and both elsewhere.
+#[target_feature(enable = "ssse3")]
+fn predict<const W: usize, const N: usize>(
+    rows: [Rows<'_, 9, 16>; N],
     (fx, fy): (u16, u16),
     h: usize,
-    mut out: [&mut [u8; 64]; N],
+    mut to: [Window<'_, W, 8>; N],
 ) {
-    let h = height::<H>(h).min(8);
-    let (across, down) = (_mm_set1_epi16(fx as i16), _mm_set1_epi16(fy as i16));
-    let four = _mm_set1_epi16(4);
-    if fy == 0 {
-        for i in 0..h {
-            let [p, q] = row(&mut rows, i);
-            let sum = _mm_add_epi16(between(p, q, across), four);
-            put::<W, N>(_mm_srli_epi16::<3>(sum), &mut out, i);
+    let h = h.min(8);
+    let [wa, wb, wc, wd] = weights((fx, fy));
+    let (top, bottom) = (taps(wa, wb), taps(wc, wd));
+    let half = _mm_set1_epi16(32);
+    let mut above = row(&rows, 0);
+    for i in 0..h {
+        let mut sum = _mm_maddubs_epi16(above, top);
+        if fy != 0 {
+            above = row(&rows, i + 1);
+            sum = _mm_add_epi16(sum, _mm_maddubs_epi16(above, bottom));
+        } else if i + 1 < h {
+            above = row(&rows, i + 1);
         }
-    } else if fx == 0 {
-        let [mut above, _] = row(&mut rows, 0);
-        for i in 0..h {
-            let [below, _] = row(&mut rows, i + 1);
-            let sum = _mm_add_epi16(between(above, below, down), four);
-            put::<W, N>(_mm_srli_epi16::<3>(sum), &mut out, i);
-            above = below;
-        }
-    } else {
-        let half = _mm_set1_epi16(32);
-        let [p, q] = row(&mut rows, 0);
-        let mut above = between(p, q, across);
-        for i in 0..h {
-            let [p, q] = row(&mut rows, i + 1);
-            let below = between(p, q, across);
-            let sum = _mm_add_epi16(between(above, below, down), half);
-            put::<W, N>(_mm_srli_epi16::<6>(sum), &mut out, i);
-            above = below;
-        }
+        put::<W, N>(_mm_srli_epi16::<6>(_mm_add_epi16(sum, half)), &mut to, i);
     }
 }
