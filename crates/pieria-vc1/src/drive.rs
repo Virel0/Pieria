@@ -31,25 +31,38 @@ impl<'a> Pic<'a> {
             }
         }
         let concealed = self.conceal();
-        if self.c.loop_filter {
-            let b_field = self.field.is_some() && self.h.kind == PictureType::B;
-            let filter = deblock::Picture {
-                mbs: &self.st.mbs,
-                mv: &self.st.mv,
-                mb_w: self.mb_w,
-                mb_h: self.mb_h,
-                lines: self.lines,
-                pquant: i32::from(self.h.pquant),
-                by_block: self.h.kind == PictureType::P || b_field,
-                between_all: b_field,
-            };
-            if self.h.fcm == FrameCoding::FrameInterlace {
-                filter.filter_interlaced(self.cur);
-            } else {
-                filter.filter(self.cur);
-            }
-        }
+        self.filter_rows(self.mb_h);
         (concealed, damaged)
+    }
+
+    /// Runs the loop filter over the rows whose samples it can take by now, the first `ready`
+    /// being decoded and smoothed: each needs the row below. Rows are filtered while the
+    /// processor's caches still hold them.
+    fn filter_rows(&mut self, ready: usize) {
+        if !self.c.loop_filter {
+            return;
+        }
+        let st = &mut *self.st;
+        let b_field = self.field.is_some() && self.h.kind == PictureType::B;
+        let filter = deblock::Picture {
+            mbs: &st.mbs,
+            mv: &st.mv,
+            mb_w: self.mb_w,
+            mb_h: self.mb_h,
+            lines: self.lines,
+            pquant: i32::from(self.h.pquant),
+            by_block: self.h.kind == PictureType::P || b_field,
+            between_all: b_field,
+            luma_only: self.luma_only,
+        };
+        while st.filtered + 1 < ready || (st.filtered < ready && ready == self.mb_h) {
+            if self.h.fcm == FrameCoding::FrameInterlace {
+                filter.filter_interlaced_row(self.cur, st.filtered, &mut st.masks);
+            } else {
+                filter.filter_row(self.cur, st.filtered, &mut st.masks);
+            }
+            st.filtered += 1;
+        }
     }
 
     /// Decodes the macroblock rows `rows` of one slice.
@@ -64,6 +77,7 @@ impl<'a> Pic<'a> {
                 }
                 if result.is_err() {
                     // What was read of a macroblock cut short doesn't count.
+                    self.st.cut_short = true;
                     if let Some(mb) = self.mb_mut(mbx, mby) {
                         mb.decoded = false;
                         mb.intra = 0;
@@ -75,6 +89,12 @@ impl<'a> Pic<'a> {
             last = Some(mby);
             if result.is_err() {
                 break;
+            }
+            // With no row missing before it this one is in. Its samples aren't yet where the
+            // next one's may still smooth them.
+            if self.st.ready == mby {
+                self.st.ready = mby + 1;
+                self.filter_rows(mby + usize::from(!self.overlap));
             }
             if self.c.sync_marker
                 && self.h.kind != PictureType::B

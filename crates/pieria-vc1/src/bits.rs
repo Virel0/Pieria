@@ -15,6 +15,25 @@ fn load(data: &[u8], at: usize) -> u64 {
         .fold(0, |word, (i, &b)| word | u64::from(b) << (56 - 8 * i))
 }
 
+/// The next bits of a [`Bits`], the first of them highest.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Window {
+    pub(crate) word: u64,
+    /// How many of them are left: 57 or more at first.
+    pub(crate) left: u32,
+    /// The bit position they end at.
+    end: usize,
+}
+
+impl Window {
+    /// Moves past `n` bits, no more than are left.
+    #[inline(always)]
+    pub(crate) fn skip(&mut self, n: u32) {
+        self.word <<= n;
+        self.left -= n;
+    }
+}
+
 /// Reads data most significant bit first.
 #[derive(Debug, Clone)]
 pub(crate) struct Bits<'a> {
@@ -79,6 +98,23 @@ impl<'a> Bits<'a> {
     #[inline(always)]
     pub(crate) fn bit(&mut self) -> bool {
         self.read(1) == 1
+    }
+
+    /// The bits from here on, to read several short codes from one load.
+    #[inline(always)]
+    pub(crate) fn window(&self) -> Window {
+        let skipped = (self.pos & 7) as u32;
+        Window {
+            word: load(self.data, self.pos >> 3) << skipped,
+            left: 64 - skipped,
+            end: self.pos.saturating_add(64 - skipped as usize),
+        }
+    }
+
+    /// Moves to where `window` has been read to.
+    #[inline(always)]
+    pub(crate) fn move_to(&mut self, window: &Window) {
+        self.pos = window.end - window.left as usize;
     }
 
     /// Moves to the next byte boundary, if not at one.

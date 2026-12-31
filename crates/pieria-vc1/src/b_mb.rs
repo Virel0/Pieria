@@ -3,11 +3,9 @@
 use pieria_headers::vc1::MvMode;
 
 use crate::block::Damaged;
-use crate::frame::Frame;
-use crate::mc;
-use crate::mv::{MvData, chroma_mv, median3};
+use crate::mv::{MvData, median3};
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::{Planes, Prediction};
 use crate::state::Mv;
 
 /// Figure 70's fractions by `BFRACTION`'s row of table 40: numerator and denominator.
@@ -190,18 +188,17 @@ impl Pic<'_> {
         };
         Self::store_mv(&mut self.st.mv, self.mb_w, at, 0, true, forward);
         Self::store_mv(&mut self.st.mv_back, self.mb_w, at, 0, true, backward);
-        let mut prediction = Prediction::default();
+        let motion = self.motion();
+        let bicubic = self.h.mv_mode == MvMode::OneMv;
+        let mut out = Planes::of(self.cur, self.lines, at);
         match (mode, self.fwd, self.bwd) {
-            (Mode::Forward, Some(f), _) => self.predict_b_from(f, at, forward, &mut prediction),
-            (Mode::Backward, _, Some(b)) => self.predict_b_from(b, at, backward, &mut prediction),
+            (Mode::Forward, Some(f), _) => motion.macroblock(f, at, forward, bicubic, &mut out),
+            (Mode::Backward, _, Some(b)) => motion.macroblock(b, at, backward, bicubic, &mut out),
             (_, Some(f), Some(b)) => {
-                self.predict_b_from(f, at, forward, &mut prediction);
+                motion.macroblock(f, at, forward, bicubic, &mut out);
                 let mut other = Prediction::default();
-                self.predict_b_from(b, at, backward, &mut other);
-                mc::average(&mut prediction.y, &other.y);
-                for (a, b) in prediction.c.iter_mut().zip(&other.c) {
-                    mc::average(a, b);
-                }
+                motion.macroblock(b, at, backward, bicubic, &mut other.planes());
+                other.average_into(&mut out, 0, 1, motion.luma_only);
             }
             _ => {}
         }
@@ -213,24 +210,6 @@ impl Pic<'_> {
                 q = self.read_mquant()?;
             }
         }
-        self.inter_blocks(at, cbp, q, &prediction, more)
-    }
-
-    /// Predicts a B macroblock from one anchor with the vector `mv`: its luma, and its colour
-    /// difference blocks with the vector derived from the luma's as adjusted (clause 8.4.6.1).
-    fn predict_b_from(&self, frame: &Frame, at: (usize, usize), mv: Mv, out: &mut Prediction) {
-        let v = (i32::from(mv.x), i32::from(mv.y));
-        let place = ((at.0 * 16) as i32, (at.1 * 16) as i32);
-        let v = self.pull_back(v, place, 16);
-        let r = self.reference(frame, 0);
-        let bicubic = self.h.mv_mode == MvMode::OneMv;
-        let luma_at = (place.0 * 4 + v.0, place.1 * 4 + v.1);
-        mc::luma(&r, luma_at, (16, 16), bicubic, self.rnd, &mut out.y);
-        let c = chroma_mv(v.0, v.1, self.c.fast_uv_mc);
-        for (plane, out) in out.c.iter_mut().enumerate() {
-            let r = self.reference(frame, plane + 1);
-            let chroma_at = (place.0 * 2 + c.0, place.1 * 2 + c.1);
-            mc::bilinear(&r, chroma_at, (8, 8), self.rnd, out);
-        }
+        self.inter_blocks(at, cbp, q, more)
     }
 }

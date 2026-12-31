@@ -2,8 +2,8 @@
 //! filtered four samples at a time, horizontal edges first and then vertical ones.
 
 use crate::frame::{Frame, Lines};
+use crate::simd;
 use crate::state::{Mb, Mv};
-use crate::tables::small::Transform;
 
 /// Filters one pair of samples across an edge (figures 82 and 83): `p` are the eight samples
 /// P1 to P8 across it. Gives the new P4 and P5, or None where they stay; `lead` is whether
@@ -144,13 +144,44 @@ pub(crate) struct Picture<'a> {
     /// Whether every edge between blocks is filtered though those inside them are chosen by
     /// the blocks' coding (B field pictures, clause 10.10.3).
     pub(crate) between_all: bool,
+    /// Whether only luma is filtered.
+    pub(crate) luma_only: bool,
 }
 
-/// The plane and size in samples of block `blk`'s plane's macroblock part.
-#[inline]
-fn plane_of(blk: usize) -> (usize, usize) {
-    if blk < 4 { (0, 16) } else { (blk - 3, 8) }
+/// What the edges of a macroblock's blocks follow from, block by block (clause 8.6.2).
+#[derive(Debug, Clone, Copy, Default)]
+struct Blocks {
+    /// The quarters with coefficients, as in [`Mb::coded`]; all of an intra block's.
+    solid: [u8; 6],
+    /// The vectors: a luma block's own, a colour difference block's the one it was predicted
+    /// with, and in a field picture whether it refers to the field of the other parity: vectors
+    /// are the same only into the same field (clause 10.10.2).
+    mv: [(i16, i16, bool); 6],
 }
+
+/// The halves (bit 0 the first, bit 1 the second) of the edge between block `one` of `a` and
+/// block `two` of `b` that are filtered: `b`'s
+/// lies to the right of `a`'s where the edge is a `left` one, else below it.
+#[inline(always)]
+fn between(a: &Blocks, one: usize, b: &Blocks, two: usize, left: bool) -> u8 {
+    let (Some(&before), Some(&after)) = (a.solid.get(one), b.solid.get(two)) else {
+        return 0;
+    };
+    let coded = if left {
+        (before >> 1 | after) & 1 | (before >> 2 | after >> 1) & 2
+    } else {
+        before >> 2 | after & 3
+    };
+    if a.mv.get(one) == b.mv.get(two) {
+        coded
+    } else {
+        3
+    }
+}
+
+/// How many masks a macroblock has in each of a row's four groups: the edges above blocks, those
+/// through their middles, and the same of vertical ones.
+const GROUP: usize = 6;
 
 impl Picture<'_> {
     #[inline]
@@ -158,200 +189,154 @@ impl Picture<'_> {
         self.mbs.get(mby * self.mb_w + mbx)
     }
 
-    /// The block above (`vertical` false) or to the left of block `blk` of the macroblock at
-    /// (`mbx`, `mby`): its macroblock's place and its number; None at the picture's or the
-    /// slice's edge.
-    fn neighbour(
-        &self,
-        mbx: usize,
-        mby: usize,
-        blk: usize,
-        left: bool,
-    ) -> Option<(usize, usize, usize)> {
-        if left {
-            match blk {
-                1 | 3 => Some((mbx, mby, blk - 1)),
-                0 | 2 => mbx.checked_sub(1).map(|x| (x, mby, blk + 1)),
-                _ => mbx.checked_sub(1).map(|x| (x, mby, blk)),
-            }
-        } else {
-            let above = mby.checked_sub(1).filter(|&y| {
-                // Slices are filtered apart (clause 8.6).
-                self.mb(mbx, y).map(|m| m.slice) == self.mb(mbx, mby).map(|m| m.slice)
-            });
-            match blk {
-                2 | 3 => Some((mbx, mby, blk - 2)),
-                0 | 1 => above.map(|y| (mbx, y, blk + 2)),
-                _ => above.map(|y| (mbx, y, blk)),
+    /// The blocks of `mb`, the macroblock at (`mbx`, `mby`).
+    #[inline]
+    fn blocks(&self, mb: &Mb, mbx: usize, mby: usize) -> Blocks {
+        let mut blocks = Blocks {
+            solid: mb.coded,
+            mv: [(mb.chroma_mv.0, mb.chroma_mv.1, mb.chroma_opposite); 6],
+        };
+        if mb.intra != 0 {
+            for (blk, solid) in blocks.solid.iter_mut().enumerate() {
+                *solid |= (mb.intra >> blk & 1) * 15;
             }
         }
+        let w = self.mb_w * 2;
+        for (row, mvs) in blocks.mv.chunks_mut(2).take(2).enumerate() {
+            let at = (mby * 2 + row) * w + mbx * 2;
+            for (to, mv) in mvs.iter_mut().zip(self.mv.get(at..).unwrap_or_default()) {
+                *to = (mv.x, mv.y, mv.opposite);
+            }
+        }
+        blocks
     }
 
-    /// The vector of block `blk` of the macroblock at (`mbx`, `mby`): a luma block's own, a
-    /// colour difference block's the one it was predicted with.
-    fn vector(&self, mbx: usize, mby: usize, blk: usize) -> (i16, i16, bool) {
-        if blk >= 4 {
-            return self.mb(mbx, mby).map_or((0, 0, false), |m| {
-                (m.chroma_mv.0, m.chroma_mv.1, m.chroma_opposite)
-            });
-        }
-        let (bx, by) = (mbx * 2 + (blk & 1), mby * 2 + (blk >> 1));
-        let mv = self
-            .mv
-            .get(by * self.mb_w * 2 + bx)
-            .copied()
-            .unwrap_or_default();
-        // A field picture's vectors are the same only into the same field (clause 10.10.2).
-        (mv.x, mv.y, mv.opposite)
-    }
-
-    /// Whether the two halves (bit 0 the first, bit 1 the second) of the edge between block
-    /// `blk` and its neighbour above or to the left are filtered (clause 8.6.2).
-    fn outer(&self, mbx: usize, mby: usize, blk: usize, left: bool) -> u8 {
-        let Some((nx, ny, nblk)) = self.neighbour(mbx, mby, blk, left) else {
-            return 0;
-        };
-        if !self.by_block || self.between_all {
-            return 3;
-        }
-        let (Some(a), Some(b)) = (self.mb(nx, ny), self.mb(mbx, mby)) else {
-            return 0;
-        };
-        if (a.intra >> nblk | b.intra >> blk) & 1 == 1 {
-            return 3;
-        }
-        if self.vector(nx, ny, nblk) != self.vector(mbx, mby, blk) {
-            return 3;
-        }
-        // The neighbour's quarters along the edge, and this block's.
-        let (theirs, ours) = (
-            a.coded.get(nblk).copied().unwrap_or(0),
-            b.coded.get(blk).copied().unwrap_or(0),
-        );
-        let (near, far): ([u8; 2], [u8; 2]) = if left {
-            ([1, 4], [2, 8])
-        } else {
-            ([1, 2], [4, 8])
-        };
-        let [first, second] = [0, 1].map(|i: usize| {
-            let near = near.get(i).copied().unwrap_or(0);
-            let far = far.get(i).copied().unwrap_or(0);
-            u8::from(ours & near != 0 || theirs & far != 0)
-        });
-        first | second << 1
-    }
-
-    /// Whether the halves of block `blk`'s inner edge are filtered: the one between an 8 × 4
-    /// transform's halves (`left` false) or a 4 × 8 transform's, or a 4 × 4 transform's.
-    fn inner(&self, mbx: usize, mby: usize, blk: usize, left: bool) -> u8 {
-        if !self.by_block {
-            return 0;
-        }
-        let Some(mb) = self.mb(mbx, mby) else {
-            return 0;
-        };
-        if mb.intra >> blk & 1 == 1 {
-            return 0;
-        }
-        let coded = mb.coded.get(blk).copied().unwrap_or(0);
-        let transform = mb.transform.get(blk).copied().unwrap_or_default();
-        let split = match transform {
-            Transform::T4x4 => true,
-            Transform::T8x4 => !left,
-            Transform::T4x8 => left,
-            Transform::T8x8 => false,
-        };
-        if !split || coded == 0 {
-            return 0;
-        }
-        let pairs: [u8; 2] = if left { [3, 12] } else { [5, 10] };
-        u8::from(coded & pairs[0] != 0) | u8::from(coded & pairs[1] != 0) << 1
-    }
-
-    /// Filters every edge of the picture in `frame`, in the standard's order: horizontal
-    /// edges between blocks, then inside them; vertical ones likewise.
-    pub(crate) fn filter(&self, frame: &mut Frame) {
-        for inner in [false, true] {
-            if inner && !self.by_block {
-                continue;
+    /// Filters the edges of macroblock row `mby`, and those between it and the row below, on
+    /// which every macroblock has to be decoded; the rows are given in turn. The standard has
+    /// the whole picture's horizontal edges filtered between blocks, then inside them, then the
+    /// vertical ones likewise: that is what comes out, as an edge is done before the later ones
+    /// whose samples it shares and after the earlier ones. `masks` is room to work in.
+    pub(crate) fn filter_row(&self, frame: &mut Frame, mby: usize, masks: &mut Vec<u8>) {
+        let w = self.mb_w;
+        masks.clear();
+        masks.resize(w * GROUP * 4, 0);
+        for mbx in 0..w {
+            let mut edges = self.all_edges(mbx, mby);
+            if self.by_block {
+                let [below, across, left, down] = self.some_edges(mbx, mby);
+                edges = if self.between_all {
+                    [edges[0], across, edges[2], down]
+                } else {
+                    [below, across, left, down]
+                };
             }
-            for mby in 0..self.mb_h {
-                for blk in [0, 2, 4, 5] {
-                    self.horizontal_run(frame, mby, blk, inner);
-                }
-            }
-        }
-        for inner in [false, true] {
-            if inner && !self.by_block {
-                continue;
-            }
-            for mby in 0..self.mb_h {
-                for mbx in 0..self.mb_w {
-                    for blk in 0..6 {
-                        let halves = if inner {
-                            self.inner(mbx, mby, blk, true)
-                        } else {
-                            self.outer(mbx, mby, blk, true)
-                        };
-                        if halves != 0 {
-                            self.vertical_edge(frame, (mbx, mby), blk, inner, halves);
-                        }
+            for (group, edges) in masks.chunks_mut(w * GROUP).zip(edges) {
+                let places = [0, 1, 2 * w, 2 * w + 1].map(|at| at + mbx * 2);
+                let chroma = [4 * w, 5 * w].map(|at| at + mbx);
+                for (at, edge) in places.into_iter().chain(chroma).zip(edges) {
+                    if let Some(to) = group.get_mut(at) {
+                        *to = edge;
                     }
                 }
             }
         }
-    }
-
-    /// Filters the horizontal edge above (or, `inner`, through the middle of) the blocks of
-    /// macroblock row `mby` that lie beside block `blk`: blocks 0 and 1, 2 and 3, or one
-    /// colour difference plane's.
-    fn horizontal_run(&self, frame: &mut Frame, mby: usize, blk: usize, inner: bool) {
-        let (plane, size) = plane_of(blk);
-        let (data, stride) = frame.plane_mut(plane);
-        let y = mby * size + if blk < 4 { (blk >> 1) * 8 } else { 0 } + if inner { 4 } else { 0 };
-        let at = self.lines.at(y, stride);
-        let pitch = stride * self.lines.step;
-        // Two segments to a block; a luma row has two blocks to a macroblock.
-        let per_mb = if blk < 4 { 4 } else { 2 };
-        let mut cached = (usize::MAX, 0u8);
-        edge_row(data, at, pitch, self.mb_w * size, self.pquant, |seg| {
-            let block = seg / 2;
-            if cached.0 != block {
-                let (mbx, b) = (seg / per_mb, if blk < 4 { blk + (block & 1) } else { blk });
-                let halves = if inner {
-                    self.inner(mbx, mby, b, false)
-                } else {
-                    self.outer(mbx, mby, b, false)
+        // The two rows of luma blocks, and the colour difference blocks: their planes, their
+        // first lines, and their masks' places in a group.
+        let (y, c) = (mby * 16, mby * 8);
+        let runs = [
+            (0, y, 0..2 * w),
+            (0, y + 8, 2 * w..4 * w),
+            (1, c, 4 * w..5 * w),
+            (2, c, 5 * w..6 * w),
+        ];
+        let planes = if self.luma_only { 2 } else { 4 };
+        let groups = if self.by_block { 4 } else { 3 };
+        for (kind, group) in masks.chunks(w * GROUP).take(groups).enumerate() {
+            for (plane, y, places) in runs.clone().into_iter().take(planes) {
+                let masks = group.get(places).unwrap_or_default();
+                let (data, stride) = frame.plane_mut(plane);
+                let pitch = stride * self.lines.step;
+                let at = self.lines.at(y, stride);
+                let upright = |data: &mut [u8], at: usize| {
+                    simd::uprights(data, at, (8, pitch), false, self.pq(), masks);
                 };
-                cached = (block, halves);
+                match kind {
+                    // The edges below these blocks.
+                    0 => simd::level(data, at + 8 * pitch, pitch, self.pq(), masks),
+                    1 => simd::level(data, at + 4 * pitch, pitch, self.pq(), masks),
+                    2 => upright(data, at),
+                    _ => upright(data, at + 4),
+                }
             }
-            cached.1 >> (seg & 1) & 1 == 1
-        });
+        }
     }
 
-    /// Filters the halves `halves` of a vertical edge of block `blk`: its left edge, or the
-    /// one through its middle.
-    fn vertical_edge(
-        &self,
-        frame: &mut Frame,
-        (mbx, mby): (usize, usize),
-        blk: usize,
-        inner: bool,
-        halves: u8,
-    ) {
-        let (plane, size) = plane_of(blk);
-        let (data, stride) = frame.plane_mut(plane);
-        let (mut x, mut y) = (mbx * size, mby * size);
-        if blk < 4 {
-            x += (blk & 1) * 8;
-            y += (blk >> 1) * 8;
+    /// Whether the macroblock below (`mbx`, `mby`) is in the picture and in the same slice:
+    /// slices are filtered apart (clause 8.6).
+    pub(crate) fn joins_below(&self, mbx: usize, mby: usize) -> bool {
+        let below = self.mb(mbx, mby + 1);
+        mby + 1 < self.mb_h && below.map(|m| m.slice) == self.mb(mbx, mby).map(|m| m.slice)
+    }
+
+    /// The masks of the macroblock at (`mbx`, `mby`), block by block, where every edge between
+    /// blocks is filtered: of the edges below them, through their middles, to their left and,
+    /// upright, through their middles.
+    fn all_edges(&self, mbx: usize, mby: usize) -> [[u8; 6]; 4] {
+        let below = if self.joins_below(mbx, mby) { 3 } else { 0 };
+        let left = if mbx > 0 { 3 } else { 0 };
+        [
+            [3, 3, below, below, below, below],
+            [0; 6],
+            [left, 3, left, 3, left, left],
+            [0; 6],
+        ]
+    }
+
+    /// The same where edges are chosen by the blocks' coding.
+    fn some_edges(&self, mbx: usize, mby: usize) -> [[u8; 6]; 4] {
+        let mut edges = [[0; 6]; 4];
+        let Some(mb) = self.mb(mbx, mby) else {
+            return edges;
+        };
+        let here = self.blocks(mb, mbx, mby);
+        let [below, across, left, down] = &mut edges;
+        if !mb.is_plain() || mb.four_mv {
+            [below[0], below[1]] = [0, 1].map(|i| between(&here, i, &here, i + 2, false));
+            [left[1], left[3]] = [0, 2].map(|i| between(&here, i, &here, i + 1, true));
         }
-        let offset = if inner { 4 } else { 0 };
-        let pitch = stride * self.lines.step;
-        for half in (0..2).filter(|h| halves >> h & 1 == 1) {
-            let at = self.lines.at(y + half * 4, stride) + x + offset;
-            edge_column(data, at, pitch, self.pquant);
+        if self.joins_below(mbx, mby)
+            && let Some(other) = self.mb(mbx, mby + 1)
+        {
+            let under = self.blocks(other, mbx, mby + 1);
+            [below[2], below[3], below[4], below[5]] =
+                [(2, 0), (3, 1), (4, 4), (5, 5)].map(|(i, j)| between(&here, i, &under, j, false));
         }
+        if let Some(before) = mbx.checked_sub(1)
+            && let Some(other) = self.mb(before, mby)
+        {
+            let other = self.blocks(other, before, mby);
+            [left[0], left[2], left[4], left[5]] =
+                [(1, 0), (3, 2), (4, 4), (5, 5)].map(|(i, j)| between(&other, i, &here, j, true));
+        }
+        if !mb.is_plain() {
+            let (split_across, split_down) = mb.splits();
+            let halves = across.iter_mut().zip(down).zip(mb.coded);
+            for (blk, ((across, down), coded)) in halves.enumerate() {
+                if split_across >> blk & 1 == 1 {
+                    *across = (coded | coded >> 2) & 3;
+                }
+                if split_down >> blk & 1 == 1 {
+                    let pairs = coded | coded >> 1;
+                    *down = pairs & 1 | pairs >> 1 & 2;
+                }
+            }
+        }
+        edges
+    }
+
+    /// `PQUANT` as the kernels take it.
+    pub(crate) fn pq(&self) -> i16 {
+        self.pquant as i16
     }
 }
 

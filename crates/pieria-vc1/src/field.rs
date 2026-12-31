@@ -11,7 +11,7 @@ use crate::inter::INTERLACE;
 use crate::intra::Rule;
 use crate::mv::{median3, median4};
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::Planes;
 use crate::state::Mv;
 
 /// What decoding a field picture holds besides a frame's.
@@ -75,7 +75,7 @@ fn representative(mvs: &[Mv; 4], four: bool) -> Mv {
 
 impl Pic<'_> {
     /// The field's vectors as a later B field's direct mode reads them.
-    pub(crate) fn field_motion(&self) -> Motion {
+    pub(crate) fn kept_motion(&self) -> Motion {
         let mut mvs = vec![Mv::default(); self.mb_w * self.mb_h];
         for (index, slot) in mvs.iter_mut().enumerate() {
             let at = (index % self.mb_w.max(1), index / self.mb_w.max(1));
@@ -179,20 +179,15 @@ impl Pic<'_> {
     }
 
     /// Reads the residual of an inter macroblock, `cbp` saying whether `CBPCY` is coded, and
-    /// writes the macroblock.
-    pub(crate) fn field_residual(
-        &mut self,
-        at: (usize, usize),
-        cbp: bool,
-        prediction: &Prediction,
-    ) -> Result<(), Damaged> {
+    /// adds it to the prediction the frame holds.
+    pub(crate) fn field_residual(&mut self, at: (usize, usize), cbp: bool) -> Result<(), Damaged> {
         let cbp = if cbp { self.read_interlace_cbp()? } else { 0 };
         let q = if cbp != 0 {
             self.mquant(at.0, at.1)?
         } else {
             self.edge_quant(at.0, at.1)
         };
-        self.inter_blocks(at, cbp, q, prediction, cbp != 0)
+        self.inter_blocks(at, cbp, q, cbp != 0)
     }
 
     /// Decodes the macroblock at (`mbx`, `mby`) of a field P picture.
@@ -233,13 +228,14 @@ impl Pic<'_> {
                 (cbp, true)
             }
         };
-        let mut prediction = Prediction::default();
         let mvs = self.mb_mvs(at, false);
-        let (c, opposite) = self.predict_field_mb(at, &mvs, four, false, &mut prediction);
+        let motion = self.field_motion();
+        let mut out = Planes::of(self.cur, self.lines, at);
+        let (c, opposite) = motion.macroblock(at, &mvs, four, false, &mut out);
         if let Some(mb) = self.mb_mut(mbx, mby) {
             mb.chroma_mv = (c.0 as i16, c.1 as i16);
             mb.chroma_opposite = opposite;
         }
-        self.field_residual(at, cbp, &prediction)
+        self.field_residual(at, cbp)
     }
 }

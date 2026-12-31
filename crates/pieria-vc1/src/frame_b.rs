@@ -2,30 +2,12 @@
 
 use crate::b_mb::{Mode as Direction, fraction};
 use crate::block::Damaged;
-use crate::frame::Frame;
+use crate::frame::{Frame, Lines};
 use crate::frame_mb::Mode;
 use crate::frame_mv::Target;
-use crate::mc::MAX;
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::{Motion, Planes, Prediction};
 use crate::state::{Mv, MvType, of, of_mut};
-
-/// Takes `from`'s lines of one field (or all, where `field` is None) into `to`, or averages
-/// them into it where `average`.
-fn merge(to: &mut [u8; MAX * MAX], from: &[u8; MAX * MAX], field: Option<bool>, average: bool) {
-    for (j, (t, f)) in to.chunks_mut(MAX).zip(from.chunks(MAX)).enumerate() {
-        if field.is_some_and(|bottom| (j % 2 == 1) != bottom) {
-            continue;
-        }
-        for (t, &f) in t.iter_mut().zip(f) {
-            *t = if average {
-                ((u16::from(*t) + u16::from(f) + 1) >> 1) as u8
-            } else {
-                f
-            };
-        }
-    }
-}
 
 /// A B macroblock's vectors: forward then backward, each for the top field (or the whole
 /// macroblock) and the bottom field, and which of them its prediction uses.
@@ -164,13 +146,14 @@ impl Pic<'_> {
         };
         let vectors = self.frame_b_vectors(at, &shape)?;
         self.fill_b_vectors(at, &shape, &vectors);
-        let mut prediction = Prediction::default();
+        let motion = self.motion();
+        let mut out = Planes::of(self.cur, Lines::FRAME, at);
         for (back, frame) in [(false, self.fwd), (true, self.bwd)] {
             if let Some(frame) = frame {
-                self.predict_b_frame(frame, at, two, &vectors, back, &mut prediction);
+                motion.b_frame(frame, at, two, (&vectors, back), &mut out);
             }
         }
-        self.frame_residual(at, cbp, mode.field_tx, &prediction)
+        self.frame_residual(at, cbp, mode.field_tx)
     }
 
     /// Reads a B macroblock's vectors (clause 10.8.6.1.5).
@@ -273,36 +256,40 @@ impl Pic<'_> {
             }
         }
     }
+}
 
-    /// Adds one anchor's part to a B macroblock's prediction: the fields its direction is
-    /// used for, averaged into what the other anchor gave where both predict a field.
-    fn predict_b_frame(
+impl Motion<'_> {
+    /// Predicts what the vectors `v` of one direction are used for of the B macroblock at `at`
+    /// from that direction's anchor `frame`: whole, or `two` fields apart. What the forward
+    /// anchor, which comes first, gave as well is averaged with.
+    fn b_frame(
         &self,
         frame: &Frame,
         at: (usize, usize),
         two: bool,
-        v: &Vectors,
-        back: bool,
-        out: &mut Prediction,
+        (v, back): (&Vectors, bool),
+        out: &mut Planes<'_>,
     ) {
-        let (used, other) = (of(&v.used, back), of(&v.used, !back));
-        if used == [false; 2] {
-            return;
-        }
-        let mut part = Prediction::default();
-        if two {
-            for bottom in [false, true].into_iter().filter(|&b| of(&used, b)) {
-                self.predict_frame_field(frame, at, bottom, v.get(back, bottom), &mut part);
-            }
-        } else {
-            self.predict_frame_whole(frame, at, v.get(back, false), &mut part);
-        }
+        let (used, met) = (of(&v.used, back), of(&v.used, false));
+        let mut other = None;
         for bottom in [false, true].into_iter().filter(|&b| of(&used, b)) {
-            // The backward anchor comes second: it meets what the forward one gave.
-            let average = back && of(&other, bottom);
-            merge(&mut out.y, &part.y, Some(bottom), average);
-            for (to, from) in out.c.iter_mut().zip(&part.c) {
-                merge(to, from, Some(bottom), average);
+            if !two && bottom {
+                break;
+            }
+            let predict = |out: &mut Planes<'_>| {
+                if two {
+                    self.frame_field(frame, at, bottom, v.get(back, bottom), out);
+                } else {
+                    self.frame_whole(frame, at, v.get(back, false), out);
+                }
+            };
+            if back && of(&met, bottom) {
+                let other = other.get_or_insert_with(Prediction::default);
+                predict(&mut other.planes());
+                let step = if two { 2 } else { 1 };
+                other.average_into(out, usize::from(bottom), step, self.luma_only);
+            } else {
+                predict(out);
             }
         }
     }

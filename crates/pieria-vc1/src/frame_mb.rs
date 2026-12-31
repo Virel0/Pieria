@@ -3,13 +3,14 @@
 use pieria_headers::vc1::PictureType;
 
 use crate::block::Damaged;
-use crate::frame::{add_block, put_block};
+use crate::frame::Lines;
 use crate::frame_mv::{Target, read_differential};
 use crate::inter::INTERLACE;
 use crate::intra::Rule;
 use crate::mv::smod;
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::Planes;
+use crate::simd;
 use crate::state::{Mv, MvType, Quant};
 use crate::transform::Block;
 
@@ -67,12 +68,15 @@ impl Pic<'_> {
 
     /// Writes intra block `blk`, or keeps it for overlap smoothing.
     fn place_frame_intra(&mut self, at: (usize, usize), blk: usize, field_tx: bool, block: &Block) {
+        if self.left_out(blk) {
+            return;
+        }
         if self.overlap {
             self.rows.store(at.0, blk, block, field_tx);
         } else {
             let (plane, start, pitch) = self.frame_block_place(at, blk, field_tx);
             let (data, _) = self.cur.plane_mut(plane);
-            put_block(data, start, pitch, block, 128);
+            simd::put(data, start, pitch, block, 128);
         }
     }
 
@@ -287,24 +291,22 @@ impl Pic<'_> {
             let mv = self.frame_mv(at, target, pattern >> (3 - i) & 1 == 1, false)?;
             self.store_frame_mv(at, target, mv, false);
         }
-        let mut prediction = Prediction::default();
+        let (motion, mvs) = (self.motion(), self.mb_mvs(at, false));
+        let mut out = Planes::of(self.cur, Lines::FRAME, at);
         if let Some(fwd) = self.fwd {
-            self.predict_frame_mb(fwd, at, mode.mv_type, false, &mut prediction);
+            motion.frame_mb(fwd, at, mode.mv_type, &mvs, &mut out);
         }
-        self.frame_residual(at, cbp, mode.field_tx, &prediction)
+        self.frame_residual(at, cbp, mode.field_tx)
     }
 
-    /// Writes an inter macroblock's prediction and decodes and adds its coded blocks.
+    /// Decodes the coded blocks of an inter macroblock and adds them to its prediction, which
+    /// the frame holds.
     pub(crate) fn frame_residual(
         &mut self,
         at: (usize, usize),
         cbp: u32,
         field_tx: bool,
-        prediction: &Prediction,
     ) -> Result<(), Damaged> {
-        for blk in 0..6 {
-            self.write_inter(at, blk, prediction, None);
-        }
         if cbp == 0 {
             return Ok(());
         }
@@ -314,13 +316,18 @@ impl Pic<'_> {
             if cbp >> (5 - blk) & 1 == 0 {
                 continue;
             }
-            let (block, transform, quarters) = self.inter_block(&mut transforms, q, &INTERLACE)?;
+            let mut block = [0; 64];
+            let coded = self.inter_block(&mut transforms, q, &INTERLACE, &mut block)?;
+            let (transform, quarters) = coded;
             if let Some(mb) = self.mb_mut(at.0, at.1) {
                 mb.set_block(blk, transform, quarters);
             }
+            if self.left_out(blk) {
+                continue;
+            }
             let (plane, start, pitch) = self.frame_block_place(at, blk, field_tx);
             let (data, _) = self.cur.plane_mut(plane);
-            add_block(data, start, pitch, &block);
+            simd::add(data, start, pitch, &block);
         }
         Ok(())
     }

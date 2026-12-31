@@ -11,6 +11,7 @@ use crate::{Stats, decode_threaded};
 use PictureType::{B, Bi, I, P};
 
 mod fields;
+mod luma;
 
 /// FNV-1a over a picture's planes, line by line.
 fn checksum(hash: &mut u64, p: &crate::Picture<'_>) {

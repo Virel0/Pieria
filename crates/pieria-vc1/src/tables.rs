@@ -29,6 +29,8 @@ pub(crate) mod small;
 pub(crate) struct CodingSet {
     /// `ACCOEF1` and `ACCOEF2`.
     pub(crate) vlc: Vlc,
+    /// The coefficients of the shortest codes, by the next [`SHORT`] bits.
+    pub(crate) short: Box<[Short; 1 << SHORT]>,
     /// Each index's run.
     pub(crate) runs: &'static [u8],
     /// Each index's level.
@@ -46,10 +48,78 @@ pub(crate) struct CodingSet {
     pub(crate) raw: Vec<(u32, u8)>,
 }
 
+/// How many bits [`CodingSet::short`] looks at.
+pub(crate) const SHORT: u32 = 11;
+
+/// A coefficient whose code and sign together are at most [`SHORT`] bits long: the level with its
+/// sign in the high 16 bits, whether it is the block's last in bit 15, the run in bits 8 to 14,
+/// and the bits of the code and the sign below. 0 where the code is longer, an escape or none.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Short(u32);
+
+impl Short {
+    fn new(bits: u32, run: u8, level: i32, last: bool) -> Self {
+        let rest = u32::from(last) << 15 | u32::from(run & 0x7F) << 8 | bits;
+        Self((level as u32) << 16 | rest)
+    }
+
+    /// The bits of the code and the sign, or 0.
+    #[inline(always)]
+    pub(crate) fn bits(self) -> u32 {
+        self.0 & 0xFF
+    }
+
+    #[inline(always)]
+    pub(crate) fn run(self) -> usize {
+        (self.0 >> 8 & 0x7F) as usize
+    }
+
+    #[inline(always)]
+    pub(crate) fn level(self) -> i32 {
+        self.0 as i32 >> 16
+    }
+
+    #[inline(always)]
+    pub(crate) fn last(self) -> bool {
+        self.0 & 0x8000 != 0
+    }
+}
+
+/// The table of the short codes among `codes` with lengths `lens`, whose runs and levels are
+/// `runs` and `levels`, those of last coefficients from index `start_of_last` on.
+fn short(
+    codes: &[u32],
+    lens: &[u8],
+    (runs, levels): (&[u8], &[u8]),
+    start_of_last: usize,
+) -> Box<[Short; 1 << SHORT]> {
+    let mut table = Box::new([Short::default(); 1 << SHORT]);
+    let coefficients = codes.iter().zip(lens).zip(runs.iter().zip(levels));
+    for (index, ((&code, &len), (&run, &level))) in coefficients.enumerate() {
+        let bits = u32::from(len) + 1;
+        if bits > SHORT {
+            continue;
+        }
+        let level = i32::from(level);
+        for (sign, level) in [(0, level), (1, -level)] {
+            let first = ((code << 1 | sign) << (SHORT - bits)) as usize;
+            let entries = table.iter_mut().skip(first).take(1 << (SHORT - bits));
+            entries.for_each(|e| *e = Short::new(bits, run, level, index >= start_of_last));
+        }
+    }
+    table
+}
+
 macro_rules! coding_set {
     ($m:ident) => {
         CodingSet {
             vlc: Vlc::new(&$m::CODES, &$m::LENS),
+            short: short(
+                &$m::CODES,
+                &$m::LENS,
+                (&$m::RUNS, &$m::LEVELS),
+                $m::START_OF_LAST,
+            ),
             runs: &$m::RUNS,
             levels: &$m::LEVELS,
             start_of_last: $m::START_OF_LAST as u32,

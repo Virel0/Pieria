@@ -51,6 +51,7 @@ struct Job<'a> {
     bwd: Option<&'a Frame>,
     motion: &'a [Motion; 2],
     distance: u8,
+    luma_only: bool,
 }
 
 /// Decodes one field into its lines of `cur`; `second` says whether `scratch` holds the
@@ -102,6 +103,7 @@ fn decode(
         st: state,
         cur,
         lines: Lines::field(field.bottom),
+        luma_only: job.luma_only,
         fwd: job.fwd,
         bwd: job.bwd,
         rows,
@@ -121,7 +123,7 @@ fn decode(
     };
     let (concealed, damaged) = pic.decode(&slices);
     let motion = if h.kind == PictureType::P {
-        pic.field_motion()
+        pic.kept_motion()
     } else {
         Motion::default()
     };
@@ -160,6 +162,7 @@ pub(crate) fn run_pair(work: Work, scratch: &mut Scratch) -> Done {
         colocated: _,
         mut cur,
         pair,
+        luma_only,
     } = work;
     let Some(pair) = pair else {
         return (cur, 0, 0);
@@ -173,6 +176,7 @@ pub(crate) fn run_pair(work: Work, scratch: &mut Scratch) -> Done {
         bwd: bwd.as_deref(),
         motion: &pair.motion,
         distance: pair.distance,
+        luma_only,
     };
     let (mut concealed, mut damaged, _) = decode(&job, &mut cur, scratch, false);
     match &pair.second {
@@ -368,6 +372,7 @@ impl Decoder {
                     distance: bwd.as_ref().map_or(0, |a| a.distance),
                 }),
                 bwd: bwd.map(|a| a.frame),
+                luma_only: self.luma_only,
             };
             self.send_b(work, meta)?;
         } else {
@@ -431,6 +436,7 @@ impl Decoder {
             bwd: None,
             motion: &none,
             distance: 0,
+            luma_only: self.luma_only,
         };
         let (mut concealed, mut damaged, motion) =
             decode(&job, &mut cur, &mut self.order.scratch, false);

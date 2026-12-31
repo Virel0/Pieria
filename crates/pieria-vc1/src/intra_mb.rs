@@ -1,9 +1,9 @@
 //! The macroblock layer of progressive I and BI pictures (clause 8.1.2, tables 27 and 28).
 
 use crate::block::Damaged;
-use crate::frame::put_block;
 use crate::intra::Rule;
 use crate::pic::Pic;
+use crate::simd;
 use crate::state::Quant;
 use crate::transform::Block;
 
@@ -47,12 +47,15 @@ impl Pic<'_> {
         block: &Block,
         bias: i16,
     ) {
+        if self.left_out(blk) {
+            return;
+        }
         if self.overlap {
             self.rows.store(mbx, blk, block, false);
         } else {
             let (plane, start, pitch) = self.block_place(mbx, mby, blk);
             let (data, _) = self.cur.plane_mut(plane);
-            put_block(data, start, pitch, block, bias);
+            simd::put(data, start, pitch, block, bias);
         }
     }
 

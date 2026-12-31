@@ -23,9 +23,11 @@ impl Frame {
             lines: [mb_h * 16, mb_h * 8, mb_h * 8],
             ..Self::default()
         };
-        for (data, (&stride, &lines)) in f.data.iter_mut().zip(f.stride.iter().zip(&f.lines)) {
+        let sizes = f.stride.iter().zip(&f.lines);
+        for (plane, (data, (&stride, &lines))) in f.data.iter_mut().zip(sizes).enumerate() {
             let bytes = limits.allocation((stride as u64).saturating_mul(lines as u64), 0)?;
-            *data = vec![0; bytes];
+            // Colour difference samples are mid-grey until written.
+            *data = vec![if plane == 0 { 0 } else { 128 }; bytes];
         }
         Ok(f)
     }

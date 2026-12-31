@@ -51,6 +51,8 @@ pub struct Decoder {
     tag: Option<u64>,
     /// Whether the entry point's range mapping is left to the caller.
     pub(crate) unmapped: bool,
+    /// Whether only luma is decoded.
+    pub(crate) luma_only: bool,
     pub(crate) stats: Stats,
 }
 
@@ -77,6 +79,12 @@ impl Decoder {
     /// [`Picture::range_map`]. Otherwise the decoder scales each picture as it goes out.
     pub fn leave_range_mapping(&mut self) {
         self.unmapped = true;
+    }
+
+    /// Decodes the luma plane alone, whose samples depend on no colour difference: that of the
+    /// pictures given out is all mid-grey. To be asked for before the first unit.
+    pub fn set_luma_only(&mut self, luma_only: bool) {
+        self.luma_only = luma_only;
     }
 
     /// What the decoder has done so far.

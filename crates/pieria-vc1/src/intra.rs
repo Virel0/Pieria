@@ -4,9 +4,10 @@
 
 use crate::block::{Damaged, coefficients, dc_differential};
 use crate::pic::Pic;
+use crate::simd;
 use crate::state::{Pred, Quant};
 use crate::tables::scan;
-use crate::transform::{Block, inverse_8x8};
+use crate::transform::Block;
 
 /// Table 74: `DQScale`, 2¹⁸ over each index; index 0 isn't used.
 const DQ_SCALE: [i32; 64] = [
@@ -61,23 +62,34 @@ fn ac_of(values: &[i16; 7], p: &Pred, q: Quant) -> [i32; 7] {
     }
 }
 
+/// Scales each coefficient by `double` and takes it `add` further from 0, where it isn't 0.
+#[inline]
+fn dequantize(block: &mut Block, double: i16, add: i16) {
+    for v in block {
+        // Wraps where a damaged stream's coefficient doesn't fit, as a cast from 32 bits does.
+        let further = if *v > 0 { add } else { -add };
+        let further = if *v == 0 { 0 } else { further };
+        *v = v.wrapping_mul(double).wrapping_add(further);
+    }
+}
+
 impl Pic<'_> {
     /// The neighbours of the block at (`bx`, `by`) of a predictor grid `w` wide: above, above
     /// to the left, and to the left; None where there is no intra block of this slice.
     #[inline]
-    fn neighbours(&self, blk: usize, w: usize, bx: usize, by: usize) -> [Option<Pred>; 3] {
+    fn neighbours(&self, blk: usize, w: usize, bx: usize, by: usize) -> [Option<&Pred>; 3] {
         let grid = self.st.preds(blk);
         let top = if blk < 4 {
             self.slice_top * 2
         } else {
             self.slice_top
         };
-        let get = |x: Option<usize>, y: Option<usize>| -> Option<Pred> {
+        let get = |x: Option<usize>, y: Option<usize>| -> Option<&Pred> {
             let (x, y) = (x?, y?);
             if y < top || x >= w {
                 return None;
             }
-            grid.get(y * w + x).copied().filter(|p| p.intra)
+            grid.get(y * w + x).filter(|p| p.intra)
         };
         let (up, left) = (by.checked_sub(1), bx.checked_sub(1));
         [get(Some(bx), up), get(left, up), get(left, Some(by))]
@@ -85,7 +97,7 @@ impl Pic<'_> {
 
     /// An intra block's DC predictor from its neighbours above, above to the left and to the
     /// left, and its direction: left (false) or top (true) (figures 39 and 40).
-    fn dc_predictor(&self, rule: Rule, [a, b, c]: [Option<Pred>; 3], q: Quant) -> (i32, bool) {
+    fn dc_predictor(&self, rule: Rule, [a, b, c]: [Option<&Pred>; 3], q: Quant) -> (i32, bool) {
         match (rule, a, c) {
             (Rule::SimpleMainIntra, ..) => {
                 let default = if self.overlap {
@@ -93,7 +105,7 @@ impl Pic<'_> {
                 } else {
                     (1024 + (q.dc_step() >> 1)) / q.dc_step().max(1)
                 };
-                let dc = |p: Option<Pred>| p.map_or(default, |p| dc_of(&p, q));
+                let dc = |p: Option<&Pred>| p.map_or(default, |p| dc_of(p, q));
                 let (a, b, c) = (dc(a), dc(b), dc(c));
                 if (b - a).abs() <= (b - c).abs() {
                     (c, false)
@@ -102,16 +114,16 @@ impl Pic<'_> {
                 }
             }
             (_, Some(pa), Some(pc)) => {
-                let (da, dc) = (dc_of(&pa, q), dc_of(&pc, q));
-                let db = b.map_or(0, |p| dc_of(&p, q));
+                let (da, dc) = (dc_of(pa, q), dc_of(pc, q));
+                let db = b.map_or(0, |p| dc_of(p, q));
                 if (db - da).abs() <= (db - dc).abs() {
                     (dc, false)
                 } else {
                     (da, true)
                 }
             }
-            (_, Some(pa), None) => (dc_of(&pa, q), true),
-            (_, None, Some(pc)) => (dc_of(&pc, q), false),
+            (_, Some(pa), None) => (dc_of(pa, q), true),
+            (_, None, Some(pc)) => (dc_of(pc, q), false),
             (_, None, None) => (0, false),
         }
     }
@@ -138,6 +150,14 @@ impl Pic<'_> {
         let (w, bx, by) = self.st.pred_place(mbx, mby, blk);
         let [a, b, c] = self.neighbours(blk, w, bx, by);
         let (predictor, from_top) = self.dc_predictor(rule, [a, b, c], q);
+        let predicts = a.is_some() || c.is_some();
+        // What the AC coefficients are predicted by: the neighbour in the direction, if there
+        // is one.
+        let ac = match (ac_pred, from_top, a, c) {
+            (true, true, Some(p), _) => Some(ac_of(&p.top, p, q)),
+            (true, false, _, Some(p)) => Some(ac_of(&p.left, p, q)),
+            _ => None,
+        };
         let dc = predictor + diff;
         let mut block = [0i16; 64];
         if ac_coded {
@@ -151,7 +171,6 @@ impl Pic<'_> {
             } else {
                 self.t.coding_set(false, h.transacfrm, h.pqindex)
             };
-            let predicts = a.is_some() || c.is_some();
             let order: &[u8; 64] = match (rule, ac_pred, from_top) {
                 (Rule::Inter(order), ..) => order,
                 (Rule::InterlacedFrame, false, _) => &scan::INTERLACE_8X8,
@@ -161,28 +180,23 @@ impl Pic<'_> {
                 (_, true, false) => &scan::INTRA_VERTICAL,
             };
             coefficients(&mut self.bits, set, &mut self.esc, 1, 64, |i, level| {
-                let at = order.get(i).copied().map_or(0, usize::from);
-                if let Some(v) = block.get_mut(at) {
+                let at = order.get(i & 63).copied().map_or(0, usize::from);
+                if let Some(v) = block.get_mut(at & 63) {
                     *v = level as i16;
                 }
             })?;
         }
-        if ac_pred {
-            // The neighbour in the direction, if there is one.
-            match (from_top, a, c) {
-                (true, Some(p), _) => {
-                    let add = ac_of(&p.top, &p, q);
-                    for (v, a) in block.iter_mut().skip(1).zip(add) {
-                        *v = (i32::from(*v) + a) as i16;
-                    }
-                }
-                (false, _, Some(p)) => {
-                    let add = ac_of(&p.left, &p, q);
-                    for (v, a) in block.iter_mut().skip(8).step_by(8).zip(add) {
-                        *v = (i32::from(*v) + a) as i16;
-                    }
-                }
-                _ => {}
+        if let Some(ac) = ac {
+            let add = |v: &mut i16, a: i32| *v = (i32::from(*v) + a) as i16;
+            if from_top {
+                block
+                    .iter_mut()
+                    .skip(1)
+                    .zip(ac)
+                    .for_each(|(v, a)| add(v, a));
+            } else {
+                let column = block.iter_mut().skip(8).step_by(8);
+                column.zip(ac).for_each(|(v, a)| add(v, a));
             }
         }
         let mut pred = Pred {
@@ -200,20 +214,12 @@ impl Pic<'_> {
         if let Some(p) = self.st.preds_mut(blk).get_mut(by * w + bx) {
             *p = pred;
         }
-        let (double, add) = (
-            i32::from(q.double),
-            if self.h.uniform {
-                0
-            } else {
-                i32::from(q.mquant)
-            },
-        );
-        for v in block.iter_mut().skip(1).filter(|v| **v != 0) {
-            let level = i32::from(*v);
-            *v = (level * double + level.signum() * add) as i16;
+        if ac_coded || ac.is_some() {
+            let add = if self.h.uniform { 0 } else { q.mquant };
+            dequantize(&mut block, i16::from(q.double), i16::from(add));
         }
         block[0] = (dc * q.dc_step()) as i16;
-        inverse_8x8(&mut block);
+        simd::inverse(&mut block, 0, 0, 8, 8);
         Ok(block)
     }
 }

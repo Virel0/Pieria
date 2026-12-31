@@ -3,12 +3,14 @@
 use pieria_headers::vc1::MvMode;
 
 use crate::block::Damaged;
-use crate::inter::{ADVANCED, INTERLACE, SIMPLE_MAIN, Scans};
+use crate::inter::{ADVANCED, Coded, INTERLACE, SIMPLE_MAIN, Scans};
 use crate::intra::Rule;
 use crate::mv::{MvData, chroma_mv, median3, median4, read_mv_data, smod};
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::Planes;
+use crate::simd;
 use crate::state::{Mv, Quant};
+use crate::transform::Block;
 
 impl Pic<'_> {
     /// The scans of the picture's inter blocks, and of its intra blocks.
@@ -97,24 +99,24 @@ impl Pic<'_> {
                 q = self.read_mquant()?;
             }
         }
-        let (x, y) = (i32::from(mv.x), i32::from(mv.y));
-        let mut prediction = Prediction::default();
+        let v = (i32::from(mv.x), i32::from(mv.y));
+        let (motion, bicubic) = (self.motion(), self.bicubic());
+        let mut out = Planes::of(self.cur, self.lines, at);
+        let c = chroma_mv(v.0, v.1, self.c.fast_uv_mc);
         if let Some(fwd) = self.fwd {
-            self.predict_luma(
-                fwd,
-                (mbx * 16, mby * 16),
-                (x, y),
-                (16, 16),
-                &mut prediction.y,
-                (0, 0),
-            );
-            let c = chroma_mv(x, y, self.c.fast_uv_mc);
-            self.predict_chroma(fwd, at, c, &mut prediction.c);
-            if let Some(mb) = self.mb_mut(mbx, mby) {
-                mb.chroma_mv = (c.0 as i16, c.1 as i16);
-            }
+            motion.luma(fwd, at, (0, 0), v, (16, 16), bicubic, &mut out);
+            motion.chroma(fwd, at, motion.pull_back_chroma(c, at), &mut out);
         }
-        self.inter_blocks(at, cbp, q, &prediction, data.more)
+        if let Some(mb) = self.mb_mut(mbx, mby) {
+            mb.chroma_mv = (c.0 as i16, c.1 as i16);
+        }
+        self.inter_blocks(at, cbp, q, data.more)
+    }
+
+    /// Whether a P picture's luma is predicted with the bicubic filter.
+    #[inline]
+    fn bicubic(&self) -> bool {
+        self.mv_mode() != MvMode::HalfPelBilinear
     }
 
     /// Reads `CBPCY` of a P or B picture.
@@ -124,29 +126,43 @@ impl Pic<'_> {
         table.ok_or(Damaged)?.read(&mut self.bits).ok_or(Damaged)
     }
 
-    /// Decodes the coded blocks of an inter macroblock (those of `cbp`) and writes it.
+    /// Decodes the coded blocks of an inter macroblock (those of `cbp`) and adds them to its
+    /// prediction, which the frame holds.
     pub(crate) fn inter_blocks(
         &mut self,
         at: (usize, usize),
         cbp: u32,
         q: Quant,
-        prediction: &Prediction,
         any_coded: bool,
     ) -> Result<(), Damaged> {
         let mut transforms = self.read_ttmb(any_coded && cbp != 0)?;
         let scans = self.scans();
-        for blk in 0..6 {
-            if cbp >> (5 - blk) & 1 == 0 {
-                self.write_inter(at, blk, prediction, None);
-                continue;
-            }
-            let (block, transform, quarters) = self.inter_block(&mut transforms, q, scans)?;
-            if let Some(mb) = self.mb_mut(at.0, at.1) {
-                mb.set_block(blk, transform, quarters);
-            }
-            self.write_inter(at, blk, prediction, Some(&block));
+        for blk in (0..6).filter(|blk| cbp >> (5 - blk) & 1 == 1) {
+            let mut block = [0; 64];
+            let coded = self.inter_block(&mut transforms, q, scans, &mut block)?;
+            self.add_inter(at, blk, &block, coded);
         }
         Ok(())
+    }
+
+    /// Adds `block`, the residual of block `blk` of the macroblock at `at`, to its prediction in
+    /// the frame, and notes its transform and which of its quarters have coefficients.
+    fn add_inter(
+        &mut self,
+        at: (usize, usize),
+        blk: usize,
+        block: &Block,
+        (transform, quarters): Coded,
+    ) {
+        if let Some(mb) = self.mb_mut(at.0, at.1) {
+            mb.set_block(blk, transform, quarters);
+        }
+        if self.left_out(blk) {
+            return;
+        }
+        let (plane, start, pitch) = self.block_place(at.0, at.1, blk);
+        let (data, _) = self.cur.plane_mut(plane);
+        simd::add(data, start, pitch, block);
     }
 
     /// An intra macroblock of a P or B picture: `ac_coded` is its `more_present` flag.
@@ -219,27 +235,24 @@ impl Pic<'_> {
             mb.intra = intra_mask;
         }
         // The prediction of the inter blocks.
-        let mut prediction = Prediction::default();
+        let (motion, bicubic) = (self.motion(), self.bicubic());
+        let chroma = four_mv_chroma(&mvs).map(|(x, y)| chroma_mv(x, y, self.c.fast_uv_mc));
+        let mut out = Planes::of(self.cur, self.lines, at);
         if let Some(fwd) = self.fwd {
             for (blk, m) in mvs.iter().enumerate().filter(|(_, m)| !m.intra) {
-                let (ox, oy) = ((blk & 1) * 8, (blk >> 1) * 8);
+                let place = ((blk & 1) * 8, (blk >> 1) * 8);
                 let v = (i32::from(m.x), i32::from(m.y));
-                let place = (mbx * 16 + ox, mby * 16 + oy);
-                self.predict_luma(fwd, place, v, (8, 8), &mut prediction.y, (ox, oy));
+                motion.luma(fwd, at, place, v, (8, 8), bicubic, &mut out);
             }
-            if let Some((x, y)) = four_mv_chroma(&mvs) {
-                let c = chroma_mv(x, y, self.c.fast_uv_mc);
-                self.predict_chroma(fwd, at, c, &mut prediction.c);
-                if let Some(mb) = self.mb_mut(mbx, mby) {
-                    mb.chroma_mv = (c.0 as i16, c.1 as i16);
-                }
+            if let Some(c) = chroma {
+                motion.chroma(fwd, at, motion.pull_back_chroma(c, at), &mut out);
             }
+        }
+        if let (Some(c), Some(mb)) = (chroma, self.mb_mut(mbx, mby)) {
+            mb.chroma_mv = (c.0 as i16, c.1 as i16);
         }
         let any_more = data.iter().any(|d| d.more);
         if intra_mask == 0 && !any_more && cbp & 3 == 0 {
-            for blk in 0..6 {
-                self.write_inter(at, blk, &prediction, None);
-            }
             return Ok(());
         }
         let q = self.mquant(mbx, mby)?;
@@ -260,13 +273,9 @@ impl Pic<'_> {
                 let block = self.intra_block(at, blk, q, coded(blk), ac_pred, rule)?;
                 self.place_intra(mbx, mby, blk, &block, 128);
             } else if coded(blk) {
-                let (block, transform, quarters) = self.inter_block(&mut transforms, q, scans)?;
-                if let Some(mb) = self.mb_mut(mbx, mby) {
-                    mb.set_block(blk, transform, quarters);
-                }
-                self.write_inter(at, blk, &prediction, Some(&block));
-            } else {
-                self.write_inter(at, blk, &prediction, None);
+                let mut block = [0; 64];
+                let coded = self.inter_block(&mut transforms, q, scans, &mut block)?;
+                self.add_inter(at, blk, &block, coded);
             }
         }
         Ok(())
