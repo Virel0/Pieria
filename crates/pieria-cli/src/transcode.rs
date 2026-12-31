@@ -18,7 +18,7 @@
 //! pieria transcode FILE OUT --video N --format mp4|mkv --codec h264|h265|av1 [...]
 //! ```
 //!
-//! FILE is a Matroska, WebM, MP4 or QuickTime file, a transport stream or an AVI file; `--video` and `--audio` name streams by
+//! FILE is a Matroska, WebM, MP4 or QuickTime file, a transport or program stream, or an AVI or ASF file; `--video` and `--audio` name streams by
 //! their place in `pieria probe`'s report. The video is H.264, H.265, AV1, VC-1, VP8, VP9 or MPEG-2, decoded
 //! as `gpu-decode` decodes it ([`video`]): through Vulkan Video where its pictures are
 //! processed; otherwise through VA-API where no Vulkan device decodes an H.264 or H.265 stream

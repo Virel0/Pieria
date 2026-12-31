@@ -223,7 +223,7 @@ pub(crate) fn audio_zero(
 /// When the audio stream's first sample is shown: a Matroska track's first block's time; in an
 /// MP4 file, where its empty edits end ([`empty_edits_ns`]), as `pieria-audio` decodes from the
 /// first edit that shows media and the video's times include the empty edits; in an AVI file, its
-/// `dwStart`; in a transport or program stream, its first presentation time.
+/// `dwStart`; in an ASF file, its first frame's time; in a transport or program stream, its first presentation time.
 pub(crate) fn first_sample_ns(
     source: super::Media<'_>,
     file: &File<'_>,
@@ -242,6 +242,19 @@ pub(crate) fn first_sample_ns(
                 let tick = (u64::from(s.scale), u64::from(s.rate));
                 super::video::nanoseconds(i64::from(s.start), tick)
             }));
+        }
+        File::Asf(asf) => {
+            let place = asf
+                .streams
+                .iter()
+                .position(|s| u64::from(s.number) == stream.id);
+            let mut first = 0;
+            pieria_asf::each_frame(source, asf, place.as_slice(), 0, &Limits::default(), |f| {
+                first = f.time;
+                Ok(std::ops::ControlFlow::Break(()))
+            })
+            .map_err(failure)?;
+            return Ok(super::video::nanoseconds(first, (1, 1000)));
         }
         File::Ts(ts) => {
             let first = pieria_remux::transport_time(ts, stream.id).unwrap_or(0);

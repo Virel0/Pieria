@@ -245,5 +245,6 @@ def spread():
     write('spread.wma', out, packets, (700, 700))
 
 
-for make in (objects, widths, alone, several, spread):
-    make()
+if __name__ == '__main__':
+    for make in (objects, widths, alone, several, spread):
+        make()

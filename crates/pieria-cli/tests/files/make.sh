@@ -343,3 +343,14 @@ done > turned-176x144.crcs <<'TURNS'
 0 mirrored -display_rotation 180 -display_hflip
 -90 mirrored -display_rotation -90 -display_hflip
 TURNS
+
+# Video in ASF, which stores when frames are decoded: asf.times holds when ffmpeg's decoder shows
+# each picture, in milliseconds, but for the last ones, which it doesn't time.
+for name in h264-pyramid-176x144.mkv mpeg4-96x64.mkv mpeg2-open-gop-176x144.mkv vp8-vorbis-96x64.webm; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i "$name" -map 0:v -c copy -fflags +bitexact "${name%.*}.wmv"
+  printf '%s' "${name%.*}"
+  ffprobe -v error -show_entries frame=best_effort_timestamp -of csv=p=0 "${name%.*}.wmv" |
+    awk -F, '$1 != "N/A" { printf " %s", $1 }'
+  echo
+done > asf.times

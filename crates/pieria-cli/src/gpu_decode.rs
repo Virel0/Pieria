@@ -1,6 +1,6 @@
 //! `pieria gpu-decode IN -o OUT [--device N] [--api auto|vulkan|vaapi|nvdec|cpu]`: decodes an
 //! H.264 or H.265 Annex B byte stream, an AV1 stream, or the H.264, H.265 or AV1 video of a
-//! Matroska or MP4 file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264,
+//! Matroska, MP4 or ASF file, on a GPU through Vulkan Video, VA-API or NVIDIA's NVDEC, or H.264,
 //! H.265, AV1, VP8 or VP9 on the processor, and writes the pictures in output order, cropped as the stream
 //! says, then prints a summary as one line of JSON, which names the interface that finished
 //! (`api`).
@@ -10,11 +10,11 @@
 //! top ten bits of two little-endian bytes). An output named `*.y4m` gets a YUV4MPEG2 stream
 //! instead, with planar samples (`C420mpeg2`, or `C420p10` at 10 bits).
 //!
-//! An input that is a Matroska, WebM, MP4 or QuickTime file (by its first bytes) has its video
+//! An input that is a Matroska, WebM, MP4, QuickTime or ASF file (by its first bytes) has its video
 //! stream decoded: the one `--video-stream N` names, numbered as `pieria probe` lists streams,
 //! or its first ([`container`]). H.264 and H.265 go to the decoder as their elementary streams,
 //! the configuration record's parameter sets first, AV1 as temporal units after its record's
-//! OBUs, VP8 a frame and VP9 a frame or superframe at a time, and VC-1 from Matroska as
+//! OBUs, VP8 a frame and VP9 a frame or superframe at a time, and VC-1 from Matroska and ASF as
 //! `pieria_remux::Elementary` lays it out. Of Dolby Vision, the base layer is decoded alone;
 //! profile 5, which has none to
 //! show alone, is refused (exit status 4), unless the `dolby-vision-5` feature is built and
@@ -383,7 +383,7 @@ fn decode(options: &Options) -> Result<Summary, Failure> {
     if chosen.is_none() && options.video_stream.is_some() && options.subtitles.is_none() {
         return Err(Failure::new(
             4,
-            "--video-stream names a video stream of a Matroska or MP4 file",
+            "--video-stream names a video stream of a Matroska, MP4 or ASF file",
         ));
     }
     let script = script(options)?;

@@ -1,5 +1,5 @@
 //! The files `pieria transcode` reads: Matroska, WebM, MP4, QuickTime, MPEG transport streams
-//! (M2TS among them), program streams and AVI, and where in one a run from a later segment starts
+//! (M2TS among them), program streams, AVI and ASF, and where in one a run from a later segment starts
 //! reading.
 
 use pieria_core::Limits;
@@ -16,6 +16,7 @@ pub(crate) enum Read {
     Matroska(pieria_mkv::Matroska),
     Mp4(pieria_mp4::Movie),
     Avi(pieria_avi::Avi, pieria_avi::Index),
+    Asf(pieria_asf::Asf),
     Ts(pieria_ts::TransportStream),
     Ps(pieria_ts::ps::ProgramStream),
 }
@@ -41,9 +42,10 @@ impl Read {
                 let index = pieria_avi::read_index(source, &avi, limits).map_err(failure)?;
                 Self::Avi(avi, index)
             }
+            Container::Asf => Self::Asf(pieria_asf::read(source, limits).map_err(failure)?),
             _ => {
                 return Err(unsupported(
-                    "transcoding from other than Matroska, MP4, a transport or program stream or AVI",
+                    "transcoding from other than Matroska, MP4, a transport or program stream, AVI or ASF",
                 ));
             }
         })
@@ -54,6 +56,7 @@ impl Read {
             Self::Matroska(mkv) => File::Matroska(mkv),
             Self::Mp4(movie) => File::Mp4(movie),
             Self::Avi(avi, index) => File::Avi(avi, index),
+            Self::Asf(asf) => File::Asf(asf),
             Self::Ts(ts) => File::Ts(ts),
             Self::Ps(ps) => File::Ps(ps),
         }
@@ -70,7 +73,9 @@ pub(crate) fn clocked(file: &File<'_>) -> bool {
 /// keyframe comes before it. For VC-1 whose timestamps are decoding times, the keyframe before
 /// that one ([`vc1::start_keyframe`]). A transport or program stream has no index: its keyframe is
 /// found by halving the file ([`pieria_remux::transport_start`], [`pieria_remux::program_start`]),
-/// and one whose clock is seen to jump back is refused whichever segment the run starts at.
+/// and one whose clock is seen to jump back is refused whichever segment the run starts at. An ASF
+/// file's keyframe is found from its index's entry before the time ([`pieria_remux::asf_start`]),
+/// as listing every keyframe takes reading the whole file.
 pub(crate) fn start(
     source: super::Media<'_>,
     file: &File<'_>,
@@ -93,7 +98,7 @@ pub(crate) fn start(
     }
     let limits = Limits::default();
     let at = o.starts.get(o.from).copied().unwrap_or(0);
-    if clocked(file) {
+    if clocked(file) || matches!(file, File::Asf(_)) {
         return by_clock(source, file, tracks, at);
     }
     let list = pieria_probe::keyframes(source, &limits, Some(o.video)).map_err(failure)?;
@@ -126,7 +131,7 @@ pub(crate) fn start(
     Ok(Some((start, keyframe.pts_ns.saturating_sub(first))))
 }
 
-/// [`start`] in a transport or program stream for a segment that starts at `at`.
+/// [`start`] in a transport or program stream, or an ASF file, for a segment that starts at `at`.
 fn by_clock(
     source: super::Media<'_>,
     file: &File<'_>,
@@ -139,6 +144,7 @@ fn by_clock(
     let found = match file {
         File::Ts(ts) => pieria_remux::transport_start(source, ts, tracks.video, ticks, &limits),
         File::Ps(ps) => pieria_remux::program_start(source, ps, tracks.video, ticks, &limits),
+        File::Asf(asf) => pieria_remux::asf_start(source, asf, tracks.video, ticks, &limits),
         _ => Ok(None),
     };
     let Some(start) = found.map_err(failure)? else {

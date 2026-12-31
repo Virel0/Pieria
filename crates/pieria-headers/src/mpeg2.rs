@@ -233,10 +233,21 @@ fn progressive_frame(r: &mut BitReader<'_>) -> Result<bool, Error> {
 /// temporal reference, then the coding type, 1 in every picture ffprobe marked as a keyframe
 /// and 2 in the others (`docs/observations/mpeg2-video.md`).
 pub fn starts_keyframe(start: &[u8]) -> bool {
+    coding_type(start) == Some(1)
+}
+
+/// Whether the first picture in `start` is a B-picture, shown before the picture decoded just
+/// before it: its coding type is 3.
+pub fn starts_b_picture(start: &[u8]) -> bool {
+    coding_type(start) == Some(3)
+}
+
+/// The first picture's coding type in `start`.
+fn coding_type(start: &[u8]) -> Option<u8> {
     start_codes(start)
         .find(|&(code, _)| code == PICTURE)
         .and_then(|(_, at)| start.get(at + 1))
-        .is_some_and(|b| (b >> 3) & 7 == 1)
+        .map(|b| (b >> 3) & 7)
 }
 
 /// The profile's name, for the profile and level bytes observed.

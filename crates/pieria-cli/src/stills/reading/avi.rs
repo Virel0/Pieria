@@ -84,19 +84,34 @@ impl AviVideo {
             Some(target) => self.start(file, target, limits)?,
             None => None,
         };
-        let tracks = Tracks {
-            video: self.stream as u64,
-            audio: None,
-            reorder_frames: 0,
-            frame_rate: (1, 1),
-            audio_samples: None,
-        };
-        each_packet(file, &self.file(), &tracks, start, limits, |p| {
-            each(Coded {
-                pts_ns: Some(self.ns(p.pts)),
-                keyframe: p.keyframe,
-                data: p.data,
-            })
-        })
+        let video = (&self.file(), self.stream as u64);
+        let tick = (1, u64::from(self.clock.1));
+        each_coded(file, video, start, tick, limits, each)
     }
+}
+
+/// Calls `each` with every frame of the video stream `id` of `read`, the file `source` holds, from
+/// `start` or its start, its times in ticks of `tick` seconds.
+pub(super) fn each_coded(
+    source: &File,
+    (read, id): (&pieria_remux::File<'_>, u64),
+    start: Option<Start>,
+    tick: (u64, u64),
+    limits: &Limits,
+    each: &mut dyn FnMut(Coded) -> Result<ControlFlow<()>, Error>,
+) -> Result<(), Error> {
+    let tracks = Tracks {
+        video: id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (1, 1),
+        audio_samples: None,
+    };
+    each_packet(source, read, &tracks, start, limits, |p| {
+        each(Coded {
+            pts_ns: Some(scaled_ns(p.pts, tick)),
+            keyframe: p.keyframe,
+            data: p.data,
+        })
+    })
 }

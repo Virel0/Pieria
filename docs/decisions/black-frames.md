@@ -3,7 +3,7 @@ a window the way Melete's `fps=1,scale=160:-2,format=gray,blackframe=amount=0:th
 with `-ss S -t L` does (`docs/observations/stills.md`), and prints every second's `t` and
 `pblack` as JSON. The window starts S seconds after the file's start; its frames are decoded from
 the last keyframe at or before it (Matroska's cues, MP4's sync samples, the keyframes of an AVI
-file's index, a transport stream read from its start), those before it or L seconds or more in left out. Second `n` is measured on the
+file's index, ASF's index, a transport stream read from its start), those before it or L seconds or more in left out. Second `n` is measured on the
 last frame less than `n + ½` seconds in (the one before where none is), from the first frame's
 second up to the last frame's end rounded, less one. The frame is resized to `--width` (160) by
 an even height, with ffmpeg's default cubic, turned to full-range grey as ffmpeg's

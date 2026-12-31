@@ -7,8 +7,9 @@
 //!
 //! [`read`] reads the header whole, within the [`Limits`]: the file's times, its streams and
 //! what's said of them, its tags and chapters. [`each_frame`] puts the frames of chosen streams
-//! together from the data packets that follow. [`read_index`] reads the index
-//! after them, and [`keyframes`] lists a video stream's keyframes with the times they're shown.
+//! together from the data packets that follow, and [`ShownOrder`] works out when a video stream's
+//! are shown. [`read_index`] reads the index after them, and [`keyframes`] lists a video stream's
+//! keyframes with the times they're shown.
 
 #![forbid(unsafe_code)]
 
@@ -19,6 +20,7 @@ mod index;
 mod keyframes;
 mod object;
 mod packet;
+mod shown;
 #[cfg(test)]
 mod testing;
 
@@ -27,7 +29,8 @@ use pieria_core::{Error, Limits, Source};
 pub use frames::{Frame, each_frame};
 pub use header::{Chapter, FileInfo, Format, Stream};
 pub use index::{Index, read_index};
-pub use keyframes::{Keyframe, keyframes};
+pub use keyframes::{Keyframe, keyframe_before, keyframes};
+pub use shown::{Shown, ShownOrder};
 
 use object::{DATA, HEADER, content, find, object};
 
@@ -51,6 +54,33 @@ pub struct Asf {
     packets_at: u64,
     /// Where the data packets end, if the file says.
     packets_end: Option<u64>,
+}
+
+impl Asf {
+    /// The number of the data packet at `offset`, for [`each_frame`] to read from; the first's
+    /// where the packets aren't all of one size, as only walking them tells.
+    pub fn packet_at(&self, offset: u64) -> u64 {
+        let (least, most) = (self.file.least_packet_size, self.file.packet_size);
+        let before = offset.saturating_sub(self.packets_at);
+        let packets = before.checked_div(most.into());
+        packets.filter(|_| least == most).unwrap_or(0)
+    }
+
+    /// Where the file ends, if that's before its data packets are said to end and reading its
+    /// frames `ended` there: it was cut short.
+    pub fn cut_short<S: Source + ?Sized>(
+        &self,
+        source: &S,
+        ended: &Result<(), Error>,
+    ) -> Option<u64> {
+        let size = source.size()?;
+        let there = match ended {
+            Ok(()) => true,
+            Err(Error::Truncated { at }) => *at >= size,
+            Err(_) => false,
+        };
+        (there && self.packets_end.is_some_and(|end| end > size)).then_some(size)
+    }
 }
 
 /// Whether a file whose first bytes are `start` is an ASF file.

@@ -82,10 +82,22 @@ fn reads_the_decoders_buffer_fixed_rates_and_colours() {
         (read.full_range, read.colour),
         (Some(true), Some((1, 6, 5)))
     );
+    assert_eq!(read.low_delay, Some(false));
     // Cut short anywhere in the layer, there is none.
     for n in 0..data.len() - 1 {
         assert_eq!(find_layer(&data[..n]), None);
     }
+}
+
+#[test]
+fn reads_whether_pictures_are_shown_out_of_order() {
+    let layer = |bits: &str| {
+        let data = format!("00000120{bits}00cd1684481443");
+        find_layer(&hex(&data)).unwrap().low_delay
+    };
+    // Encodes without B-frames and with them: the bit after the chroma format.
+    assert_eq!(layer("00c4a588"), Some(true));
+    assert_eq!(layer("00c4a508"), Some(false));
 }
 
 #[test]

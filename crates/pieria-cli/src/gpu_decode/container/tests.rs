@@ -143,6 +143,44 @@ fn hands_on_the_same_coded_pictures_as_the_elementary_stream() {
 }
 
 #[test]
+fn hands_on_the_same_units_from_asf_as_from_matroska() {
+    let asf = crates().join("pieria-asf/tests/files");
+    let probe = crates().join("pieria-probe/tests/files");
+    for (wmv, mkv, codec) in [
+        (
+            file("h264-pyramid-176x144.wmv"),
+            file("h264-pyramid-176x144.mkv"),
+            Codec::H264,
+        ),
+        (
+            file("vp8-vorbis-96x64.wmv"),
+            file("vp8-vorbis-96x64.webm"),
+            Codec::Vp8,
+        ),
+        (
+            asf.join("vc1-main.wmv").into(),
+            probe.join("vc1-main.mkv").into(),
+            Codec::Vc1,
+        ),
+        (
+            asf.join("vc1-advanced.wmv").into(),
+            probe.join("vc1-advanced.mkv").into(),
+            Codec::Vc1,
+        ),
+    ] {
+        let chosen = choose(&wmv, None, &Limits::default()).unwrap().unwrap();
+        assert_eq!(chosen.codec, codec, "{wmv:?}");
+        let (ours, theirs) = (units(&wmv), units(&mkv));
+        assert!(ours.len() > 10 && ours == theirs, "{wmv:?}");
+    }
+    // Codecs nothing here decodes.
+    for name in ["wmv1-mp3-ac3.wmv", "wmv2-wmav2.wmv", "msmpeg4-wmav1.wmv"] {
+        let refused = choose(&asf.join(name).into(), None, &Limits::default()).unwrap_err();
+        assert_eq!(refused.code, 4, "{name}");
+    }
+}
+
+#[test]
 fn chooses_the_video_stream_named_or_the_first() {
     let limits = Limits::default();
     let mkv = crates()

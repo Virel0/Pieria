@@ -35,7 +35,7 @@ fn bits(r: &mut BitReader<'_>, n: u32) -> Result<u8, Error> {
 }
 
 /// A code of up to `most` 1 bits ended by a 0 (or by reaching `most`): how many 1s.
-fn ones(r: &mut BitReader<'_>, most: u8) -> Result<u8, Error> {
+pub(super) fn ones(r: &mut BitReader<'_>, most: u8) -> Result<u8, Error> {
     let mut n = 0;
     while n < most && r.read_bit()? {
         n += 1;
@@ -52,8 +52,8 @@ fn zeros(r: &mut BitReader<'_>, most: u8) -> Result<u8, Error> {
     Ok(n)
 }
 
-/// A Simple or Main profile picture (tables 16, 17, 19 and 21).
-pub(super) fn simple_main(
+/// A Simple or Main profile picture's fields up to its type, a BI picture's still B.
+pub(super) fn simple_main_type(
     r: &mut BitReader<'_>,
     c: &Coding,
     h: &mut PictureHeader,
@@ -79,6 +79,16 @@ pub(super) fn simple_main(
             _ => PictureType::B,
         }
     };
+    Ok(())
+}
+
+/// A Simple or Main profile picture (tables 16, 17, 19 and 21).
+pub(super) fn simple_main(
+    r: &mut BitReader<'_>,
+    c: &Coding,
+    h: &mut PictureHeader,
+) -> Result<(), Error> {
+    simple_main_type(r, c, h)?;
     if h.kind == PictureType::B {
         h.bfraction = bfraction(r, c)?;
         if h.bfraction == 22 {
@@ -102,6 +112,17 @@ pub(super) fn simple_main(
     }
 }
 
+/// An Advanced profile frame picture's type (table 33).
+pub(super) fn frame_type(r: &mut BitReader<'_>) -> Result<PictureType, Error> {
+    Ok(match ones(r, 4)? {
+        0 => PictureType::P,
+        1 => PictureType::B,
+        2 => PictureType::I,
+        3 => PictureType::Bi,
+        _ => PictureType::Skipped,
+    })
+}
+
 /// An Advanced profile frame (tables 18, 20, 22, 23 and 82 to 84).
 pub(super) fn advanced(
     r: &mut BitReader<'_>,
@@ -120,13 +141,7 @@ pub(super) fn advanced(
             }
         };
     }
-    h.kind = match ones(r, 4)? {
-        0 => PictureType::P,
-        1 => PictureType::B,
-        2 => PictureType::I,
-        3 => PictureType::Bi,
-        _ => PictureType::Skipped,
-    };
+    h.kind = frame_type(r)?;
     if c.frame_counter && h.kind != PictureType::Skipped {
         r.skip_bits(8)?; // TFCNTR
     }

@@ -114,3 +114,27 @@ fn a_tracks_frames_are_read_for_its_timestamps_without_a_gpu() {
     // Its frames hold no picture that reads, so they say nothing of the timestamps.
     assert_eq!(delayed(&input, &limits).ok(), Some(None));
 }
+
+#[test]
+fn an_asf_files_frames_come_with_the_times_they_are_shown_at() {
+    let path = crate::testing::crates().join("pieria-asf/tests/files/vc1-advanced.wmv");
+    let limits = pieria_core::Limits::default();
+    let source = crate::open(&path.into_os_string()).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let asf = pieria_asf::read(&source, &limits).unwrap();
+    let input = crate::transcode::video::Input {
+        source: &source,
+        file: &pieria_remux::File::Asf(&asf),
+        stream: &report.streams[0],
+        codec: pieria_gpu::decode::Codec::Vc1,
+        tracks: pieria_remux::Tracks {
+            video: report.streams[0].id,
+            audio: None,
+            reorder_frames: 0,
+            frame_rate: (25, 1),
+            audio_samples: None,
+        },
+        start: None,
+    };
+    assert_eq!(delayed(&input, &limits).ok(), Some(Some(false)));
+}

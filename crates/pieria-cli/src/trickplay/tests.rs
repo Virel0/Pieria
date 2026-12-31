@@ -125,6 +125,37 @@ fn takes_an_avi_files_keyframes_where_they_are_shown() {
 }
 
 #[test]
+fn takes_an_asf_files_keyframes_where_they_are_shown() {
+    let dir = std::env::temp_dir().join(format!("pieria-trickplay-asf-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut o = options(&args(
+        "x x --width 48 --height 32 --interval 2 --columns 4 --rows 2 --api cpu",
+    ))
+    .unwrap();
+    o.dir = dir.clone();
+    // ffprobe, its decoder showing every frame: these keyframes are 2 s apart or more, and the
+    // last is the file's last frame.
+    let mpeg4 = [0.2, 2.6, 5.0, 7.4, 9.8, 12.0];
+    let mpeg2 = [0.0, 2.0, 4.4, 6.8, 9.2, 11.6];
+    let h264 = [0.4, 2.8, 5.0, 7.0, 9.0, 11.4];
+    for (name, times) in [("mpeg4", mpeg4), ("mpeg2", mpeg2), ("h264", h264)] {
+        let sheet = |extension: &str| {
+            o.input = file(&format!("{name}-share-96x64.{extension}"));
+            let index = make(&o).unwrap();
+            (index.times, std::fs::read(dir.join("0.jpg")).unwrap())
+        };
+        let mut sheet = sheet;
+        let (got, asf) = sheet("wmv");
+        assert_eq!(got, times, "{name}");
+        let (_, mkv) = sheet("mkv");
+        // MPEG-2's first keyframe is shown when it's decoded and the next one a frame late, so
+        // others are taken.
+        assert_eq!(asf == mkv, name != "mpeg2", "{name}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn takes_vp8s_keyframes() {
     let dir = std::env::temp_dir().join(format!("pieria-trickplay-vp8-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -151,7 +151,7 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
     let source = open(&o.file)?;
     let limits = Limits::default();
     let report = pieria_probe::probe(&source, &limits).map_err(failure)?;
-    let (mkv, movie, avi, index, ts);
+    let (mkv, movie, avi, index, asf, ts);
     let file = match report.container {
         pieria_probe::Container::Matroska | pieria_probe::Container::WebM => {
             mkv = pieria_mkv::read(&source, &limits).map_err(failure)?;
@@ -176,7 +176,10 @@ pub(crate) fn remux(o: &Options) -> Result<(), Failure> {
             index = pieria_avi::read_index(&source, &avi, &limits).map_err(failure)?;
             File::Avi(&avi, &index)
         }
-        pieria_probe::Container::Asf => return Err(unsupported("copying from an ASF file")),
+        pieria_probe::Container::Asf => {
+            asf = pieria_asf::read(&source, &limits).map_err(failure)?;
+            File::Asf(&asf)
+        }
         pieria_probe::Container::Flac
         | pieria_probe::Container::Wave
         | pieria_probe::Container::Aiff

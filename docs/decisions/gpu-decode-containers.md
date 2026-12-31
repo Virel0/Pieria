@@ -1,7 +1,8 @@
 Decision: `pieria gpu-decode` reads its video from Matroska, WebM, MP4 and QuickTime files as
 well as from elementary streams. An input whose first bytes are EBML's magic number or an MP4
 atom type (`ftyp`, `moov`, `mdat`, `free`, `wide`, `skip`, `pnot` after the size) is probed;
-any other input is read as an elementary stream, as before.
+any other input is read as an elementary stream, as before. Decided 2026-12-29: ASF files, by their first 16
+bytes, are read too (`asf-reader.md`).
 
 - **Which stream:** `--video-stream N`, numbered as `pieria probe` lists streams, or the file's
   first video stream. The same option names the video stream of the Matroska file of

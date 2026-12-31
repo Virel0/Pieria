@@ -1,4 +1,4 @@
-//! The frames of a remux's video and audio tracks, from a Matroska, MP4 or AVI file, on the
+//! The frames of a remux's video and audio tracks, from a Matroska, MP4, AVI or ASF file, on the
 //! file's timeline in each track's own ticks, with a decode time for every frame.
 
 use std::ops::ControlFlow;
@@ -9,6 +9,7 @@ use pieria_mp4::{Movie, Track};
 
 use crate::sample_times::{Counted, counted_clock};
 
+pub(crate) mod asf;
 pub(crate) mod avi;
 mod cut;
 mod laces;
@@ -18,6 +19,7 @@ pub(crate) mod program;
 pub(crate) mod transport;
 pub(crate) mod vfw;
 
+pub use asf::asf_start;
 pub use cut::{cut_short, ends_early, whole};
 pub use vfw::{Shown, ShownOrder};
 
@@ -118,6 +120,8 @@ pub enum File<'a> {
     Mp4(&'a Movie),
     /// An AVI file and its index. Its streams' IDs are their places in the file.
     Avi(&'a pieria_avi::Avi, &'a pieria_avi::Index),
+    /// An ASF file. Its streams' IDs are their numbers in the file.
+    Asf(&'a pieria_asf::Asf),
     /// A transport stream, whose streams' IDs are their packet IDs. [`each_packet`] reads its video
     /// to be decoded; to be copied, it's read by
     /// [`each_transport_packet`](crate::each_transport_packet).
@@ -136,6 +140,7 @@ pub fn clocks(file: &File<'_>, tracks: &Tracks) -> Result<(Clock, Option<Clock>)
             timescale: mp4_track(movie, tracks.video)?.timescale,
         },
         File::Avi(a, _) => avi::clock(a, tracks.video)?,
+        File::Asf(_) => asf::CLOCK,
         File::Ts(_) | File::Ps(_) => Clock {
             timescale: transport::CLOCK,
         },
@@ -159,6 +164,7 @@ pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
             timescale: t.timescale,
         }),
         File::Avi(a, _) => avi::clock(a, audio),
+        File::Asf(_) => Ok(asf::CLOCK),
         File::Ts(_) | File::Ps(_) => Ok(Clock {
             timescale: transport::CLOCK,
         }),
@@ -166,7 +172,7 @@ pub fn audio_clock(file: &File<'_>, audio: u64) -> Result<Clock, Error> {
 }
 
 /// Locate an indexed keyframe by presentation time in video ticks on the file's timeline.
-/// Reading starts at its Matroska cluster, MP4 sample or AVI chunk data.
+/// Reading starts at its Matroska cluster, MP4 sample, AVI chunk data or ASF data packet.
 pub fn start_at<S: Source + ?Sized>(
     source: &S,
     file: &File<'_>,
@@ -193,6 +199,11 @@ pub fn start_at<S: Source + ?Sized>(
         }
         File::Avi(a, index) => {
             return avi::start_at(source, a, index, video, keyframe_pts, limits);
+        }
+        File::Asf(a) => {
+            return asf_start(source, a, video, keyframe_pts, limits)?
+                .filter(|s| s.keyframe_pts == keyframe_pts)
+                .ok_or(unlisted);
         }
         File::Ts(ts) => {
             return transport::transport_start(source, ts, video, keyframe_pts, limits)?
@@ -260,6 +271,15 @@ pub fn each_packet<S: Source + ?Sized>(
         // AVI's audio is stored a frame or a set number of samples a chunk: its times count
         // samples already.
         File::Avi(a, index) => avi::each(source, a, index, wanted, start, limits, &mut each),
+        File::Asf(a) => asf::each(
+            source,
+            a,
+            wanted,
+            start,
+            limits,
+            counted.as_mut(),
+            &mut each,
+        ),
         File::Ts(ts) => transport::each(source, ts, wanted, start, limits, &mut each),
         File::Ps(ps) => program::each(source, ps, wanted, start, limits, &mut each),
     }
@@ -309,6 +329,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
             &mut each,
         ),
         File::Avi(a, index) => avi::each(source, a, index, wanted, None, limits, &mut each),
+        File::Asf(a) => asf::each(source, a, wanted, None, limits, None, &mut each),
         File::Ts(ts) => transport::each(source, ts, wanted, None, limits, &mut each),
         File::Ps(ps) => program::each(source, ps, wanted, None, limits, &mut each),
     }
@@ -318,7 +339,7 @@ pub fn each_audio_packet<S: Source + ?Sized>(
 /// Matroska, which stores no such table.
 pub(crate) fn samples_last_alike(file: &File<'_>, id: u64) -> bool {
     match file {
-        File::Matroska(_) | File::Avi(..) | File::Ts(_) | File::Ps(_) => false,
+        File::Matroska(_) | File::Avi(..) | File::Asf(_) | File::Ts(_) | File::Ps(_) => false,
         File::Mp4(movie) => mp4_track(movie, id).is_ok_and(|t| {
             t.sample_tables
                 .times

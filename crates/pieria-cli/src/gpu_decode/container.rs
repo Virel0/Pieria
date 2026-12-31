@@ -1,4 +1,4 @@
-//! Video read from a Matroska, WebM, MP4 or QuickTime file for `pieria gpu-decode`: its video
+//! Video read from a Matroska, WebM, MP4, QuickTime or ASF file for `pieria gpu-decode`: its video
 //! stream `--video-stream N` names (by its place in `pieria probe`'s report), or its first,
 //! handed to the decoder as the elementary stream it holds ([`pieria_remux::Elementary`]), read
 //! on a thread of its own a frame at a time while the decoder works.
@@ -45,13 +45,25 @@ pub(crate) struct Chosen {
     /// What the decoder is told beside it: for VP9, what the container says, which its frames
     /// leave out; for the others, the probe's colour.
     pub(crate) container: process::Container,
-    matroska: bool,
+    kind: Kind,
 }
 
-/// Whether a file starting with `head` is Matroska (EBML's magic number) or MP4 (an atom type
+/// The kinds of container video is read from here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Matroska,
+    Mp4,
+    Asf,
+}
+
+/// How many of a file's first bytes tell its container.
+const HEAD: u64 = 16;
+
+/// Whether a file starting with `head` is Matroska (EBML's magic number), ASF or MP4 (an atom type
 /// MP4 and QuickTime files start with, after its size).
 fn is_container(head: &[u8]) -> bool {
-    head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
+    pieria_asf::is_asf(head)
+        || head.starts_with(&[0x1A, 0x45, 0xDF, 0xA3])
         || head.get(4..8).is_some_and(|kind| {
             matches!(
                 kind,
@@ -60,16 +72,16 @@ fn is_container(head: &[u8]) -> bool {
         })
 }
 
-/// Whether the file named `name` starts as a Matroska or MP4 file does; false for one that
+/// Whether the file named `name` starts as a Matroska, MP4 or ASF file does; false for one that
 /// can't be read.
 pub(crate) fn sniffed(name: &OsString) -> bool {
     let mut head = Vec::new();
     std::fs::File::open(name)
-        .and_then(|f| f.take(8).read_to_end(&mut head))
+        .and_then(|f| f.take(HEAD).read_to_end(&mut head))
         .is_ok_and(|_| is_container(&head))
 }
 
-/// The video stream of the file named `name`, if it's a Matroska, WebM, MP4 or QuickTime file:
+/// The video stream of the file named `name`, if it's a Matroska, WebM, MP4, QuickTime or ASF file:
 /// the one at `wanted` in the probe's report, or the first. None for any other input, which is
 /// read as an elementary stream. Refused (status 4): a stream that isn't video, a file without
 /// video, and video other than H.264, H.265, AV1, VC-1 or VP9.
@@ -83,9 +95,10 @@ pub(crate) fn choose(
     }
     let file = open(name)?;
     let report = pieria_probe::probe(&file, limits).map_err(failure)?;
-    let matroska = match report.container {
-        Container::Matroska | Container::WebM => true,
-        Container::Mp4 | Container::QuickTime => false,
+    let kind = match report.container {
+        Container::Matroska | Container::WebM => Kind::Matroska,
+        Container::Mp4 | Container::QuickTime => Kind::Mp4,
+        Container::Asf => Kind::Asf,
         _ => return Ok(None),
     };
     let is_video = |s: &&Stream| matches!(s.details, Details::Video(_));
@@ -107,7 +120,7 @@ pub(crate) fn choose(
     // readers take the container's alone, as they read the frames themselves. VC-1's is the
     // probe's reading of its sequence header.
     let container = if codec == Codec::Vp9 {
-        own(&file, matroska, stream.id, limits)?
+        own(&file, kind, stream.id, limits)?
     } else {
         process::Container::described(&stream)
     };
@@ -116,23 +129,28 @@ pub(crate) fn choose(
         stream,
         codec,
         container,
-        matroska,
+        kind,
     }))
 }
 
-/// What the container of `file`, Matroska or else MP4, says of track `id` beside its frames.
+/// What the container of `file`, of `kind`, says of track `id` beside its frames.
 fn own(
     file: &std::fs::File,
-    matroska: bool,
+    kind: Kind,
     id: u64,
     limits: &Limits,
 ) -> Result<process::Container, Failure> {
-    Ok(if matroska {
-        let mkv = pieria_mkv::read(file, limits).map_err(failure)?;
-        process::Container::of(&pieria_remux::File::Matroska(&mkv), id)
-    } else {
-        let movie = pieria_mp4::read(file, limits).map_err(failure)?;
-        process::Container::of(&pieria_remux::File::Mp4(&movie), id)
+    Ok(match kind {
+        Kind::Matroska => {
+            let mkv = pieria_mkv::read(file, limits).map_err(failure)?;
+            process::Container::of(&pieria_remux::File::Matroska(&mkv), id)
+        }
+        Kind::Mp4 => {
+            let movie = pieria_mp4::read(file, limits).map_err(failure)?;
+            process::Container::of(&pieria_remux::File::Mp4(&movie), id)
+        }
+        // It says nothing.
+        Kind::Asf => process::Container::default(),
     })
 }
 
@@ -288,15 +306,22 @@ pub(crate) fn read<R>(
     decode: impl FnOnce(&mut Next<'_>, Option<Rc<RefCell<Presented>>>) -> R,
 ) -> Result<R, Failure> {
     let source = open(name)?;
-    let (mkv, movie);
-    let file = if chosen.matroska {
-        mkv = pieria_mkv::read(&source, limits).map_err(failure)?;
-        pieria_remux::File::Matroska(&mkv)
-    } else {
-        movie = pieria_mp4::read(&source, limits).map_err(failure)?;
-        pieria_remux::File::Mp4(&movie)
+    let (mkv, movie, asf);
+    let file = match chosen.kind {
+        Kind::Matroska => {
+            mkv = pieria_mkv::read(&source, limits).map_err(failure)?;
+            pieria_remux::File::Matroska(&mkv)
+        }
+        Kind::Mp4 => {
+            movie = pieria_mp4::read(&source, limits).map_err(failure)?;
+            pieria_remux::File::Mp4(&movie)
+        }
+        Kind::Asf => {
+            asf = pieria_asf::read(&source, limits).map_err(failure)?;
+            pieria_remux::File::Asf(&asf)
+        }
     };
-    let elementary = Elementary::new(&file, &chosen.stream).map_err(failure)?;
+    let elementary = Elementary::read(&source, &file, &chosen.stream, limits).map_err(failure)?;
     let presented = timed.then(|| Rc::new(RefCell::new(Presented::new(elementary.tick()))));
     let id = chosen.stream.id;
     let batch = Batch {

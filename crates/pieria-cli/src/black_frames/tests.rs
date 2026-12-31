@@ -75,6 +75,8 @@ fn measures_the_frames_ffmpeg_measures() {
         ("mpeg2-share-96x64.ts", "mpeg2-share-96x64"),
         ("mpeg4-share-96x64.mkv", "mpeg4-share-96x64"),
         ("mpeg4-share-96x64.avi", "mpeg4-share-96x64"),
+        ("mpeg4-share-96x64.wmv", "mpeg4-share-asf-96x64"),
+        ("mpeg2-share-96x64.wmv", "mpeg2-share-asf-96x64"),
     ] {
         for (start, length, want) in ffmpeg_windows(&format!("{like}.blackframe")) {
             let mut command = vec![file(name)];
@@ -86,6 +88,18 @@ fn measures_the_frames_ffmpeg_measures() {
                 (160, 106, "cpu")
             );
         }
+    }
+}
+
+#[test]
+fn measures_h264_in_asf_as_ffmpeg_does() {
+    for (start, length, want) in ffmpeg_windows("h264-share-asf-96x64.blackframe") {
+        let mut command = vec![file("h264-share-96x64.wmv")];
+        command.extend(args(&format!(
+            "--api cpu --start {start} --length {length}"
+        )));
+        let report = measure(&options(&command).unwrap()).unwrap();
+        assert_eq!(report.frames, want, "from {start} for {length}");
     }
 }
 

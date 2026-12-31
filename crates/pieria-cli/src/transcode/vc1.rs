@@ -9,7 +9,7 @@ use pieria_core::Limits;
 use pieria_gpu::decode::Step;
 use pieria_gpu::decode::vc1::{Stream, Vc1Step};
 use pieria_headers::vc1::{PictureType, Profile};
-use pieria_remux::{Elementary, each_packet};
+use pieria_remux::{Elementary, File, each_packet};
 
 use super::video::Input;
 use crate::cut::Cut;
@@ -160,8 +160,12 @@ impl Watch {
 /// timestamps in decoding order, each anchor's a frame before it is shown where the stream has
 /// B pictures, and reads them as decoding times (docs/observations/transcode-nvdec.md); a
 /// writer that stores presentation times gives each B picture a time before its anchor's.
-/// A stream without B pictures is shown as it is decoded either way.
+/// A stream without B pictures is shown as it is decoded either way. An ASF file's frames come with
+/// the times they're shown at (`pieria_asf::ShownOrder`).
 pub(crate) fn delayed(input: &Input<'_>, limits: &Limits) -> Result<Option<bool>, Failure> {
+    if matches!(input.file, File::Asf(_)) {
+        return Ok(Some(false));
+    }
     let elementary = Elementary::new(input.file, input.stream).map_err(failure)?;
     let Some(watch) = Watch::new(elementary.config(), limits) else {
         return Ok(None);

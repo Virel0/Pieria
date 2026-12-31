@@ -226,3 +226,11 @@ blackframe_all vp8-share-96x64.webm > vp8-share-96x64.blackframe
 # shellcheck disable=SC2086
 ffmpeg $quiet -display_rotation 90 -i h264-share-96x64.mkv -c copy h264-share-turned-96x64.mkv
 blackframe_windows h264-share-turned-96x64.mkv '0 12' '2.3 5' > h264-share-turned-96x64.blackframe
+
+# Three of the share files in ASF, which stores when frames are decoded: ffmpeg's decoder shows them later than
+# from Matroska.
+for name in mpeg4 h264 mpeg2; do
+  # shellcheck disable=SC2086
+  ffmpeg $quiet -i $name-share-96x64.mkv -map 0:v -c copy -fflags +bitexact $name-share-96x64.wmv
+  blackframe_all $name-share-96x64.wmv > $name-share-asf-96x64.blackframe
+done

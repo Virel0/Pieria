@@ -141,6 +141,9 @@ jobs:
           elif [ "$TARGET" = transport_video ]; then
             cp crates/pieria-cli/tests/files/*.ts crates/pieria-cli/tests/files/*.m2ts crates/pieria-cli/tests/files/*.vob \
               crates/pieria-ts/tests/files/*.vob crates/pieria-ts/tests/files/*.mpg fuzz/corpus/transport_video/
+          elif [ "$TARGET" = remux ]; then
+            find crates/pieria-remux/tests/files crates/pieria-asf/tests/files/shown -type f \
+              ! -name '*.sh' ! -name '*.swift' ! -name '*.py' -exec cp {} fuzz/corpus/remux/ \;
           elif [ "$TARGET" = opus_containers ]; then
             cp crates/pieria-audio/tests/files/*.opus crates/pieria-audio/tests/files/opus-5.1.ts fuzz/corpus/opus_containers/
           else

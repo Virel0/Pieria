@@ -178,7 +178,7 @@ fn contained(file: &File<'_>, id: u64) -> HdrLight {
                 light.content = light.content.or(own.content);
             }
         }
-        File::Avi(..) | File::Ts(_) | File::Ps(_) => {}
+        File::Avi(..) | File::Asf(_) | File::Ts(_) | File::Ps(_) => {}
     }
     light
 }

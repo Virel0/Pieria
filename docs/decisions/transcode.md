@@ -1,5 +1,5 @@
 Decision: `pieria transcode FILE DIR` is Melete's HLS transcode job as one command: the video of a
-Matroska or MP4 file, a transport or program stream or an AVI file decoded on the GPU (or, as below, on the
+Matroska or MP4 file, a transport or program stream, or an AVI or ASF file decoded on the GPU (or, as below, on the
 processor), its pictures processed there (scaling, tone mapping, burned-in subtitles) and encoded on the GPU again, an audio stream converted to AAC LC, FLAC or ALAC, or
 copied, written as HLS segments that start where the host's `--starts` say. It joins pieces
 Pieria already has, with no codec of its own:
@@ -242,6 +242,8 @@ Pieria already has, with no codec of its own:
   starts at its stream's `dwStart`, and later sound is placed by the count of samples or frames
   (`audio-decoding.md`), as AVI gives no times: frames that don't decode leave silence for as
   long as they're found to have lasted.
+- **ASF** (Decided 2026-12-29): video in every codec taken here, shown when `asf-reader.md` works out, as ASF
+  stores when frames are decoded. Its audio is taken as from Matroska: PCM, MPEG audio, AC-3, DTS and AAC.
 - **Segments**: segment n holds the pictures shown from its start to the next segment's; its first
   picture, the first shown at or after its start, is encoded as an IDR picture, so every segment
   decodes on its own and a run from a later segment makes the same segments (with the audio's
@@ -416,7 +418,7 @@ Pieria already has, with no codec of its own:
   decoding from the stream's start still made a run wait longer the later it began. These decoders
   settle within the second they're given. What a decoder makes up by itself, such as the noise AAC
   and AC-3 can ask for, isn't the full run's there; frames of sound encoded with loss needn't be
-  the same bytes, only shown at the same times. AC-3 and the rest in AVI, Vorbis, and transport and
+  the same bytes, only shown at the same times. AC-3 and the rest in AVI and ASF, Vorbis, and transport and
   program streams are still decoded from their start. The first pictures are encoded while the
   sound's run-in is; only writing the segment waits for it. A run numbers its fMP4 fragments and
   counts its MPEG-TS packets from its own first segment, so a later run's segments carry the same
@@ -436,7 +438,7 @@ Pieria already has, with no codec of its own:
   once where frames last longer than the times may be off, and otherwise once two quarters of a
   second of them agree. Where they don't by the run's first sample, as after a gap of part of a
   frame, it's decoded from the stream's start. Other codecs,
-  transport and program streams and AVI's audio counted in bytes other than PCM are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
+  transport and program streams, ASF and AVI's audio counted in bytes other than PCM are still decoded from the start. The STREAMINFO and ALAC's configuration are written before the audio, so
   the sizes and the MD5 they can carry are left unknown.
 - **Copied audio** (`--audio-codec copy`): the frames as the file stores them, read, timed and
   described by the code `pieria remux` copies audio with (`pieria_remux::AudioCopy`), so a segment
@@ -496,7 +498,7 @@ Pieria already has, with no codec of its own:
   however long a segment or file runs.
 
 Refused with status 4, so the host falls back to ffmpeg: files other than Matroska, MP4,
-transport streams, program streams and AVI, video other than H.264, H.265 and MPEG-2 in transport streams, and
+transport streams, program streams, AVI and ASF, video other than H.264, H.265 and MPEG-2 in transport streams, and
 other than H.264, H.265 and MPEG-4 Part 2 in AVI, video other than MPEG-1 and MPEG-2 in program streams,
 MPEG-1 or MPEG-2 in MP4 or AVI or in other than 4:2:0, video other than H.264, H.265, AV1, VP8, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2 and VC-1 (VC-1 with `--api vaapi` or `nvdec`, or its
 Advanced profile under `auto` where NVDEC is, as `gpu-vc1-decode.md` says), processing where

@@ -1,6 +1,6 @@
 //! A file's video stream read a coded frame at a time, in decode order, with each frame's
 //! presentation time in nanoseconds on the file's timeline and whether it's a keyframe: from
-//! Matroska, MP4, AVI ([`avi`]), or a transport or program stream, from the start or from a keyframe at or before a time.
+//! Matroska, MP4, AVI ([`avi`]), ASF ([`asf`]), or a transport or program stream, from the start or from a keyframe at or before a time.
 
 use std::cell::Cell;
 use std::fs::File;
@@ -19,9 +19,12 @@ use crate::gpu_decode::cpu::deep;
 use crate::transcode::turning::{sides, turn};
 use crate::{Failure, failure, open};
 
+mod asf;
 mod avi;
+mod clocked;
 
 use avi::AviVideo;
+use clocked::{ps_video, ts_video};
 
 /// The codecs stills are decoded from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,7 @@ enum Kind {
     /// The movie, and the video track's edit list shift in its ticks.
     Mp4(Box<Movie>, i64),
     Avi(Box<AviVideo>),
+    Asf(Box<pieria_asf::Asf>),
     /// The stream, the video's PID, and its first presentation time in 90 kHz ticks.
     Ts(Box<TransportStream>, u16, u64),
     /// The stream, and the video's number in it.
@@ -123,7 +127,7 @@ fn codec(named: &pieria_probe::Codec) -> Result<Codec, Failure> {
 
 /// Opens the file named `path` for its video stream at `wanted` in the probe's report, or its
 /// first. Refused (status 4): a stream that isn't video, a codec stills aren't decoded from,
-/// and a container other than Matroska, MP4, AVI, or a transport or program stream.
+/// and a container other than Matroska, MP4, AVI, ASF, or a transport or program stream.
 pub(crate) fn open_video(
     path: &std::ffi::OsString,
     wanted: Option<usize>,
@@ -160,6 +164,10 @@ pub(crate) fn open_video(
             let avi = AviVideo::read(&file, stream.id, limits).map_err(failure)?;
             (Kind::Avi(Box::new(avi)), start_ns)
         }
+        Container::Asf => {
+            let asf = pieria_asf::read(&file, limits).map_err(failure)?;
+            (Kind::Asf(Box::new(asf)), start_ns)
+        }
         Container::MpegTs => {
             let ts = pieria_ts::read(&file, limits).map_err(failure)?;
             let (pid, first) = ts_video(&ts, stream.id)?;
@@ -173,7 +181,7 @@ pub(crate) fn open_video(
         _ => {
             return Err(Failure::new(
                 4,
-                "stills come from Matroska, MP4, AVI, transport and program streams",
+                "stills come from Matroska, MP4, AVI, ASF, transport and program streams",
             ));
         }
     };
@@ -182,6 +190,7 @@ pub(crate) fn open_video(
         (Kind::Matroska(mkv), _) => Some(pieria_remux::File::Matroska(mkv)),
         (Kind::Mp4(movie, _), _) => Some(pieria_remux::File::Mp4(movie)),
         (Kind::Avi(avi), _) => Some(avi.file()),
+        (Kind::Asf(asf), _) => Some(pieria_remux::File::Asf(asf)),
     }
     .map(|f| Elementary::read(&file, &f, &stream, limits))
     .transpose()
@@ -189,7 +198,7 @@ pub(crate) fn open_video(
     if codec == Codec::Mpeg2 && matches!(kind, Kind::Mp4(..) | Kind::Avi(_)) {
         return Err(Failure::new(
             4,
-            "stills come from MPEG-1 and MPEG-2 in Matroska, transport and program streams",
+            "stills come from MPEG-1 and MPEG-2 in Matroska, ASF, transport and program streams",
         ));
     }
     let hevc_top_layer = elementary
@@ -236,7 +245,7 @@ fn own_colour(
         _ if codec != Codec::Vp9 => return video.colour,
         Kind::Matroska(mkv) => pieria_remux::File::Matroska(mkv),
         Kind::Mp4(movie, _) => pieria_remux::File::Mp4(movie),
-        Kind::Avi(_) | Kind::Ts(..) | Kind::Ps(..) => return video.colour,
+        Kind::Avi(_) | Kind::Asf(_) | Kind::Ts(..) | Kind::Ps(..) => return video.colour,
     };
     crate::gpu_decode::process::Container::of(&file, stream.id).colour
 }
@@ -275,39 +284,6 @@ pub(crate) fn hevc_type(unit: &[u8]) -> Option<u8> {
 /// H.265's NAL unit type for a sequence parameter set (ITU-T H.265, table 7-1).
 pub(crate) const HEVC_SPS: u8 = 33;
 
-/// A transport stream's video stream `id`: its PID and first presentation time in 90 kHz
-/// ticks. Refused (status 4): a stream of another type than MPEG-2, H.264 or H.265 video.
-fn ts_video(ts: &TransportStream, id: u64) -> Result<(u16, u64), Failure> {
-    let pid = u16::try_from(id).map_err(|_| Failure::new(5, "a PID out of range"))?;
-    let first = ts
-        .programs
-        .iter()
-        .flat_map(|p| &p.streams)
-        .find(|s| s.pid == pid && TS_TYPES.iter().any(|t| t.0 == s.stream_type))
-        .ok_or(Failure::new(
-            4,
-            "stills come from MPEG-1, MPEG-2, H.264 and H.265 in a transport stream",
-        ))?
-        .first_pts
-        .unwrap_or(0);
-    Ok((pid, first))
-}
-
-/// A program stream's video stream `id` of `codec`: its number, and its first presentation time
-/// in nanoseconds. Refused (status 4): a codec other than MPEG-1 and MPEG-2.
-fn ps_video(ps: &ProgramStream, codec: Codec, id: u64) -> Result<(u16, i64), Failure> {
-    if codec != Codec::Mpeg2 {
-        return Err(Failure::new(
-            4,
-            "stills come from MPEG-1 and MPEG-2 alone in a program stream",
-        ));
-    }
-    let id = u16::try_from(id).map_err(|_| Failure::new(5, "a stream number out of range"))?;
-    let stream = ps.streams.iter().find(|s| s.id == id);
-    let first = stream.and_then(|s| s.first_pts).unwrap_or(0);
-    Ok((id, scaled_ns(first, (1, 90_000))))
-}
-
 /// 90 kHz ticks in nanoseconds.
 fn ticks_ns(ticks: u64) -> i64 {
     i64::try_from(u128::from(ticks) * 1_000_000_000 / 90_000).unwrap_or(i64::MAX)
@@ -330,13 +306,13 @@ impl Opened {
                 .find(|t| t.number == self.stream.id)
                 .map(|t| t.codec_private.clone())
                 .unwrap_or_default(),
-            Kind::Mp4(..) | Kind::Avi(_) | Kind::Ts(..) | Kind::Ps(..) => Vec::new(),
+            Kind::Mp4(..) | Kind::Avi(_) | Kind::Asf(_) | Kind::Ts(..) | Kind::Ps(..) => Vec::new(),
         }
     }
 
     /// Calls `each` with every frame, in decode order, from the file's start or, with `from_ns`,
     /// from a keyframe the index places at or before that time (Matroska's cues, MP4's sync
-    /// samples, AVI's marked frames; a program stream's clock stands in for one, and a transport stream has none and
+    /// samples, AVI's marked frames, ASF's index; a program stream's clock stands in for one, and a transport stream has none and
     /// is read from its start), until the file ends
     /// or `each` says to stop.
     pub(crate) fn each_frame(
@@ -349,6 +325,9 @@ impl Opened {
             Kind::Matroska(mkv) => self.matroska(mkv, from_ns, limits, each),
             Kind::Mp4(movie, shift) => self.mp4(movie, *shift, from_ns, limits, each),
             Kind::Avi(avi) => avi.each_frame(&self.file, from_ns, limits, each),
+            Kind::Asf(asf) => {
+                asf::each_frame(&self.file, (asf, self.stream.id), from_ns, limits, each)
+            }
             Kind::Ts(ts, pid, first) => self.ts(ts, *pid, *first, limits, each),
             Kind::Ps(ps, id) => self.ps(ps, *id, from_ns, limits, each),
         }

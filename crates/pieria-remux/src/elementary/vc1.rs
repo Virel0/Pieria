@@ -1,5 +1,5 @@
-//! VC-1 in Matroska (`V_MS/VFW/FOURCC`), as the decoder takes it. The `BITMAPINFOHEADER` in the
-//! track's private data names the profile (`docs/decisions/vc1-headers.md`): for `WVC1`, the
+//! VC-1 in Matroska (`V_MS/VFW/FOURCC`) and ASF, as the decoder takes it. The `BITMAPINFOHEADER` in
+//! the track's private data, or the ASF stream's own, names the profile (`docs/decisions/vc1-headers.md`): for `WVC1`, the
 //! Advanced profile, the setup data after it holds the sequence header and entry point, each
 //! after a start code, and each frame holds its BDUs after theirs (SMPTE ST 421:2013, annex E),
 //! so both are split at the start codes. For `WMV3`, the Simple or Main profile, the setup data
@@ -18,11 +18,16 @@ const MAX_SIZE: u32 = 8192;
 
 /// How track `id` of `file` is split, and the units before its first frame.
 pub(super) fn layout(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), Error> {
-    if !matches!(file, File::Matroska(_)) {
-        return Err(unsupported("decoding VC-1 other than from Matroska"));
-    }
-    let private = crate::ts::config(file, id, b"    ")?;
-    let bitmap = pieria_avi::bitmap_info(&private, 0)?;
+    let bitmap = match file {
+        File::Matroska(_) => pieria_avi::bitmap_info(&crate::ts::config(file, id, b"    ")?, 0)?,
+        File::Asf(asf) => match &crate::input::asf::stream(asf, id)?.format {
+            pieria_asf::Format::Video(b) => b.clone(),
+            pieria_asf::Format::Audio(_) => return Err(unsupported("VC-1 that isn't video")),
+        },
+        _ => {
+            return Err(unsupported("decoding VC-1 other than from Matroska or ASF"));
+        }
+    };
     match &bitmap.compression.map(|b| b.to_ascii_uppercase()) {
         b"WVC1" => {
             let units = nal::annex_b(&bitmap.extra);
@@ -45,7 +50,7 @@ pub(super) fn layout(file: &File<'_>, id: u64) -> Result<(Split, Vec<Vec<u8>>), 
             };
             Ok((Split::Whole, vec![sequence_layer(*struct_c, width, height)]))
         }
-        _ => Err(unsupported("Matroska VFW video other than WVC1 or WMV3")),
+        _ => Err(unsupported("VC-1 other than WVC1 or WMV3")),
     }
 }
 

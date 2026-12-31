@@ -104,8 +104,12 @@ pub(crate) fn avc_config<S: Source + ?Sized>(
     id: u64,
     limits: &Limits,
 ) -> Result<Vec<u8>, Error> {
-    let sets = parameter_sets(source, avi, index, id, limits)?;
-    let units = first_units(VideoCodec::H264, &sets, &[SPS, PPS])?;
+    avc_record(&parameter_sets(source, avi, index, id, limits)?)
+}
+
+/// An H.264 configuration record from the first parameter sets among the Annex B data `sets`.
+pub(super) fn avc_record(sets: &[u8]) -> Result<Vec<u8>, Error> {
+    let units = first_units(VideoCodec::H264, sets, &[SPS, PPS])?;
     let [sps, pps] = units.as_slice() else {
         return Err(unsupported("H.264 without its parameter sets"));
     };
@@ -126,7 +130,7 @@ pub(crate) fn hevc_config<S: Source + ?Sized>(
 
 /// An HEVC configuration record from the first picture parameter set among the Annex B data
 /// `sets`, the sequence parameter set it names, and the video parameter set that one names.
-fn hevc_record(sets: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
+pub(super) fn hevc_record(sets: &[u8], limits: &Limits) -> Result<Vec<u8>, Error> {
     let units = nal::annex_b(sets);
     let of = |kind: u8| {
         units.iter().filter(move |u| {

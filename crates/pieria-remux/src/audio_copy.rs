@@ -61,7 +61,7 @@ impl AudioCopy {
             })
         };
         let counts = match file {
-            File::Matroska(_) => true,
+            File::Matroska(_) | File::Asf(_) => true,
             File::Mp4(_) => !mp4,
             // Counted in samples as stored.
             File::Avi(..) | File::Ts(_) | File::Ps(_) => false,

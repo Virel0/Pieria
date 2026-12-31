@@ -7,7 +7,7 @@ what the file holds.
 - **A cut** is where reading met the file's end and the container says there was to be more: a
   Matroska segment, or an MP4 file's last top-level atom, that runs on past it. A Matroska segment that
   doesn't say how long it is may end anywhere. A fragmented MP4 file is cut too where its last
-  fragment comes without its data.
+  fragment comes without its data. Decided 2026-12-29: so is an ASF file whose data packets go on past its end.
 - **Damage** in a whole file, such as a size that runs past its end, is still status 5. So is a
   Matroska element of over 16 MiB that would take in the rest of a file that long, and a cluster
   whose size takes in the next one.

@@ -40,6 +40,7 @@ pub fn cut_short<S: Source + ?Sized>(
     match file {
         File::Matroska(mkv) => mkv.cut_short(source, ended),
         File::Mp4(movie) => movie.cut_short(source, ended, limits),
+        File::Asf(asf) => asf.cut_short(source, ended),
         File::Avi(..) | File::Ts(_) | File::Ps(_) => None,
     }
 }
