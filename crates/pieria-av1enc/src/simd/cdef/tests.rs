@@ -182,3 +182,61 @@ fn time_a_block() {
         );
     }
 }
+
+#[test]
+fn neighbours_marked_gone_count_as_the_sample_itself_on_every_path() {
+    use super::{GONE, filter_block_edged, filter_block_edged_twin};
+    let mut rng = Lcg(77);
+    for round in 0..if cfg!(miri) { 40 } else { 4000 } {
+        let stride = 12 + rng.below(6) as usize;
+        let (max, strength) = [(255, 15), (1023, 60), (1023, 1), (0, 60)][round % 4];
+        let (whole, taps) = case(&mut rng, stride, max, strength);
+        for n in [4, 8] {
+            let mut window = whole.clone();
+            fn of(window: &[u16], stride: usize, n: usize) -> Block<'_> {
+                Block {
+                    window,
+                    stride,
+                    own: 2 * stride + 2,
+                    n,
+                }
+            }
+            // With nothing gone, the edged filter is the plain one.
+            let (mut plain, mut twin) = ([[7u16; 8]; 8], [[7u16; 8]; 8]);
+            filter_block_twin(&of(&window, stride, n), &taps, &mut plain);
+            filter_block_edged_twin(&of(&window, stride, n), &taps, &mut twin);
+            assert_eq!(twin, plain);
+            // Rows above, columns left or whatever lies outside the block gone, as at a
+            // frame's edges, and a few places more.
+            let inside = |at: usize| {
+                (2..2 + n).contains(&(at / stride)) && (2..2 + n).contains(&(at % stride))
+            };
+            let edge = rng.below(5);
+            for (at, sample) in window.iter_mut().enumerate() {
+                let (y, x) = (at / stride, at % stride);
+                let out = match edge {
+                    0 => y < 2,
+                    1 => x < 2,
+                    2 => y >= 2 + n || x >= 2 + n,
+                    3 => true,
+                    _ => rng.below(7) == 0,
+                };
+                if out && !inside(at) {
+                    *sample = GONE;
+                }
+            }
+            let mut twin = [[7u16; 8]; 8];
+            filter_block_edged_twin(&of(&window, stride, n), &taps, &mut twin);
+            for at in levels() {
+                let mut out = [[7u16; 8]; 8];
+                assert!(filter_block_edged(
+                    at,
+                    &of(&window, stride, n),
+                    &taps,
+                    &mut out
+                ));
+                assert_eq!(out, twin, "{n} {at:?} {edge} {taps:?}");
+            }
+        }
+    }
+}

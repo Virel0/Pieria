@@ -129,6 +129,17 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(out, twin);
                 }
             }
+            // The same block at a frame's edge: some samples around it stand for neighbours
+            // outside the frame.
+            let gone: Vec<usize> = (0..usize::from(extra % 40))
+                .map(|_| usize::from(next16() as u16) % (12 * stride))
+                .collect();
+            let block = (stride, 2 * stride + 2, n);
+            if let Some((each, twin)) = twins::cdef_edged(&window, block, &taps, &gone) {
+                for out in each {
+                    assert_eq!(out, twin);
+                }
+            }
         }
         4 => {
             // Eight lines of samples of 8 or 10 bits across an edge of either direction, at

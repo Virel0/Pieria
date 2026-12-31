@@ -99,3 +99,25 @@ fn values_out_of_the_required_ranges_are_reported() {
         &mut residual
     ));
 }
+
+#[test]
+fn a_first_coefficient_alone_gives_what_the_whole_transform_does() {
+    use super::{inverse_2d_alone, inverse_2d_single};
+    for bit_depth in [8u8, 10] {
+        let limit = 1i32 << (bit_depth + 7);
+        for tx in 0..4usize {
+            let w = 4usize << tx;
+            let mut firsts = vec![0, 1, -1, 2, 7, -8, 100, -1000, limit - 1, -limit];
+            firsts.extend((0..200).map(|i| (i * 7919 % (2 * limit)) - limit));
+            for first in firsts {
+                let mut dequant = vec![0; w * w];
+                dequant[0] = first;
+                let (mut whole, mut alone) = (vec![3; w * w], vec![5; w * w]);
+                let ok = inverse_2d_single(&dequant, tx, 0, bit_depth, &mut whole);
+                assert_eq!(inverse_2d_alone(first, tx, bit_depth, &mut alone), ok);
+                assert!(!ok || whole == alone, "{bit_depth} {tx} {first}");
+            }
+        }
+    }
+    assert!(!inverse_2d_alone(5, 1, 8, &mut [0; 63]));
+}

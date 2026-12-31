@@ -6,10 +6,11 @@ pub(super) use deblock::deblock_eight;
 
 use std::arch::x86_64::{
     __m128d, __m128i, _mm_abs_epi16, _mm_add_epi16, _mm_add_epi32, _mm_add_pd, _mm_avg_epu16,
-    _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_pd, _mm_loadu_si128, _mm_max_epi16,
-    _mm_min_epi16, _mm_mul_pd, _mm_mullo_epi16, _mm_or_si128, _mm_set1_epi16, _mm_set1_pd,
-    _mm_setzero_si128, _mm_sign_epi16, _mm_srai_epi16, _mm_srl_epi16, _mm_storeu_pd,
-    _mm_storeu_si128, _mm_sub_epi16, _mm_subs_epu16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    _mm_blendv_epi8, _mm_cmpeq_epi16, _mm_cvtsi32_si128, _mm_loadl_epi64, _mm_loadu_pd,
+    _mm_loadu_si128, _mm_max_epi16, _mm_min_epi16, _mm_mul_pd, _mm_mullo_epi16, _mm_or_si128,
+    _mm_set1_epi16, _mm_set1_pd, _mm_setzero_si128, _mm_sign_epi16, _mm_srai_epi16, _mm_srl_epi16,
+    _mm_storeu_pd, _mm_storeu_si128, _mm_sub_epi16, _mm_subs_epu16, _mm_unpackhi_epi16,
+    _mm_unpacklo_epi16,
 };
 
 /// Calls a function compiled for SSE4.1.
@@ -195,13 +196,23 @@ pub(super) fn cdef_block_sse41(
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
 ) {
-    checked!(cdef_block_inner(block, taps, out));
+    checked!(cdef_block_inner::<false>(block, taps, out));
+}
+
+/// [`super::cdef::filter_block_edged`] with SSE4.1, for blocks of 4 × 4 and 8 × 8 that the
+/// window holds.
+pub(super) fn cdef_block_edged_sse41(
+    block: &super::cdef::Block<'_>,
+    taps: &[super::cdef::Tap],
+    out: &mut [[u16; 8]; 8],
+) {
+    checked!(cdef_block_inner::<true>(block, taps, out));
 }
 
 /// [`super::cdef::filter_block`] with SSE4.1 (`PABSW` and `PSIGNW` are SSSE3's): a row of
 /// the block in a register, each tap's neighbours in another.
 #[target_feature(enable = "sse4.1")]
-fn cdef_block_inner(
+fn cdef_block_inner<const EDGED: bool>(
     block: &super::cdef::Block<'_>,
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
@@ -212,6 +223,11 @@ fn cdef_block_inner(
         let (mut sum, mut min, mut max) = (zero, v, v);
         for &(after, weight, strength, adjust) in taps {
             let s = load_row(super::cdef::row(block, i, after).unwrap_or(&[]));
+            // A neighbour outside the frame, all ones, counts as the sample itself.
+            let s = match EDGED {
+                true => _mm_blendv_epi8(s, v, _mm_cmpeq_epi16(s, _mm_set1_epi16(-1))),
+                false => s,
+            };
             let diff = _mm_sub_epi16(s, v);
             let size = _mm_abs_epi16(diff);
             let shifted = _mm_srl_epi16(size, _mm_cvtsi32_si128(adjust as i32));

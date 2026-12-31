@@ -29,7 +29,7 @@ use crate::preset::Effort;
 use crate::quant::{Quantizer, estimate_bits};
 use crate::simd;
 use crate::tables::tx_type::DCT_DCT;
-use crate::transform::inverse_2d_first;
+use crate::transform::{inverse_2d_alone, inverse_2d_first};
 
 /// Lagrange multiplier per squared sample step: with the quantizer's step in samples `Δ`
 /// (an AC step over 8, for every square transform size), a bit is worth `LAMBDA · Δ²` of
@@ -300,7 +300,14 @@ impl<'a> Search<'a> {
             }
             sized(&mut room.inverse, n, whole);
             let depth = self.frame.bit_depth;
-            if inverse_2d_first(&room.dequant, (tx, rows), kind, depth, &mut room.inverse) {
+            // A block of one level, the first, takes two transforms of one row.
+            let inverted = match (eob, kind, room.dequant.first()) {
+                (1, DCT_DCT, Some(&first)) if whole => {
+                    inverse_2d_alone(first, tx, depth, &mut room.inverse)
+                }
+                _ => inverse_2d_first(&room.dequant, (tx, rows), kind, depth, &mut room.inverse),
+            };
+            if inverted {
                 let max = (1i32 << self.frame.bit_depth) - 1;
                 for (r, d) in recon.iter_mut().zip(&room.inverse) {
                     *r = (i32::from(*r) + d).clamp(0, max) as u16;

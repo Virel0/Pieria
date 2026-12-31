@@ -220,6 +220,49 @@ pub fn cdef(
     Some((each, twin))
 }
 
+/// [`cdef`] for a block at a frame's edge: `window` with each sample `gone` marks, counted
+/// from the window's first and outside the block, standing for a neighbour outside the
+/// frame, which the filter leaves out.
+#[allow(clippy::type_complexity, reason = "each level's block and the twin's")]
+pub fn cdef_edged(
+    window: &[u16],
+    (stride, own, n): (usize, usize, usize),
+    taps: &[(usize, i16, i16, u32)],
+    gone: &[usize],
+) -> Option<(Vec<[[u16; 8]; 8]>, [[u16; 8]; 8])> {
+    use simd::cdef::{Block, GONE, filter_block_edged, filter_block_edged_twin};
+    let mut window = window.to_vec();
+    let inside = |at: usize| {
+        let (y, x) = (
+            at.checked_sub(own)? / stride.max(1),
+            at.checked_sub(own)? % stride.max(1),
+        );
+        Some(y < n && x < n)
+    };
+    for &at in gone {
+        if let (Some(false) | None, Some(s)) = (inside(at), window.get_mut(at)) {
+            *s = GONE;
+        }
+    }
+    let block = Block {
+        window: &window,
+        stride,
+        own,
+        n,
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut out = [[0; 8]; 8];
+        if !filter_block_edged(at, &block, taps, &mut out) {
+            return None;
+        }
+        each.push(out);
+    }
+    let mut twin = [[0; 8]; 8];
+    filter_block_edged_twin(&block, taps, &mut twin);
+    Some((each, twin))
+}
+
 /// The deblocking filter across the eight lines of an edge, vertical or not, filtered at
 /// `size` (4, 8 or 16) in a luma or chroma plane, at a level of 0 to 63 and a sharpness of 0
 /// to 7, on samples of `depth` bits (8 or 10): `block` holds the lines as

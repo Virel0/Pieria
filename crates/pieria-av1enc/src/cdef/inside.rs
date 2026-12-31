@@ -67,7 +67,7 @@ pub(super) fn filter_inside(
     let (w, h) = ((b.area.mi_cols * 4) >> sub, (b.area.mi_rows * 4) >> sub);
     // A neighbour lies at most 2 samples away, each way.
     if x0 < 2 || y0 < 2 || x0 + n + 2 > w || y0 + n + 2 > h {
-        return false;
+        return filter_edged(input, out, (x0, y0, n), (w, h), f);
     }
     let stride = input.width();
     let (taps, count) = taps(f, stride);
@@ -80,6 +80,59 @@ pub(super) fn filter_inside(
     let mut made = [[0u16; 8]; 8];
     let taps = taps.get(..count).unwrap_or(&[]);
     if !simd::cdef::filter_block(simd::level(), &block, taps, &mut made) {
+        return false;
+    }
+    for (i, line) in made.iter().enumerate().take(n) {
+        for (d, &s) in out.row_mut(x0, y0 + i, n).iter_mut().zip(line) {
+            *d = s;
+        }
+    }
+    true
+}
+
+/// [`filter_inside`] for the block of `n` × `n` samples at `x0`, `y0` at an edge of the
+/// frame of `w` × `h` samples: the block and its neighbours are gathered in a window of
+/// their own, those outside the frame marked as gone, and filtered as a block inside is.
+fn filter_edged(
+    input: &Plane,
+    out: &mut impl Samples,
+    (x0, y0, n): (usize, usize, usize),
+    (w, h): (usize, usize),
+    f: Filter,
+) -> bool {
+    const SIDE: usize = 12;
+    if n > 8 || x0 + n > w || y0 + n > h {
+        return false;
+    }
+    let mut window = [simd::cdef::GONE; SIDE * SIDE];
+    for (i, line) in window
+        .as_chunks_mut::<SIDE>()
+        .0
+        .iter_mut()
+        .enumerate()
+        .take(n + 4)
+    {
+        // Row `y0 - 2 + i`, from column `x0 - 2` on, as far as the frame goes.
+        let Some(y) = (y0 + i).checked_sub(2).filter(|&y| y < h) else {
+            continue;
+        };
+        let before = 2usize.saturating_sub(x0);
+        let x = (x0 + before).saturating_sub(2);
+        let row = input.row(x, y, (n + 4 - before).min(w - x));
+        for (d, &s) in line.iter_mut().skip(before).zip(row) {
+            *d = s;
+        }
+    }
+    let (taps, count) = taps(f, SIDE);
+    let block = simd::cdef::Block {
+        window: &window,
+        stride: SIDE,
+        own: 2 * SIDE + 2,
+        n,
+    };
+    let mut made = [[0u16; 8]; 8];
+    let taps = taps.get(..count).unwrap_or(&[]);
+    if !simd::cdef::filter_block_edged(simd::level(), &block, taps, &mut made) {
         return false;
     }
     for (i, line) in made.iter().enumerate().take(n) {

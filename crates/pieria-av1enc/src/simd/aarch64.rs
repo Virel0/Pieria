@@ -45,19 +45,29 @@ pub(super) fn cdef_block(
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
 ) {
-    neon!(cdef_block_neon(block, taps, out));
+    neon!(cdef_block_neon::<false>(block, taps, out));
 }
 
-/// [`super::cdef::filter_block`] with NEON: a row of the block in a register, each tap's
-/// neighbours in another.
+/// [`super::cdef::filter_block_edged`] on aarch64, for blocks of 4 × 4 and 8 × 8 that the
+/// window holds.
+pub(super) fn cdef_block_edged(
+    block: &super::cdef::Block<'_>,
+    taps: &[super::cdef::Tap],
+    out: &mut [[u16; 8]; 8],
+) {
+    neon!(cdef_block_neon::<true>(block, taps, out));
+}
+
+/// [`super::cdef::filter_block`] with NEON, or [`super::cdef::filter_block_edged`] if
+/// `EDGED`: a row of the block in a register, each tap's neighbours in another.
 #[target_feature(enable = "neon")]
-fn cdef_block_neon(
+fn cdef_block_neon<const EDGED: bool>(
     block: &super::cdef::Block<'_>,
     taps: &[super::cdef::Tap],
     out: &mut [[u16; 8]; 8],
 ) {
     use std::arch::aarch64::{
-        vabsq_s16, vaddq_s16, vbslq_s16, vcltzq_s16, vdupq_n_s16, vmaxq_s16, vminq_s16,
+        vabsq_s16, vaddq_s16, vbslq_s16, vceqq_s16, vcltzq_s16, vdupq_n_s16, vmaxq_s16, vminq_s16,
         vmlaq_n_s16, vnegq_s16, vreinterpretq_u16_s16, vshlq_s16, vshrq_n_s16, vst1q_u16,
         vsubq_s16,
     };
@@ -67,6 +77,11 @@ fn cdef_block_neon(
         let (mut sum, mut min, mut max) = (zero, v, v);
         for &(after, weight, strength, adjust) in taps {
             let s = load_row(super::cdef::row(block, i, after).unwrap_or(&[]));
+            // A neighbour outside the frame, all ones, counts as the sample itself.
+            let s = match EDGED {
+                true => vbslq_s16(vceqq_s16(s, vdupq_n_s16(-1)), v, s),
+                false => s,
+            };
             let diff = vsubq_s16(s, v);
             let size = vabsq_s16(diff);
             // A shift left by a negative count shifts right.
