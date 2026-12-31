@@ -19,7 +19,9 @@ mod cdef;
 mod rows;
 pub(super) use rows::{sad_block, sad_block_narrow};
 mod taps;
-pub(super) use taps::down as taps_down;
+pub(super) use taps::{
+    along_bytes as taps_along_bytes, down as taps_down, down_bytes as taps_down_bytes,
+};
 
 /// [`super::cdef::filter_block`] on aarch64, for blocks of 4 × 4 and 8 × 8 that the window
 /// holds.

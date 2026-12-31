@@ -109,6 +109,11 @@ impl<T: Sample> Band<'_, T> {
         (x >= 0 && y >= 0 && x < self.stride as i64).then(|| y as usize * self.stride + x as usize)
     }
 
+    /// How far apart rows start.
+    pub(crate) fn stride(&self) -> usize {
+        self.stride
+    }
+
     /// The samples from column `x` of row `y` on; none outside the band.
     #[inline]
     pub(crate) fn from(&self, x: i64, y: i64) -> &[T] {

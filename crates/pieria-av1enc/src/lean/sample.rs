@@ -68,41 +68,12 @@ impl Sample for u8 {
         simd::bytes::sad(simd::level(), &pair, stop)
     }
 
-    fn along(
-        (samples, stride): Rows<'_, Self>,
-        (w, rows): (usize, usize),
-        taps: &[i16; 8],
-        out: &mut [i16],
-    ) {
-        for (line, row) in out.chunks_mut(w).zip(samples.chunks(stride)).take(rows) {
-            for (d, v) in line.iter_mut().zip(row.array_windows::<8>()) {
-                let sum: i32 = v
-                    .iter()
-                    .zip(taps)
-                    .map(|(&s, &t)| i32::from(s) * i32::from(t))
-                    .sum();
-                *d = ((sum + 4) >> 3) as i16;
-            }
-        }
+    fn along(source: Rows<'_, Self>, size: (usize, usize), taps: &[i16; 8], out: &mut [i16]) {
+        simd::taps::bytes::along(simd::level(), source, size, taps, out);
     }
 
-    fn down(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], out: &mut [Self]) {
-        for (r, line) in out.chunks_mut(w).take(h).enumerate() {
-            let row = |t: usize| input.get((r + t) * w..).and_then(|v| v.get(..w));
-            let rows: [&[i16]; 8] = std::array::from_fn(|t| row(t).unwrap_or(&[]));
-            let [a, b, c, d, e, f, g, i] = rows;
-            let firsts = a.iter().zip(b).zip(c.iter().zip(d));
-            let lasts = e.iter().zip(f).zip(g.iter().zip(i));
-            for (o, (((a, b), (c, d)), ((e, f), (g, i)))) in line.iter_mut().zip(firsts.zip(lasts))
-            {
-                let sum: i32 = [a, b, c, d, e, f, g, i]
-                    .iter()
-                    .zip(taps)
-                    .map(|(&&v, &t)| i32::from(v) * i32::from(t))
-                    .sum();
-                *o = ((sum + (1 << 10)) >> 11).clamp(0, 255) as u8;
-            }
-        }
+    fn down(input: &[i16], size: (usize, usize), taps: &[i16; 8], out: &mut [Self]) {
+        simd::taps::bytes::down(simd::level(), input, size, taps, out);
     }
 }
 

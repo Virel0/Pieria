@@ -53,6 +53,13 @@ impl Plane {
         }
     }
 
+    /// Makes this the window of `width` × `rows` samples from column 0 and row `y0` of a
+    /// plane, its samples whatever the vector held, zeros where it held none.
+    pub(crate) fn reset(&mut self, y0: usize, width: usize, rows: usize) {
+        self.samples.resize(width * rows, 0);
+        (self.stride, self.x0, self.y0) = (width, 0, y0);
+    }
+
     /// Makes this an empty window whose rows start at column 0, the first at row `y0`, with
     /// room for `samples` samples and no more than it had or they take.
     pub(crate) fn start(&mut self, y0: usize, samples: usize) {

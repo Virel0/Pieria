@@ -16,6 +16,7 @@ use super::jobs::{Batch, Jobs, start, work};
 use super::plan::Plan;
 use super::{Cell, INVALID, Source};
 use crate::cdf::Cdfs;
+use crate::coarse::{Coarse, Part};
 use crate::deblock::Area;
 use crate::ec::tokens::Tokens;
 use crate::encoder::apart::beside;
@@ -40,6 +41,8 @@ pub(super) struct Strip<'a, T> {
     /// Each plane's first and last rows before the filters, as many as the rows beside it
     /// read, from when it is about to be filtered.
     pub(super) edges: [OnceLock<[Plane; 2]>; 3],
+    /// Its part of the frame's small copies, made once the row holds its last samples.
+    small: Mutex<Part<'a>>,
 }
 
 /// What coding a frame this way needs.
@@ -51,7 +54,7 @@ pub(super) struct Lean<'a, T> {
     pub(super) source: source::Source<'a, T>,
     /// The frame before and the small copies of its luma plane.
     pub(super) reference: &'a Frame<T>,
-    pub(super) coarse: &'a crate::coarse::Coarse,
+    pub(super) coarse: &'a Coarse,
     /// The transforms, for the blocks tried again.
     pub(super) forward: &'a Forward,
     pub(super) coefficients: bool,
@@ -60,6 +63,8 @@ pub(super) struct Lean<'a, T> {
     pub(super) coding: Coding<'a>,
     /// Buffers for the threads.
     pub(super) works: &'a Mutex<Vec<Work<T>>>,
+    /// Windows for the filters.
+    pub(super) windows: &'a Mutex<Vec<[Plane; 2]>>,
 }
 
 /// A frame in hand: what its jobs leave for each other.
@@ -84,25 +89,33 @@ struct Hand<'a, T> {
 
 impl<T: Sample> Lean<'_, T> {
     /// Codes the frame, its reconstruction with the in-loop filters into `recon`, whose
-    /// samples may be anything. Gives the tiles as [`Coding::assemble`] takes them; none
-    /// if a thread stopped short. Refused if the picture holds a sample past its bit depth.
-    pub(super) fn run(&self, recon: &mut Frame<T>) -> Result<Option<Vec<Written>>, Error> {
+    /// samples may be anything, and its borders filled, with the small copies of its luma
+    /// plane into `small`. Gives the tiles as [`Coding::assemble`] takes them; none if a
+    /// thread stopped short. Refused if the picture holds a sample past its bit depth.
+    pub(super) fn run(
+        &self,
+        recon: &mut Frame<T>,
+        small: &mut Coarse,
+    ) -> Result<Option<Vec<Written>>, Error> {
         let frame = self.frame;
         let size = (frame.mi_rows.div_ceil(SB4), frame.mi_cols.div_ceil(SB4));
         let tiles = self.coding.tiles();
         let rects: Vec<TileRect> = tiles.iter().map(|tile| tile.rect).collect();
         let lanes = self.coding.lanes(&tiles);
-        let filters = Filtering::new(Area::of(frame), self.coding.filters);
-        let plan = Plan::new(&rects, lanes, filters.as_ref().map_or(0, |_| size.0));
+        let filters = Filtering::new(Area::of(frame), self.coding.filters, self.windows);
+        // Every row is finished by a job, whether the frame has filters or not.
+        let plan = Plan::new(&rects, lanes, size.0);
         let quantizer = crate::quant::Quantizer::new(frame.bit_depth, frame.qindex);
         let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA;
         let Some(quick) = self.forward.quicker() else {
             return Ok(None);
         };
-        let strip = |bands| Strip {
+        let strip = |(bands, small)| Strip {
             bands: RwLock::new(bands),
             edges: Default::default(),
+            small: Mutex::new(small),
         };
+        let rows = recon.rows_mut().into_iter().zip(small.rows_mut());
         let hand = Hand {
             lean: self,
             tools: Tools {
@@ -114,7 +127,7 @@ impl<T: Sample> Lean<'_, T> {
             size,
             scouts: (0..size.0 * size.1).map(|_| OnceLock::new()).collect(),
             cells: (0..size.0 * size.1).map(|_| RwLock::new(None)).collect(),
-            recon: recon.rows_mut().into_iter().map(strip).collect(),
+            recon: rows.map(strip).collect(),
             passed: tiles
                 .iter()
                 .map(|tile| (0..tile.rows()).map(|_| Passed::default()).collect())
@@ -159,9 +172,11 @@ impl<T: Sample> Jobs for Hand<'_, T> {
     }
 
     fn filter(&self, k: usize) -> Option<()> {
-        let filters = self.filters.as_ref()?;
-        let grid = self.grid(filters.reads(k))?;
-        filters.filter(k, &grid, &self.recon)
+        if let Some(filters) = self.filters.as_ref() {
+            let grid = self.grid(filters.reads(k))?;
+            filters.filter(k, &grid, &self.recon)?;
+        }
+        self.finish(k)
     }
 }
 
@@ -225,6 +240,25 @@ impl<T: Sample> Hand<'_, T> {
             grid,
             again,
         });
+        Some(())
+    }
+
+    /// Makes the small copies of superblock row `k`, which holds its last samples, and
+    /// fills the frame's borders beside it, and above or below it for the first and the
+    /// last row: no job reads the row's samples in the planes after this.
+    fn finish(&self, k: usize) -> Option<()> {
+        let strip = self.recon.get(k)?;
+        let frame = self.lean.frame;
+        let mut bands = strip.bands.write().ok()?;
+        let [luma, ..] = &*bands;
+        let mut small = strip.small.lock().ok()?;
+        let from = (luma.from(0, 64 * k as i64), luma.stride());
+        let (quarter, eighth) = &mut *small;
+        crate::coarse::fill(from, (quarter, eighth));
+        for (plane, band) in bands.iter_mut().enumerate() {
+            let (w, h) = frame.visible(plane);
+            band.extend(w, h);
+        }
         Some(())
     }
 

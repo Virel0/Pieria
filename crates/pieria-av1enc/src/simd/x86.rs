@@ -28,7 +28,7 @@ pub(super) use bytes::sad_bytes;
 mod quant;
 pub(super) use quant::levels_sse41;
 mod taps;
-pub(super) use taps::{along_sse41, down_sse41};
+pub(super) use taps::{along_bytes_sse41, along_sse41, down_bytes_sse41, down_sse41};
 
 /// [`super::matmul`] with SSE4.1.
 pub(super) fn matmul_sse41(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {

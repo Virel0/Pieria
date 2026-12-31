@@ -214,6 +214,15 @@ fuzz_target!(|data: &[u8]| {
             for out in each {
                 assert_eq!(out, twin);
             }
+            // Samples of 8 bits also as bytes, which give the passes' results in 16 bits.
+            if max == 255 {
+                let bytes: Vec<u8> = samples.iter().map(|&s| s as u8).collect();
+                let (each, held) = twins::taps_bytes(&bytes, stride, (w, h), &taps);
+                assert_eq!(held, twin);
+                for out in each {
+                    assert_eq!(out, held);
+                }
+            }
         }
     }
 });

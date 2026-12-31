@@ -3,6 +3,7 @@
 //! of the frame it works on out of the planes and what it made back into them.
 
 use std::ops::Range;
+use std::sync::Mutex;
 
 use super::{Hand, Strip};
 use crate::cdef::{Cdef, Choices, filter_band};
@@ -171,16 +172,23 @@ pub(super) struct Filtering<'a> {
     lf: LoopFilter,
     /// CDEF's strengths and the blocks' sets, if the frame uses it: luma's alone.
     cdef: Option<&'a (Cdef, Choices)>,
+    /// Windows no thread is using: one a row is deblocked in, one CDEF makes it in.
+    windows: &'a Mutex<Vec<[Plane; 2]>>,
 }
 
 impl<'a> Filtering<'a> {
-    /// The deblocking filter and CDEF of `filters` for a frame of `area`; none if it has
-    /// neither.
-    pub(super) fn new(area: Area, filters: &'a Filters) -> Option<Self> {
+    /// The deblocking filter and CDEF of `filters` for a frame of `area`, working in
+    /// `windows`; none if it has neither.
+    pub(super) fn new(
+        area: Area,
+        filters: &'a Filters,
+        windows: &'a Mutex<Vec<[Plane; 2]>>,
+    ) -> Option<Self> {
         filters.any().then_some(Self {
             area,
             lf: filters.lf,
             cdef: filters.cdef.as_ref(),
+            windows,
         })
     }
 
@@ -202,7 +210,12 @@ impl<'a> Filtering<'a> {
         grid: &Grid,
         frame: &[Strip<'_, T>],
     ) -> Option<()> {
-        (0..3).try_for_each(|plane| self.plane((plane, k), grid, frame))
+        let mut windows = self.windows.lock().ok()?.pop().unwrap_or_default();
+        for plane in 0..3 {
+            self.plane((plane, k), grid, frame, &mut windows)?;
+        }
+        self.windows.lock().ok()?.push(windows);
+        Some(())
     }
 
     /// The samples of `rows` of `plane` that `strip` holds, from before the filters, into
@@ -233,12 +246,13 @@ impl<'a> Filtering<'a> {
         Some(())
     }
 
-    /// Filters superblock row `k` of `plane`.
+    /// Filters superblock row `k` of `plane`, working in `windows`.
     fn plane<T: Sample>(
         &self,
         (plane, k): (usize, usize),
         grid: &Grid,
         frame: &[Strip<'_, T>],
+        [window, out]: &mut [Plane; 2],
     ) -> Option<()> {
         let (area, lf) = (self.area, self.lf);
         let (first, sub) = (k * SB4, plane.min(1));
@@ -249,15 +263,11 @@ impl<'a> Filtering<'a> {
         let rows = samples(top..end + PAST);
         let rows = rows.start..rows.end.min(frame.len() * tall);
         let across = (area.mi_cols.div_ceil(SB4) * 64) >> sub;
-        let mut window = Plane::window(0, rows.start, across, rows.len());
-        for (j, strip) in frame
-            .iter()
-            .enumerate()
-            .take(k + 2)
-            .skip(k.saturating_sub(1))
-        {
+        window.reset(rows.start, across, rows.len());
+        let beside = frame.iter().enumerate().take(k + 2);
+        for (j, strip) in beside.skip(k.saturating_sub(1)) {
             let held = (j * tall).max(rows.start)..((j + 1) * tall).min(rows.end);
-            Self::unfiltered(strip, plane, &mut window, held)?;
+            Self::unfiltered(strip, plane, window, held)?;
         }
         let strip = frame.get(k)?;
         let edge = |rows| window.part(samples(rows));
@@ -267,31 +277,28 @@ impl<'a> Filtering<'a> {
             .get(plane)?
             .set([edge(first..first + PAST), edge(end - PAST..end)]);
         if lf.level[0] != 0 || lf.level[1] != 0 {
-            let across = 0..area.mi_cols;
+            let all = 0..area.mi_cols;
             let rows = top..(end + PAST).min(area.mi_rows);
-            filter_part(
-                &mut window,
-                plane,
-                0,
-                grid,
-                area,
-                lf,
-                (rows, across.clone()),
-            );
+            filter_part(window, plane, 0, grid, area, lf, (rows, all.clone()));
             // The horizontal edges from the row's top to its bottom, both among them.
             let rows = first..(end + 1).min(area.mi_rows);
-            filter_part(&mut window, plane, 1, grid, area, lf, (rows, across));
+            filter_part(window, plane, 1, grid, area, lf, (rows, all));
         }
         let own = samples(first..end);
-        let mut out = window.part(own.clone());
-        if let (0, Some((cdef, choices))) = (plane, self.cdef) {
-            let with = (cdef, choices);
-            let mut bands = out.bands_mut(own.len(), own.len().max(1));
-            let band = bands.first_mut()?;
-            filter_band((&window, &window), band, 0, first, grid, area, with);
-        }
+        let from = match (plane, self.cdef) {
+            (0, Some((cdef, choices))) => {
+                out.start(own.start, own.len() * across);
+                out.append(&*window, own.clone());
+                let mut bands = out.bands_mut(own.len(), own.len().max(1));
+                let band = bands.first_mut()?;
+                let with = (cdef, choices);
+                filter_band((&*window, &*window), band, 0, first, grid, area, with);
+                &*out
+            }
+            _ => &*window,
+        };
         let mut bands = strip.bands.write().ok()?;
-        narrow(&out, bands.get_mut(plane)?, (0, across), own);
+        narrow(from, bands.get_mut(plane)?, (0, across), own);
         Some(())
     }
 }

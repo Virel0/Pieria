@@ -400,7 +400,7 @@ impl Coarse {
 }
 
 mod lean;
-pub(crate) use lean::means_of;
+pub(crate) use lean::{Part, fill, means_of};
 
 #[cfg(test)]
 mod tests {

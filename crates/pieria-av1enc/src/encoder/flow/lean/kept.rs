@@ -22,11 +22,14 @@ pub(crate) struct Kept<T> {
     reference: Frame<T>,
     /// The small copies of its luma plane.
     coarse: Coarse,
-    /// The planes the next frame is reconstructed in.
+    /// The planes the next frame is reconstructed in, and its small copies.
     room: Frame<T>,
+    small: Coarse,
     /// The picture's rows and the threads' buffers, between frames.
     rows: Mutex<Vec<source::Row<T>>>,
     works: Mutex<Vec<Work<T>>>,
+    /// The filters' windows.
+    windows: Mutex<Vec<[Plane; 2]>>,
 }
 
 impl<T: Sample> Clone for Kept<T> {
@@ -38,20 +41,6 @@ impl<T: Sample> Clone for Kept<T> {
             ..Self::default()
         }
     }
-}
-
-/// Makes the small copies of `frame`'s luma plane, then fills its borders from the
-/// `shown` columns and rows of it.
-fn finish<T: Sample>(frame: &mut Frame<T>, shown: (usize, usize)) -> Coarse {
-    let [luma, ..] = &frame.planes;
-    let coarse = Coarse::of_lean(luma);
-    for bands in &mut frame.rows_mut() {
-        for (plane, band) in bands.iter_mut().enumerate() {
-            let sub = plane.min(1);
-            band.extend(shown.0.div_ceil(1 << sub), shown.1.div_ceil(1 << sub));
-        }
-    }
-    coarse
 }
 
 impl<T: Sample> Kept<T> {
@@ -75,7 +64,14 @@ impl<T: Sample> Kept<T> {
                 }
             }
         }
-        self.coarse = finish(&mut self.reference, shown);
+        let [luma, ..] = &self.reference.planes;
+        self.coarse = Coarse::of_lean(luma);
+        for bands in &mut self.reference.rows_mut() {
+            for (plane, band) in bands.iter_mut().enumerate() {
+                let sub = plane.min(1);
+                band.extend(shown.0.div_ceil(1 << sub), shown.1.div_ceil(1 << sub));
+            }
+        }
     }
 
     /// The `w` × `h` samples that show of `plane` of the frame to predict from, by rows.
@@ -147,6 +143,7 @@ impl Encoder {
         if !kept.room.is(width, rows) {
             kept.room = Frame::new(width, rows);
         }
+        kept.small = std::mem::take(&mut kept.small).sized(width, rows);
         let lean = Lean {
             frame: &frame,
             picture: source,
@@ -172,16 +169,16 @@ impl Encoder {
                 threads: self.threads.get(),
             },
             works: &kept.works,
+            windows: &kept.windows,
         };
-        let written = lean.run(&mut kept.room);
+        let written = lean.run(&mut kept.room, &mut kept.small);
         let Lean { source, coding, .. } = lean;
         source.finish();
         let written = written?.ok_or(Error::Thread)?;
         let Some((obus, saved)) = coding.assemble(written) else {
             return Ok(None);
         };
-        let shown = (frame.width, frame.height);
-        kept.coarse = finish(&mut kept.room, shown);
+        std::mem::swap(&mut kept.coarse, &mut kept.small);
         std::mem::swap(&mut kept.reference, &mut kept.room);
         let sequence_header = self.header();
         let mut data = Vec::with_capacity(obus.len() + sequence_header.len() + 8);

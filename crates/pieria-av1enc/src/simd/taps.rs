@@ -16,6 +16,8 @@
 
 use super::Level;
 
+pub(crate) mod bytes;
+
 /// `InterRound0` (7.11.3.2) at 8 and 10 bits.
 const ROUND0: u32 = 3;
 /// `InterRound1` (7.11.3.2) for single prediction.

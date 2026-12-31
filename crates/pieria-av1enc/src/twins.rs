@@ -62,6 +62,39 @@ pub fn taps(
     (each, twin)
 }
 
+/// [`taps`] for samples held in bytes, clipped to 255.
+pub fn taps_bytes(
+    samples: &[u8],
+    stride: usize,
+    (w, h): (usize, usize),
+    taps: &[[i16; 8]; 2],
+) -> (Vec<Vec<i32>>, Vec<i32>) {
+    use simd::taps::bytes;
+    let (rows, [across, along]) = (h + 7, taps);
+    let run = |rows_pass: &dyn Fn(&mut [i16]), cols_pass: &dyn Fn(&[i16], &mut [u8])| {
+        let (mut first, mut second) = (vec![0; w * rows], vec![0; w * h]);
+        rows_pass(&mut first);
+        cols_pass(&first, &mut second);
+        let first = first.into_iter().map(i32::from);
+        first.chain(second.into_iter().map(i32::from)).collect()
+    };
+    let from = (samples, stride);
+    let each = simd::levels()
+        .into_iter()
+        .map(|at| {
+            run(
+                &|o| bytes::along(at, from, (w, rows), across, o),
+                &|i, o| bytes::down(at, i, (w, h), along, o),
+            )
+        })
+        .collect();
+    let twin = run(
+        &|o| bytes::along_twin(from, (w, rows), across, o),
+        &|i, o| bytes::down_twin(i, (w, h), along, o),
+    );
+    (each, twin)
+}
+
 /// The levels of `coefficients` at a step of `step`, with 0.42 of a step added before they are
 /// rounded down, `most` the largest, and those of ±1 dropped that don't save a squared error
 /// of `worth`: with each instruction set, then with the twin.
