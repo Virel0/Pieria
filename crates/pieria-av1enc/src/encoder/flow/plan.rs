@@ -185,6 +185,24 @@ impl Plan {
         self.writing.to_find().map(|_| Job::Find)
     }
 
+    /// Up to `most` more superblocks to search (tile, row and column), for the thread that
+    /// [`Plan::step`] just gave one: fewer where so few are left that every thread should
+    /// have its own, `threads` being how many there are. Each is told searched like the
+    /// first.
+    pub(super) fn more_searches<const N: usize>(
+        &mut self,
+        threads: usize,
+    ) -> [Option<(usize, usize, usize)>; N] {
+        let left = self.order.len() - self.searched.min(self.order.len());
+        let most = N.min(left / (2 * threads.max(1)));
+        let mut more = [None; N];
+        for slot in more.iter_mut().take(most) {
+            *slot = self.order.get(self.searched).copied();
+            self.searched += usize::from(slot.is_some());
+        }
+        more
+    }
+
     /// Whether there is a job to hand out now.
     pub(super) fn more(&self) -> bool {
         self.writing.failed || self.next().is_some()

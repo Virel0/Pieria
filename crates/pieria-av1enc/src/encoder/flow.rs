@@ -141,16 +141,7 @@ impl Flow<'_> {
         let threads = self.coding.threads.min(plan.jobs());
         let shared = (Mutex::new(plan), Condvar::new());
         let work = || hand.work(&shared);
-        thread::scope(|scope| {
-            let handles: Vec<_> = (1..threads)
-                .filter_map(|_| thread::Builder::new().spawn_scoped(scope, work).ok())
-                .collect();
-            work();
-            for handle in handles {
-                // A thread that stopped short has said so in `shared`.
-                let _ = handle.join();
-            }
-        });
+        thread::scope(|scope| start(scope, &work, threads));
         if hand.invalid.load(Ordering::Relaxed) {
             return Err(INVALID);
         }
@@ -159,9 +150,43 @@ impl Flow<'_> {
     }
 }
 
+/// Has `work` run on `count` threads, this one among them: it starts two that share the
+/// others between them, works, and waits for those two. So the thread that codes the frame
+/// starts a few threads before it works, not all of them, and every thread is waited for
+/// by the one that started it. A thread that can't be started is done without, as are
+/// those it would have started.
+fn start<'scope, F>(scope: &'scope thread::Scope<'scope, '_>, work: &'scope F, count: usize)
+where
+    F: Fn() -> Option<()> + Sync,
+{
+    let others = count.saturating_sub(1);
+    let shares = [others / 2, others - others / 2];
+    let started = shares.map(|share| {
+        let more = move || start(scope, work, share);
+        (share > 0).then(|| thread::Builder::new().spawn_scoped(scope, more).ok())
+    });
+    if count > 0 {
+        work();
+    }
+    for handle in started.into_iter().flatten().flatten() {
+        // A thread that stopped short has said so in what the threads share.
+        let _ = handle.join();
+    }
+}
+
+/// How many superblocks a thread takes to search at once at most, so that it asks for work,
+/// which only one thread does at a time, once for several.
+const BATCH: usize = 4;
+
+/// The superblocks a thread searches before it asks for more work: tile, row and column.
+type Batch = [Option<(usize, usize, usize)>; BATCH];
+
+/// The superblocks a thread is given beside the first.
+type More = [Option<(usize, usize, usize)>; BATCH - 1];
+
 /// What a thread did, to be told to the others.
 enum Done {
-    Searched(usize, usize),
+    Searched(Batch),
     Again(usize, usize),
     Found(usize, usize, Tokens),
     Coded(usize, Coder, usize),
@@ -179,17 +204,28 @@ impl Hand<'_> {
         loop {
             let mut plan = shared.0.lock().ok()?;
             match std::mem::replace(&mut done, Done::Filtered) {
-                Done::Searched(t, k) => plan.searched(t, k)?,
+                Done::Searched(batch) => {
+                    for (t, k, _) in batch.into_iter().flatten() {
+                        plan.searched(t, k)?;
+                    }
+                }
                 Done::Again(t, k) => plan.tried(t, k)?,
                 Done::Found(t, k, tokens) => plan.writing.found(t, k, tokens)?,
                 Done::Coded(t, coder, symbols) => plan.writing.coded(t, coder, symbols)?,
                 Done::Filtered => {}
             }
-            let step = next(plan, &shared.1)?;
+            let (step, more) = next(plan, &shared.1, self.flow.coding.threads)?;
             done = match step {
                 Step::Search(t, k, c) => {
-                    self.search(t, k, c)?;
-                    Done::Searched(t, k)
+                    let mut batch: Batch = [None; BATCH];
+                    let all = std::iter::once(Some((t, k, c))).chain(more);
+                    for (slot, one) in batch.iter_mut().zip(all) {
+                        *slot = one;
+                    }
+                    for (t, k, c) in batch.into_iter().flatten() {
+                        self.search(t, k, c)?;
+                    }
+                    Done::Searched(batch)
                 }
                 Step::Again(t, k) => {
                     self.again(t, k)?;
@@ -308,8 +344,9 @@ impl Hand<'_> {
     }
 }
 
-/// The next step of `plan` that isn't to wait, waited for if need be.
-fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar) -> Option<Step> {
+/// The next step of `plan` that isn't to wait, waited for if need be; with a superblock to
+/// search, more of them for the same thread, of `threads`.
+fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar, threads: usize) -> Option<(Step, More)> {
     loop {
         match plan.step() {
             Step::Wait => {
@@ -319,14 +356,18 @@ fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar) -> Option<Step> {
             }
             Step::Stop => {
                 more.notify_all();
-                return Some(Step::Stop);
+                return Some((Step::Stop, [None; BATCH - 1]));
             }
             step => {
+                let others = match step {
+                    Step::Search(..) => plan.more_searches(threads),
+                    _ => [None; BATCH - 1],
+                };
                 // One thread is woken for a job, and wakes the next if there is another.
                 if plan.waiting > 0 && plan.more() {
                     more.notify_one();
                 }
-                return Some(step);
+                return Some((step, others));
             }
         }
     }

@@ -182,3 +182,34 @@ fn a_thread_that_fails_after_the_last_job_is_handed_out_gives_no_tiles() {
         assert_eq!(plan.lanes().is_none(), fails);
     }
 }
+
+#[test]
+fn more_searches_are_the_next_in_order_and_fewer_as_they_run_out() {
+    // 25 superblocks in all: with two threads, three more while 12 or more are left, then
+    // as many as leave each thread two of its own.
+    let rects = rects();
+    let mut whole = plan(&rects, 0);
+    let mut order = Vec::new();
+    while let Step::Search(t, k, c) = whole.step() {
+        order.push((t, k, c));
+    }
+    let mut some = plan(&rects, 0);
+    let mut taken = Vec::new();
+    let mut counts = Vec::new();
+    while let Step::Search(t, k, c) = some.step() {
+        taken.push((t, k, c));
+        let more: [_; 3] = some.more_searches(2);
+        counts.push(more.iter().flatten().count());
+        // Those given are the first of the array, with none after a gap.
+        assert!(more.iter().skip_while(|m| m.is_some()).all(Option::is_none));
+        taken.extend(more.into_iter().flatten());
+    }
+    assert_eq!(taken, order);
+    assert_eq!(order.len(), 25);
+    assert_eq!(counts, [3, 3, 3, 3, 2, 1, 0, 0, 0, 0]);
+    // With as many threads as superblocks, or none said, each takes one at a time.
+    let mut each = plan(&rects, 0);
+    assert!(matches!(each.step(), Step::Search(..)));
+    assert_eq!(each.more_searches::<3>(25), [None; 3]);
+    assert_eq!(each.more_searches::<3>(0).iter().flatten().count(), 3);
+}

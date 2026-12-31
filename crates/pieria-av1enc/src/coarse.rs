@@ -295,13 +295,15 @@ impl Coarse {
             height,
             samples: Vec::with_capacity(width * height),
         };
-        let mut sums = vec![0u32; width];
+        // Sixteen samples of 10 bits at most fit a sum of 16 bits, which the compiler adds
+        // several at a time.
+        let mut sums = vec![0u16; width];
         for y in 0..height {
             sums.fill(0);
             for i in 0..4 {
                 let row = plane.row(0, y * 4 + i, width * 4);
-                for (sum, part) in sums.iter_mut().zip(row.chunks(4)) {
-                    *sum += part.iter().map(|&s| u32::from(s)).sum::<u32>();
+                for (sum, part) in sums.iter_mut().zip(row.as_chunks::<4>().0) {
+                    *sum += part.iter().sum::<u16>();
                 }
             }
             let means = sums.iter().map(|&s| (s >> shift).min(255) as u8);
@@ -319,10 +321,11 @@ impl Coarse {
                 .get(2 * y * width..(2 * y + 2) * width)
                 .unwrap_or(&[]);
             let (top, bottom) = rows.split_at(rows.len() / 2);
-            for (a, b) in top.chunks(2).zip(bottom.chunks(2)) {
-                let sum: u32 = a.iter().chain(b).map(|&s| u32::from(s)).sum();
-                eighth.samples.push((sum / 4) as u8);
-            }
+            let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
+            eighth.samples.extend(pairs.map(|(a, b)| {
+                let sum: u16 = a.iter().chain(b).map(|&s| u16::from(s)).sum();
+                (sum / 4) as u8
+            }));
         }
         let whole = match bit_depth {
             8 => padded(plane, visible),
