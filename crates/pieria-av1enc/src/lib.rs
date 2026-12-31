@@ -28,6 +28,7 @@ mod frame;
 mod gop;
 mod inter;
 mod ivf;
+mod lean;
 mod motion;
 mod mvcode;
 mod mvstack;

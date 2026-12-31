@@ -15,7 +15,7 @@ const REF_SCALE_SHIFT: u32 = 14;
 /// `SUBPEL_BITS`.
 const SUBPEL_BITS: u32 = 4;
 /// `SCALE_SUBPEL_BITS`.
-const SCALE_SUBPEL_BITS: u32 = 10;
+pub(crate) const SCALE_SUBPEL_BITS: u32 = 10;
 /// `InterRound0` at 8 and 10 bits.
 const ROUND0: u32 = 3;
 /// `InterRound1` for single prediction; `InterPostRound` is then 0.
@@ -194,7 +194,7 @@ fn round2_signed(x: i64, n: u32) -> i64 {
 
 /// The motion vector scaling process (7.11.3.3) at equal frame sizes: `startX` (or `startY`)
 /// for a block at sample `pos` of a plane subsampled by `sub`, moved by the component `mv`.
-fn start(pos: usize, mv: i32, sub: u32) -> i64 {
+pub(crate) fn start(pos: usize, mv: i32, sub: u32) -> i64 {
     let scale: i64 = 1 << REF_SCALE_SHIFT;
     let half: i64 = 1 << (SUBPEL_BITS - 1);
     let orig = ((pos as i64) << SUBPEL_BITS) + (i64::from(2 * mv) >> sub) + half;
@@ -204,7 +204,7 @@ fn start(pos: usize, mv: i32, sub: u32) -> i64 {
 }
 
 /// The taps of `Subpel_Filters[ filter ][ phase ]`.
-fn taps_16(filter: usize, phase: usize) -> [i16; 8] {
+pub(crate) fn taps_16(filter: usize, phase: usize) -> [i16; 8] {
     let from = (filter * 16 + phase) * 8;
     let taps = SUBPEL_FILTERS.get(from..).and_then(|t| t.first_chunk());
     taps.copied().unwrap_or([0; 8])

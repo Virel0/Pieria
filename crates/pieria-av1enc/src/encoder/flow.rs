@@ -20,11 +20,13 @@
 
 mod again;
 mod filter;
+mod jobs;
+pub(crate) mod lean;
 mod plan;
 mod source;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, RwLock};
+use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
 use pieria_core::Error;
@@ -40,12 +42,13 @@ use crate::search::retry::Retry;
 use crate::tools::Filters;
 
 use super::apart::{Apart, beside};
-use super::symbols::{self, Coder};
+use super::symbols;
 use super::tiled::{Coding, Written};
 use super::{Coded, Encoder, Picture};
 use again::Passed;
 use filter::{FilterRows, Strip};
-use plan::{Plan, Step};
+use jobs::{Batch, Jobs, start, work};
+use plan::Plan;
 pub(super) use source::{INVALID, Source};
 
 /// What searching a superblock leaves.
@@ -92,23 +95,6 @@ struct Hand<'a> {
     invalid: AtomicBool,
 }
 
-/// Ends the work for every thread if this one stops before it is told to.
-struct Fail<'a> {
-    shared: &'a (Mutex<Plan>, Condvar),
-    finished: bool,
-}
-
-impl Drop for Fail<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            if let Ok(mut plan) = self.shared.0.lock() {
-                plan.fail();
-            }
-            self.shared.1.notify_all();
-        }
-    }
-}
-
 impl Flow<'_> {
     /// Codes the frame, its reconstruction with the in-loop filters into `recon`, planes
     /// whose samples may be anything. Gives the tiles as [`Coding::assemble`] takes them;
@@ -140,7 +126,7 @@ impl Flow<'_> {
         };
         let threads = self.coding.threads.min(plan.jobs());
         let shared = (Mutex::new(plan), Condvar::new());
-        let work = || hand.work(&shared);
+        let work = || work(&hand, &shared);
         thread::scope(|scope| start(scope, &work, threads));
         if hand.invalid.load(Ordering::Relaxed) {
             return Err(INVALID);
@@ -150,103 +136,32 @@ impl Flow<'_> {
     }
 }
 
-/// Has `work` run on `count` threads, this one among them: it starts two that share the
-/// others between them, works, and waits for those two. So the thread that codes the frame
-/// starts a few threads before it works, not all of them, and every thread is waited for
-/// by the one that started it. A thread that can't be started is done without, as are
-/// those it would have started.
-fn start<'scope, F>(scope: &'scope thread::Scope<'scope, '_>, work: &'scope F, count: usize)
-where
-    F: Fn() -> Option<()> + Sync,
-{
-    let others = count.saturating_sub(1);
-    let shares = [others / 2, others - others / 2];
-    let started = shares.map(|share| {
-        let more = move || start(scope, work, share);
-        (share > 0).then(|| thread::Builder::new().spawn_scoped(scope, more).ok())
-    });
-    if count > 0 {
-        work();
+impl Jobs for Hand<'_> {
+    fn threads(&self) -> usize {
+        self.flow.coding.threads
     }
-    for handle in started.into_iter().flatten().flatten() {
-        // A thread that stopped short has said so in what the threads share.
-        let _ = handle.join();
-    }
-}
 
-/// How many superblocks a thread takes to search at once at most, so that it asks for work,
-/// which only one thread does at a time, once for several.
-const BATCH: usize = 4;
-
-/// The superblocks a thread searches before it asks for more work: tile, row and column.
-type Batch = [Option<(usize, usize, usize)>; BATCH];
-
-/// The superblocks a thread is given beside the first.
-type More = [Option<(usize, usize, usize)>; BATCH - 1];
-
-/// What a thread did, to be told to the others.
-enum Done {
-    Searched(Batch),
-    Again(usize, usize),
-    Found(usize, usize, Tokens),
-    Coded(usize, Coder, usize),
-    Filtered,
-}
-
-impl Hand<'_> {
-    /// One thread's share: jobs from `shared` until none is left.
-    fn work(&self, shared: &(Mutex<Plan>, Condvar)) -> Option<()> {
-        let mut guard = Fail {
-            shared,
-            finished: false,
-        };
-        let mut done = Done::Filtered;
-        loop {
-            let mut plan = shared.0.lock().ok()?;
-            match std::mem::replace(&mut done, Done::Filtered) {
-                Done::Searched(batch) => {
-                    for (t, k, _) in batch.into_iter().flatten() {
-                        plan.searched(t, k)?;
-                    }
-                }
-                Done::Again(t, k) => plan.tried(t, k)?,
-                Done::Found(t, k, tokens) => plan.writing.found(t, k, tokens)?,
-                Done::Coded(t, coder, symbols) => plan.writing.coded(t, coder, symbols)?,
-                Done::Filtered => {}
-            }
-            let (step, more) = next(plan, &shared.1, self.flow.coding.threads)?;
-            done = match step {
-                Step::Search(t, k, c) => {
-                    let mut batch: Batch = [None; BATCH];
-                    let all = std::iter::once(Some((t, k, c))).chain(more);
-                    for (slot, one) in batch.iter_mut().zip(all) {
-                        *slot = one;
-                    }
-                    for (t, k, c) in batch.into_iter().flatten() {
-                        self.search(t, k, c)?;
-                    }
-                    Done::Searched(batch)
-                }
-                Step::Again(t, k) => {
-                    self.again(t, k)?;
-                    Done::Again(t, k)
-                }
-                Step::Write(symbols::Step::Find(t, k)) => Done::Found(t, k, self.find(t, k)?),
-                Step::Write(symbols::Step::Code(t, mut coder, tokens)) => {
-                    coder.writer.replay(&tokens, &mut coder.cdfs);
-                    Done::Coded(t, coder, tokens.len())
-                }
-                Step::Filter(k) => {
-                    self.filter(k)?;
-                    Done::Filtered
-                }
-                Step::Write(_) | Step::Wait | Step::Stop => break,
-            };
+    fn searches(&self, batch: &Batch) -> Option<()> {
+        for (t, k, c) in batch.iter().flatten().copied() {
+            self.search(t, k, c)?;
         }
-        guard.finished = true;
         Some(())
     }
 
+    fn again(&self, t: usize, k: usize) -> Option<()> {
+        Hand::again(self, t, k)
+    }
+
+    fn find(&self, t: usize, k: usize) -> Option<Tokens> {
+        Hand::find(self, t, k)
+    }
+
+    fn filter(&self, k: usize) -> Option<()> {
+        Hand::filter(self, k)
+    }
+}
+
+impl Hand<'_> {
     /// The first 4 × 4 block row of tile `t`'s superblock row `k`.
     fn top(&self, t: usize, k: usize) -> Option<(TileRect, usize)> {
         let tile = self.tiles.get(t)?.rect;
@@ -341,35 +256,6 @@ impl Hand<'_> {
         let filters = self.filters.as_ref()?;
         let grid = self.grid(filters.reads(k))?;
         filters.filter(k, &grid, &self.recon)
-    }
-}
-
-/// The next step of `plan` that isn't to wait, waited for if need be; with a superblock to
-/// search, more of them for the same thread, of `threads`.
-fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar, threads: usize) -> Option<(Step, More)> {
-    loop {
-        match plan.step() {
-            Step::Wait => {
-                plan.waiting += 1;
-                plan = more.wait(plan).ok()?;
-                plan.waiting -= 1;
-            }
-            Step::Stop => {
-                more.notify_all();
-                return Some((Step::Stop, [None; BATCH - 1]));
-            }
-            step => {
-                let others = match step {
-                    Step::Search(..) => plan.more_searches(threads),
-                    _ => [None; BATCH - 1],
-                };
-                // One thread is woken for a job, and wakes the next if there is another.
-                if plan.waiting > 0 && plan.more() {
-                    more.notify_one();
-                }
-                return Some((step, others));
-            }
-        }
     }
 }
 

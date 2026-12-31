@@ -14,7 +14,7 @@ use crate::transform::{Row, inverse_1d};
 
 mod quick;
 
-pub(crate) use quick::{Quick, Steps};
+pub(crate) use quick::{Differences, Quick, Steps};
 
 /// How large the single coefficients are that the bases are measured with: large enough that
 /// the inverse's rounding is lost in it.

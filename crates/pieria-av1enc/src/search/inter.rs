@@ -15,7 +15,7 @@ use crate::mvstack::{self, Stack};
 use crate::tables::{inter_chroma_tx_type, tx_type};
 
 /// A guess at the bits of `is_inter` and the reference frame of an inter block.
-const INTER_BITS: f64 = 1.0;
+pub(crate) const INTER_BITS: f64 = 1.0;
 /// A guess at the bits of `is_inter` for an intra block, which inter frames rarely hold.
 pub(super) const INTRA_BITS: f64 = 3.0;
 
@@ -30,9 +30,9 @@ pub(super) struct Choice {
 }
 
 /// What a candidate is predicted from and costs before its residual.
-pub(super) struct Candidate {
-    pub(super) inter: Inter,
-    pub(super) bits: f64,
+pub(crate) struct Candidate {
+    pub(crate) inter: Inter,
+    pub(crate) bits: f64,
 }
 
 impl Search<'_> {

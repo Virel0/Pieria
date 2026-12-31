@@ -16,14 +16,14 @@ pub(super) type Passed = (Mutex<(usize, bool)>, Condvar);
 
 /// Marks a row stopped if it is dropped before it is finished, so the row after stops
 /// waiting.
-struct Passing<'a> {
-    row: &'a Passed,
-    finished: bool,
+pub(super) struct Passing<'a> {
+    pub(super) row: &'a Passed,
+    pub(super) finished: bool,
 }
 
 impl Passing<'_> {
     /// Says that the row's first `count` superblocks are past.
-    fn reach(&self, count: usize) {
+    pub(super) fn reach(&self, count: usize) {
         if let Ok(mut passed) = self.row.0.lock() {
             passed.0 = count;
         }
@@ -147,7 +147,11 @@ impl Hand<'_> {
 
 /// Puts the blocks `kept` as intra blocks in place of those of the superblock `cell`, at
 /// 4 × 4 block `at`.
-fn keep(cell: &RwLock<Option<Cell>>, kept: &mut Vec<Block>, at: (usize, usize)) -> Option<()> {
+pub(super) fn keep(
+    cell: &RwLock<Option<Cell>>,
+    kept: &mut Vec<Block>,
+    at: (usize, usize),
+) -> Option<()> {
     let mut cell = cell.write().ok()?;
     let cell = cell.as_mut()?;
     for block in kept.drain(..) {
@@ -158,7 +162,7 @@ fn keep(cell: &RwLock<Option<Cell>>, kept: &mut Vec<Block>, at: (usize, usize)) 
 }
 
 /// How far `row` is once `needed` of its superblocks are past; none if it stopped first.
-fn wait(row: &Passed, needed: usize) -> Option<(usize, bool)> {
+pub(super) fn wait(row: &Passed, needed: usize) -> Option<(usize, bool)> {
     let passed = row.0.lock().ok()?;
     let passed = row.1.wait_while(passed, |p| p.0 < needed && !p.1).ok()?;
     (!passed.1).then_some(*passed)

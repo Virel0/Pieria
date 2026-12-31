@@ -68,19 +68,57 @@ pub(crate) struct Made {
     pub(crate) rows: usize,
 }
 
+/// A block's differences between its samples and its prediction.
+pub(crate) trait Differences {
+    /// Each difference of the block `N` wide into `rows`, by rows; false, with nothing
+    /// promised of `rows`, unless the block is of that size.
+    fn fill<const N: usize>(&self, rows: &mut [[f32; N]]) -> bool;
+}
+
+impl Differences for (&[u16], &[u16]) {
+    fn fill<const N: usize>(&self, rows: &mut [[f32; N]]) -> bool {
+        let (source, pred) = *self;
+        if source.len() != N * N || pred.len() != N * N {
+            return false;
+        }
+        let samples = source
+            .as_chunks::<N>()
+            .0
+            .iter()
+            .zip(pred.as_chunks::<N>().0);
+        for (row, (s, p)) in rows.iter_mut().zip(samples) {
+            for ((v, &s), &p) in row.iter_mut().zip(s).zip(p) {
+                *v = (i32::from(s) - i32::from(p)) as f32;
+            }
+        }
+        true
+    }
+}
+
 impl Quick {
     /// The levels of the block `source` predicted as `pred`, `4 << tx` wide, into `levels`
     /// by rows, which must hold zeros; nothing, and an end of 0, unless each holds the
     /// block.
     pub(crate) fn levels(
         &self,
-        (source, pred): (&[u16], &[u16]),
+        block: (&[u16], &[u16]),
         tx: usize,
         steps: &Steps,
         levels: &mut [i32],
         room: &mut Room,
     ) -> Made {
-        let block = (source, pred);
+        self.levels_of(&block, tx, steps, levels, room)
+    }
+
+    /// [`Quick::levels`] of a block whose differences `block` gives.
+    pub(crate) fn levels_of(
+        &self,
+        block: &impl Differences,
+        tx: usize,
+        steps: &Steps,
+        levels: &mut [i32],
+        room: &mut Room,
+    ) -> Made {
         match tx {
             0 => self.made::<4>(block, tx, steps, levels, room),
             1 => self.made::<8>(block, tx, steps, levels, room),
@@ -93,7 +131,7 @@ impl Quick {
     /// rows that can still hold a level, four, eight, sixteen or all of them.
     fn made<const N: usize>(
         &self,
-        (source, pred): (&[u16], &[u16]),
+        block: &impl Differences,
         tx: usize,
         steps: &Steps,
         levels: &mut [i32],
@@ -102,7 +140,7 @@ impl Quick {
         let (into, []) = levels.as_chunks_mut::<N>() else {
             return Made::default();
         };
-        if into.len() != N || source.len() != N * N || pred.len() != N * N {
+        if into.len() != N {
             return Made::default();
         }
         // The room is never made smaller: a block of another size would only have it
@@ -117,15 +155,8 @@ impl Quick {
             return Made::default();
         };
         let (rows, _) = x.as_chunks_mut::<N>();
-        let samples = source
-            .as_chunks::<N>()
-            .0
-            .iter()
-            .zip(pred.as_chunks::<N>().0);
-        for (row, (s, p)) in rows.iter_mut().zip(samples) {
-            for ((v, &s), &p) in row.iter_mut().zip(s).zip(p) {
-                *v = (i32::from(s) - i32::from(p)) as f32;
-            }
+        if !block.fill(rows) {
+            return Made::default();
         }
         self.columns(rows, spare.as_chunks_mut::<N>().0);
         let live = self.live(rows, tx, steps);

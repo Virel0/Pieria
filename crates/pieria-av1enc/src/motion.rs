@@ -6,7 +6,7 @@
 //! one whose prediction was measured. Every candidate, refinements included, is clamped to at
 //! most 16 samples past the frame's edges and to the range is_mv_valid allows (6.10.25).
 
-mod bound;
+pub(crate) mod bound;
 
 use crate::coarse::Bytes;
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Mv};
@@ -20,7 +20,7 @@ use crate::simd;
 const MARGIN: i32 = 16;
 /// The largest whole-sample component, in eighths: is_mv_valid (6.10.25) requires every
 /// component of a vector below `1 << 14`.
-const MV_LIMIT: i32 = (1 << 14) - 8;
+pub(crate) const MV_LIMIT: i32 = (1 << 14) - 8;
 
 /// The block searched for: its luma samples and where they lie.
 pub(crate) struct Target<'a, S = u16> {
@@ -188,7 +188,7 @@ pub(crate) const APART_LIMIT: i32 = (1 << 13) - 16;
 
 /// The least and most a whole-sample vector for `t` may be, by component (row, column): at
 /// most [`MARGIN`] samples past the frame, and `limit` eighths from zero.
-fn bounds(t: &Spot, limit: i32) -> (Mv, Mv) {
+pub(crate) fn bounds(t: &Spot, limit: i32) -> (Mv, Mv) {
     let n = t.n as i32;
     let lo = [
         ((-(t.y as i32) - n - MARGIN) * 8).max(-limit),

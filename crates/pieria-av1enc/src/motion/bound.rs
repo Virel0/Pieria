@@ -5,7 +5,7 @@
 /// more: a vector whose sum reaches it does not cost less than `under`, and neither does
 /// one whose first rows' sum does, as a cost never falls when its sum grows. With nothing
 /// to beat yet, or a bound past any block's sum, no sum reaches it.
-pub(super) fn losing(under: f64, bits: f64) -> u64 {
+pub(crate) fn losing(under: f64, bits: f64) -> u64 {
     let edge = under - bits;
     // Not a number, or more than 64 × 64 samples of 16 bits could differ by.
     if edge.is_nan() || edge >= 1e12 {

@@ -309,24 +309,7 @@ impl Coarse {
             let means = sums.iter().map(|&s| (s >> shift).min(255) as u8);
             quarter.samples.extend(means);
         }
-        let (w8, h8) = (width / 2, height / 2);
-        let mut eighth = Small {
-            width: w8,
-            height: h8,
-            samples: Vec::with_capacity(w8 * h8),
-        };
-        for y in 0..h8 {
-            let rows = quarter
-                .samples
-                .get(2 * y * width..(2 * y + 2) * width)
-                .unwrap_or(&[]);
-            let (top, bottom) = rows.split_at(rows.len() / 2);
-            let pairs = top.as_chunks::<2>().0.iter().zip(bottom.as_chunks::<2>().0);
-            eighth.samples.extend(pairs.map(|(a, b)| {
-                let sum: u16 = a.iter().chain(b).map(|&s| u16::from(s)).sum();
-                (sum / 4) as u8
-            }));
-        }
+        let eighth = quarter.halved();
         let whole = match bit_depth {
             8 => padded(plane, visible),
             _ => Small::default(),
@@ -361,8 +344,12 @@ impl Coarse {
         bit_depth: u8,
         reach: i32,
     ) -> Mv {
-        let block = means(source, (x, y, 64), 8, bit_depth);
-        let (dx, dy) = self.eighth.search(&block, 8, (x / 8, y / 8), (0, 0), reach);
+        self.superblock_of(&means(source, (x, y, 64), 8, bit_depth), (x, y), reach)
+    }
+
+    /// [`Coarse::superblock`] for the superblock whose means of 8 × 8 are `block`.
+    pub(crate) fn superblock_of(&self, block: &[u8], (x, y): (usize, usize), reach: i32) -> Mv {
+        let (dx, dy) = self.eighth.search(block, 8, (x / 8, y / 8), (0, 0), reach);
         [dy * 64, dx * 64]
     }
 
@@ -376,13 +363,23 @@ impl Coarse {
         bit_depth: u8,
         starts: &[Mv],
     ) -> [Mv; 4] {
-        let block = means(source, (x, y, 64), 4, bit_depth);
+        self.quarters_of(&means(source, (x, y, 64), 4, bit_depth), (x, y), starts)
+    }
+
+    /// [`Coarse::quarters`] for the superblock whose means of 4 × 4 are `block`.
+    pub(crate) fn quarters_of(
+        &self,
+        block: &[u8],
+        (x, y): (usize, usize),
+        starts: &[Mv],
+    ) -> [Mv; 4] {
         let mut out = [[0, 0]; 4];
         for (k, mv) in out.iter_mut().enumerate() {
             let (ox, oy) = ((k % 2) * 8, (k / 2) * 8);
-            let mut part = Vec::with_capacity(64);
-            for row in block.chunks(16).skip(oy).take(8) {
-                part.extend_from_slice(row.get(ox..ox + 8).unwrap_or(&[]));
+            let mut part = [0u8; 64];
+            let rows = block.chunks(16).skip(oy).take(8);
+            for (into, row) in part.chunks_mut(8).zip(rows) {
+                into.copy_from_slice(row.get(ox..ox + 8).unwrap_or(&[0; 8]));
             }
             let at = (x / 4 + ox, y / 4 + oy);
             let mut best = ((0, 0), u32::MAX);
@@ -401,6 +398,9 @@ impl Coarse {
         out
     }
 }
+
+mod lean;
+pub(crate) use lean::means_of;
 
 #[cfg(test)]
 mod tests {

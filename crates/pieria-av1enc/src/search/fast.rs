@@ -215,10 +215,10 @@ impl Search<'_> {
 /// absolute difference a sample must stay within to go without residual, its transform not
 /// tried: past it the block is coded both ways and the cheaper kept. Its blocks are tried
 /// again as intra blocks past one step a sample.
-const LIVE_WELL: u64 = 32;
+pub(crate) const LIVE_WELL: u64 = 32;
 
 /// The vector of the first inter block of `node`, if it has one.
-fn vector(node: &Node) -> Option<Mv> {
+pub(crate) fn vector(node: &Node) -> Option<Mv> {
     match node {
         Node::Block(b) => b.inter.map(|i| i.mv),
         Node::Split(quarters) => quarters.iter().find_map(vector),
@@ -246,7 +246,7 @@ fn predicted_badly(sad: u64, area: u64, step: u64) -> bool {
 /// bits from `stack`, the stack the superblock's own blocks give, and `origin`, the vector
 /// it is taken to be coded against: the bits of the mode that predicts it exactly where one
 /// does, else those of `NEWMV` and the difference.
-fn candidate(stack: &Stack, origin: Mv, mv: Mv) -> Candidate {
+pub(crate) fn candidate(stack: &Stack, origin: Mv, mv: Mv) -> Candidate {
     let diff = [mv[0] - origin[0], mv[1] - origin[1]];
     let found = stack.found > 0;
     let bits = if mv == origin || (found && mv == stack.pred(inter_mode::NEARESTMV, 0)) {

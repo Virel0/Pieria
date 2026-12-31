@@ -14,11 +14,13 @@
 
 mod coarse;
 mod fast;
-mod inter;
+pub(crate) mod inter;
 mod intra;
 mod key;
 pub(crate) mod retry;
 pub(crate) use coarse::REACH;
+pub(crate) use fast::{LIVE_WELL, candidate, vector};
+pub(crate) use inter::INTER_BITS;
 
 use crate::forward::Forward;
 use crate::frame::{Decoded, Entry, Node, SB4, TileState};
@@ -38,7 +40,7 @@ const LAMBDA: f64 = 0.13;
 /// What [`crate::Preset::LIVE`] multiplies the multiplier by: measured on film against
 /// another encoder, by bytes at equal VMAF and SSIM, where the multiplier above was
 /// measured on synthetic clips by bytes at equal PSNR.
-const LIVE_LAMBDA: f64 = 0.5;
+pub(crate) const LIVE_LAMBDA: f64 = 0.5;
 
 /// The Lagrange multiplier of a frame at `quantizer`: what a bit is worth in squared error.
 pub(crate) fn lambda(quantizer: &Quantizer) -> f64 {

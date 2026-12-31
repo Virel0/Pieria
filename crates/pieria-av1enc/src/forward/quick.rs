@@ -18,7 +18,7 @@
 
 mod levels;
 
-pub(crate) use levels::Steps;
+pub(crate) use levels::{Differences, Steps};
 
 /// The cosines of every size's differences, and what brings a coefficient to the scale of
 /// [`super::Forward`]'s.
