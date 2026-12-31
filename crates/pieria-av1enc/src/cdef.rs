@@ -12,7 +12,7 @@ pub(crate) use inside::taps;
 pub(crate) use bands::{filter_band, filter_on};
 #[cfg(test)]
 pub(crate) use choose::choose;
-pub(crate) use choose::{choose_on, set_by_quantizer};
+pub(crate) use choose::{choose_on, set_for};
 
 use crate::deblock::Area;
 use crate::frame::Grid;

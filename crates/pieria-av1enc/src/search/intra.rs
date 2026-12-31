@@ -56,6 +56,9 @@ impl Search<'_> {
         } else {
             kinds.split_at(1)
         };
+        // [`crate::Preset::LIVE`] keeps the DCT: the other types measured not worth their
+        // time there (`docs/decisions/av1-encoder.md`).
+        let rest = if self.effort.live { &[][..] } else { rest };
         for m in self.candidates(&[(&e, &source)], &place) {
             let mut pred = vec![0; source.len()];
             predict(&e, &place, m, 0, &mut pred);

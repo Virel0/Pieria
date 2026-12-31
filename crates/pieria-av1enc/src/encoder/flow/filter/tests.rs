@@ -1,6 +1,7 @@
 use super::super::strips;
 use super::FilterRows;
-use crate::cdef::{Choices, set_by_quantizer};
+use crate::cdef::Choices;
+use crate::cdef::choose::set_by_quantizer;
 use crate::deblock::{Area, by_quantizer};
 use crate::ec::tests::Lcg;
 use crate::frame::{Block, Grid, SB4};

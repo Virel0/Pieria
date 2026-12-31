@@ -31,7 +31,7 @@ use std::thread;
 
 use pieria_core::Error;
 
-use crate::cdef::{Choices, set_by_quantizer};
+use crate::cdef::{Choices, set_for};
 use crate::cdf::Cdfs;
 use crate::deblock::{Area, LoopFilter, by_quantizer};
 use crate::ec::tokens::Tokens;
@@ -341,7 +341,7 @@ impl Encoder {
             cols,
             idx: vec![0; cols * frame.mi_rows.div_ceil(SB4)],
         };
-        let set = || (set_by_quantizer(frame.qindex), choices());
+        let set = || (set_for(frame.qindex, self.preset.effort().live), choices());
         Filters {
             lf: match self.tools.deblock {
                 true => by_quantizer(frame.qindex),
