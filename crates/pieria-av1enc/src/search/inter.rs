@@ -266,9 +266,17 @@ impl Search<'_> {
         let Some((kind, luma)) = luma else {
             return skipped(preds);
         };
+        // No trial costs less than nothing, so once those made cost what going without
+        // residual does, the rest can't change that it wins.
+        if luma.cost + mode_cost >= skip_cost {
+            return skipped(preds);
+        }
         let coded = luma.levels.iter().any(|&l| l != 0);
         let chroma_kind = inter_chroma_tx_type(kind, tx - 1, coded);
         let u = self.trial(1, x / 2, y / 2, tx - 1, chroma_kind, &preds[1], &sources[1]);
+        if luma.cost + u.cost + mode_cost >= skip_cost {
+            return skipped(preds);
+        }
         let v = self.trial(2, x / 2, y / 2, tx - 1, chroma_kind, &preds[2], &sources[2]);
         let cost = luma.cost + u.cost + v.cost + mode_cost;
         if cost >= skip_cost {
