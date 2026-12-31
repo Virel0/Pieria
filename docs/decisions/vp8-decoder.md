@@ -15,7 +15,10 @@ decoder's. What the text leaves out was measured from other decoders run as blac
   of the chunk that showed it.
 - **Threads** (`threads.md`): `decode_threaded` decodes several frames at once, each waiting for the
   rows its vectors reach in the frames it is predicted from. Every number of threads gives the same
-  frames. Planes are shared in place through `pieria-planes`.
+  frames. Planes are shared in place through `pieria-planes`. By default one more than the
+  processors, at most 14 (Decided 2026-12-30; it was 8): on 16 processors 30 s of 1920x818 decode in
+  0.26 s and 62 MiB, where 8 took 0.37 s and 42 MiB and ffmpeg takes 0.28 s and 119 MiB. A credits
+  search takes 0.23 s, 0.32 s on 8, and ffmpeg 0.28 s. 16 gained 0.01 s more and took 65 to 71 MiB.
 - **Vector kernels** (`simd.md`) for interpolation, the inverse transform and the loop filters, with safe
   twins that a test and a fuzz target compare bit for bit.
 

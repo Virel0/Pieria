@@ -12,10 +12,10 @@ use crate::decoder::Decoder;
 use crate::job::Job;
 
 /// The most workers [`default_threads`] gives.
-const MOST_WORKERS: usize = 8;
+const MOST_WORKERS: usize = 14;
 
 /// How many threads to decode on where the host gives no count of its own: one more than the
-/// processors this process may run on (`std::thread::available_parallelism`), at most 8, and one
+/// processors this process may run on (`std::thread::available_parallelism`), at most 14, and one
 /// alone on one processor, which starts no thread. A worker waits for the rows of the frames its
 /// frame is predicted from, and its processor sits idle meanwhile; a worker more takes that time.
 pub fn default_threads() -> Threads {
