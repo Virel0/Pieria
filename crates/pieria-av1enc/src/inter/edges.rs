@@ -130,3 +130,81 @@ fn a_reference_within_eight_bits_sums_as_one_of_any_depth() {
         r.sad(&source, (8, 8, 16), (1, 1), (true, false))
     );
 }
+
+#[test]
+fn sums_from_bytes_are_the_sums_of_the_samples_inside_and_past_the_edges() {
+    use crate::coarse::{Bytes, Coarse, bytes_of};
+    // A reconstruction of 8 bits extended to whole superblocks, of which 150 × 100 show.
+    let (w, h) = (150, 100);
+    let mut planes = [(192, 128, 5), (96, 64, 6), (96, 64, 7)].map(|(pw, ph, seed)| {
+        let mut plane = Plane::new(pw, ph, 0);
+        for (y, line) in noise(pw, ph, seed).chunks(pw).enumerate() {
+            for (d, s) in plane.row_mut(0, y, pw).iter_mut().zip(line) {
+                *d = s >> 2;
+            }
+        }
+        plane
+    });
+    let source = std::mem::take(&mut planes[1]);
+    planes[1] = planes[2].clone();
+    let [luma, ..] = &planes;
+    let coarse = Coarse::of(luma, (w, h), 8);
+    let plain = Reference::of_planes(&planes, w, h).unwrap().within(8);
+    let quick = plain.with_coarse(&coarse);
+    // The picture's superblock at 64, 0 in bytes: a window of a plane 96 wide.
+    let mut window = Plane::window(64, 0, 64, 64);
+    for y in 0..64 {
+        let line = source.row(16, y, 64).to_vec();
+        window.row_mut(64, y, 64).copy_from_slice(&line);
+    }
+    let mut copy = Vec::new();
+    bytes_of(&window, (64, 0), (64, 64), &mut copy);
+    let bytes = Bytes {
+        samples: &copy,
+        stride: 64,
+        x0: 64,
+        y0: 0,
+    };
+    let mut past = 0;
+    for (x, y, n) in [
+        (64, 0, 64),
+        (64, 0, 32),
+        (96, 32, 32),
+        (112, 48, 16),
+        (72, 8, 8),
+    ] {
+        for (dx, dy) in [
+            (0, 0),
+            (5, -3),
+            (-70, 2),
+            (20, 40),
+            (60, 60),
+            (-144, -80),
+            (86, 100),
+        ] {
+            for half in [(false, false), (true, false), (false, true), (true, true)] {
+                let whole = plain.sad(&window, (x, y, n), (dx, dy), half);
+                for stop in [u64::MAX, whole / 2, 0] {
+                    let at = ((dx, dy), half);
+                    let got = quick.sad_bytes(&bytes, (x, y, n), at, stop);
+                    let inside = x as i64 + dx >= 0 && y as i64 + dy >= 0;
+                    past += usize::from(!inside || x as i64 + dx + n as i64 > w as i64);
+                    // Past the edges the samples' own sum has no rows to stop at; a sum
+                    // stopped short is one of whole rows either way.
+                    if stop == u64::MAX {
+                        assert_eq!(got, Some(whole), "{x} {y} {n} {dx} {dy} {half:?}");
+                    } else {
+                        assert!(got.is_some_and(|sum| sum >= stop.min(whole) && sum <= whole));
+                    }
+                }
+            }
+        }
+    }
+    assert!(past > 100);
+    // Outside the picture's own part, further out than the copy reaches, or with no copy.
+    let at = ((0, 0), (false, false));
+    assert_eq!(quick.sad_bytes(&bytes, (56, 0, 16), at, u64::MAX), None);
+    let far = ((-300, 0), (false, false));
+    assert_eq!(quick.sad_bytes(&bytes, (64, 0, 16), far, u64::MAX), None);
+    assert_eq!(plain.sad_bytes(&bytes, (64, 0, 16), at, u64::MAX), None);
+}

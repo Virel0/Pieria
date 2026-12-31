@@ -167,7 +167,11 @@ impl Gop {
         let next_inter = self.since_key < self.key_interval;
         let depth = self.encoder.settings().bit_depth;
         let [luma, ..] = &planes;
-        self.coarse = (next_inter && self.live).then(|| Coarse::of(luma, depth));
+        let visible = {
+            let s = self.encoder.settings();
+            (s.width as usize, s.height as usize)
+        };
+        self.coarse = (next_inter && self.live).then(|| Coarse::of(luma, visible, depth));
         let old = if next_inter {
             self.reference.replace(planes)
         } else {

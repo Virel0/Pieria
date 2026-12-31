@@ -5,7 +5,7 @@
 use std::sync::LazyLock;
 
 use crate::simd::{self, quant::Rule};
-use crate::tables::{ac_q, dc_q, scan};
+use crate::tables::{ac_q, dc_q, places, scan};
 
 /// How far below a half a coefficient may be and still round up: a dead zone, which trades a
 /// little distortion for many fewer small levels.
@@ -256,11 +256,13 @@ fn denominator(tx: usize) -> i32 {
 
 /// The end of block: one past the last coefficient in scan order that isn't zero.
 pub(crate) fn end_of_block(levels: &[i32], tx: usize) -> usize {
-    let order = scan(tx);
-    order
-        .iter()
-        .rposition(|&p| levels.get(usize::from(p)).is_some_and(|&l| l != 0))
-        .map_or(0, |c| c + 1)
+    // The largest place of a level that isn't zero: no walk back along the scan, and the
+    // compiler takes several levels at a time.
+    let placed = levels.iter().zip(places(tx));
+    let end = placed.fold(0, |end, (&level, &place)| {
+        end.max(if level != 0 { place } else { 0 })
+    });
+    end as usize
 }
 
 /// What [`estimate_bits`] counts for a level of magnitude `level`.

@@ -217,6 +217,32 @@ pub(crate) fn scan(tx: usize) -> &'static [u16] {
     }
 }
 
+/// One more than each coefficient's place in [`scan`], by rows: for the end of a block
+/// without going through the scan.
+pub(crate) fn places(tx: usize) -> &'static [i32] {
+    static PLACES: [std::sync::LazyLock<Vec<i32>>; 4] = [
+        std::sync::LazyLock::new(|| placed(0)),
+        std::sync::LazyLock::new(|| placed(1)),
+        std::sync::LazyLock::new(|| placed(2)),
+        std::sync::LazyLock::new(|| placed(3)),
+    ];
+    PLACES
+        .get(tx.min(3))
+        .map_or(&[], |places| places.as_slice())
+}
+
+/// [`places`], worked out.
+fn placed(tx: usize) -> Vec<i32> {
+    let order = scan(tx);
+    let mut places = vec![0; order.len()];
+    for (at, &p) in order.iter().enumerate() {
+        if let Some(place) = places.get_mut(usize::from(p)) {
+            *place = at as i32 + 1;
+        }
+    }
+    places
+}
+
 /// `dc_q( qindex )` (7.12.2) at 8 or 10 bits.
 pub(crate) fn dc_q(bit_depth: u8, qindex: u8) -> i32 {
     lookup(&quant::DC_QLOOKUP, bit_depth, qindex)

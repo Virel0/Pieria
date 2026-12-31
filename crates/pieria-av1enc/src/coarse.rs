@@ -98,17 +98,26 @@ impl Small {
         if x + 8 + SIDE - 1 > self.width {
             return None;
         }
-        let mut sums = [0u16; SIDE];
+        // A sum for each column of the block, so that an addition doesn't wait for the one
+        // before: each takes 8 differences.
+        let mut sums = [[0u16; SIDE]; 8];
         for (i, row) in block.as_chunks::<8>().0.iter().enumerate().take(8) {
             let from = (y + i) * self.width + x;
             let against = self.samples.get(from..from + 8 + SIDE - 1)?;
-            for (j, &b) in row.iter().enumerate() {
+            for (j, (&b, sums)) in row.iter().zip(&mut sums).enumerate() {
                 let places = against.get(j..)?.first_chunk::<SIDE>()?;
                 for (sum, &a) in sums.iter_mut().zip(places) {
                     *sum += u16::from(b.abs_diff(a));
                 }
             }
         }
+        let mut all = [0u16; SIDE];
+        for column in sums {
+            for (sum, v) in all.iter_mut().zip(column) {
+                *sum += v;
+            }
+        }
+        let sums = all;
         Some(sums)
     }
 
@@ -197,10 +206,39 @@ fn means_by<const STEP: usize>(
         .collect()
 }
 
+/// How many samples past each edge of the frame the copy in bytes holds: a block of 64 as
+/// far out as a search looks (16 samples past the frame), and the sample a mean is taken
+/// with.
+pub(crate) const PAD: usize = 96;
+
+/// The `visible` columns and rows of `plane`, a sample in a byte, with [`PAD`] more on
+/// every side that repeat the nearest of them.
+fn padded(plane: &Plane, (width, height): (usize, usize)) -> Small {
+    let mut out = Small {
+        width: width + 2 * PAD,
+        height: height + 2 * PAD,
+        samples: Vec::new(),
+    };
+    if width == 0 || height == 0 {
+        return Small::default();
+    }
+    out.samples.reserve_exact(out.width * out.height);
+    for y in 0..out.height {
+        let row = plane.row(0, y.saturating_sub(PAD).min(height - 1), width);
+        let (first, last) = (row.first().copied(), row.last().copied());
+        let edge = |s: Option<u16>| std::iter::repeat_n(s.unwrap_or(0).min(255) as u8, PAD);
+        out.samples.extend(edge(first));
+        out.samples.extend(row.iter().map(|&s| s.min(255) as u8));
+        out.samples.extend(edge(last));
+        out.samples.resize((y + 1) * out.width, 0);
+    }
+    out
+}
+
 impl Coarse {
     /// The small copies of `plane`, a frame's luma at `bit_depth` extended to whole
-    /// superblocks.
-    pub(crate) fn of(plane: &Plane, bit_depth: u8) -> Self {
+    /// superblocks, of which `visible` columns and rows are the frame's.
+    pub(crate) fn of(plane: &Plane, visible: (usize, usize), bit_depth: u8) -> Self {
         let (width, height) = (plane.width() / 4, plane.rows() / 4);
         let shift = 4 + u32::from(bit_depth.saturating_sub(8));
         let mut quarter = Small {
@@ -237,16 +275,10 @@ impl Coarse {
                 eighth.samples.push((sum / 4) as u8);
             }
         }
-        let mut whole = Small::default();
-        if bit_depth == 8 {
-            (whole.width, whole.height) = (plane.width(), plane.rows());
-            bytes_of(
-                plane,
-                (0, 0),
-                (whole.width, whole.height),
-                &mut whole.samples,
-            );
-        }
+        let whole = match bit_depth {
+            8 => padded(plane, visible),
+            _ => Small::default(),
+        };
         Self {
             quarter,
             eighth,
@@ -254,7 +286,10 @@ impl Coarse {
         }
     }
 
-    /// The plane with a sample in a byte, if it is one of 8 bits.
+    /// The frame with a sample in a byte and [`PAD`] samples more on every side, each the
+    /// frame's nearest, as a reference is read past its edges: the sample at column `x` of
+    /// row `y` of the frame is at `x + PAD`, `y + PAD`. None unless the frame is one of 8
+    /// bits.
     pub(crate) fn bytes(&self) -> Option<Bytes<'_>> {
         (self.whole.width > 0).then_some(Bytes {
             samples: &self.whole.samples,
@@ -319,7 +354,7 @@ impl Coarse {
 
 #[cfg(test)]
 mod tests {
-    use super::{Bytes, Coarse, SIDE, Small, bytes_of, means};
+    use super::{Bytes, Coarse, PAD, SIDE, Small, bytes_of, means};
     use crate::plane::Plane;
 
     /// A plane of `width` × `rows` samples under `1 << depth` from a fixed seed.
@@ -338,7 +373,7 @@ mod tests {
     #[test]
     fn a_row_of_places_at_once_finds_what_each_place_alone_does() {
         let p = plane(256, 128, 8);
-        let coarse = Coarse::of(&p, 8);
+        let coarse = Coarse::of(&p, (250, 120), 8);
         let small = &coarse.quarter;
         assert_eq!((small.width, small.height), (64, 32));
         // A block that lies in the copy itself, so that a best place is known, and one
@@ -407,7 +442,7 @@ mod tests {
                 }
             }
             // The small copies are the same means, of the whole plane.
-            let coarse = Coarse::of(&p, depth);
+            let coarse = Coarse::of(&p, (128, 64), depth);
             let quarter = means(&p, (64, 0, 64), 4, depth);
             for (i, row) in quarter.chunks(16).enumerate() {
                 assert_eq!(row, &coarse.quarter.samples[i * 32 + 16..][..16]);
@@ -450,8 +485,24 @@ mod tests {
         // as the plane is.
         bytes_of(&p, (0, 60), (8, 6), &mut copy);
         assert_eq!(copy[4 * 8..], [0; 16]);
-        let coarse = Coarse::of(&p, 8);
+        // A frame's copy holds its visible samples, and past them the nearest again.
+        let coarse = Coarse::of(&p, (100, 50), 8);
         let whole = coarse.bytes().unwrap();
-        assert_eq!(i32::from(whole.from((5, 9, 8)).unwrap()[0]), p.at(5, 9));
+        assert_eq!(whole.stride, 100 + 2 * PAD);
+        assert_eq!(whole.samples.len(), (100 + 2 * PAD) * (50 + 2 * PAD));
+        for (x, y) in [
+            (-96i32, -96i32),
+            (-1, 0),
+            (5, 9),
+            (99, 49),
+            (100, 49),
+            (195, 145),
+            (40, -7),
+        ] {
+            let at = ((x + PAD as i32) as usize, (y + PAD as i32) as usize, 1);
+            let held = p.at(x.clamp(0, 99) as usize, y.clamp(0, 49) as usize);
+            assert_eq!(i32::from(whole.from(at).unwrap()[0]), held, "{x} {y}");
+        }
+        assert!(whole.from((100 + 2 * PAD, 0, 1)).is_none());
     }
 }

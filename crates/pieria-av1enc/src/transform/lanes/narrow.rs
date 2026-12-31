@@ -84,7 +84,7 @@ impl Steps for Narrow {
         }
     }
 
-    #[inline]
+    #[inline(always)]
     fn b(&mut self, a: usize, bb: usize, angle: i32, flip: bool) {
         let (cos, sin) = (cos128(angle) as i16, sin128(angle) as i16);
         let (ta, tb) = self.pair(a, bb);
@@ -102,7 +102,7 @@ impl Steps for Narrow {
         self.store(a, bb, x, y);
     }
 
-    #[inline]
+    #[inline(always)]
     fn h(&mut self, a: usize, bb: usize, flip: bool) {
         let (a, bb) = if flip { (bb, a) } else { (a, bb) };
         let (ta, tb) = self.pair(a, bb);
