@@ -117,6 +117,8 @@ pub(crate) fn sad_block_narrow(at: Level, pair: &Pair<'_>, stop: u64) -> u64 {
     match at.0 {
         #[cfg(target_arch = "x86_64")]
         super::Kind::Sse41 => super::x86::sad_block_narrow_sse41(pair, stop),
+        #[cfg(target_arch = "aarch64")]
+        super::Kind::Neon => super::aarch64::sad_block_narrow(pair, stop),
         _ => sad_block(at, pair, stop),
     }
 }

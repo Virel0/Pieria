@@ -17,7 +17,7 @@ mod bytes;
 pub(super) use bytes::sad_bytes;
 mod cdef;
 mod rows;
-pub(super) use rows::sad_block;
+pub(super) use rows::{sad_block, sad_block_narrow};
 mod taps;
 pub(super) use taps::down as taps_down;
 
