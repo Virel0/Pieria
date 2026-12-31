@@ -262,15 +262,17 @@ impl<'a> CpuDecoder<'a> {
             Engine::Vp9(d) => d.set_wanted(wanted),
             Engine::Av1(d) => d.set_wanted(Box::new(wanted)),
             Engine::Mpeg4(d) => d.set_wanted(Box::new(wanted)),
-            Engine::H264(..) | Engine::H265(..) | Engine::Mpeg2(_) | Engine::Vc1(_) => {}
+            Engine::Vc1(d) => d.set_wanted(Box::new(wanted)),
+            Engine::H264(..) | Engine::H265(..) | Engine::Mpeg2(_) => {}
         }
     }
 
-    /// Leaves VP8's and VP9's chroma out, mid-grey; other codecs' is decoded all the same.
+    /// Leaves VP8's, VP9's and VC-1's chroma out, mid-grey; other codecs' is decoded all the same.
     pub(crate) fn set_luma_only(&mut self) {
         match &mut self.engine {
             Engine::Vp8(d) => d.set_luma_only(),
             Engine::Vp9(d) => d.set_luma_only(),
+            Engine::Vc1(d) => d.set_luma_only(),
             _ => {}
         }
     }

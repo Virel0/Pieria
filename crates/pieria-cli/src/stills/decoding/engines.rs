@@ -162,7 +162,7 @@ impl Feed<'_, '_, '_, '_> {
 }
 
 /// A frame's units for telling what it is: none where they don't split.
-fn units<'a>(opened: &Opened, data: &'a [u8]) -> Vec<&'a [u8]> {
+pub(super) fn units<'a>(opened: &Opened, data: &'a [u8]) -> Vec<&'a [u8]> {
     match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
         None => annex_b(data),
@@ -183,7 +183,7 @@ fn unwanted(
         return false;
     };
     // Every frame goes by the skipping rule, wanted or not, so it sees each in turn.
-    let may = window.skipping.may_leave_out(opened, &f.data);
+    let may = window.skipping.may_leave_out_at(opened, &f.data, t);
     let drop = may && !(window.want)(t, &waiting.borrow());
     if drop {
         dropped(&mut waiting.borrow_mut(), first_key, t);
