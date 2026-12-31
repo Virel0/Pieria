@@ -249,6 +249,16 @@ pub fn rows(
             ]
         })
         .collect();
+    // The best level again without the wider instructions it may reach.
+    each.push(simd::narrowly(|| {
+        let at = simd::level();
+        [
+            sad_block(at, &pair(None), stop),
+            sad_block(at, &pair(Some(after)), stop),
+            u64::from(sad(at, &b, &a)),
+            u64::from(sad_mean(at, &b, &a, &with)),
+        ]
+    }));
     // Samples all under 256 are also summed as those of a picture of 8 bits are.
     if block.iter().chain(against).all(|&s| s < 256) {
         each.extend(simd::levels().into_iter().map(|at| {

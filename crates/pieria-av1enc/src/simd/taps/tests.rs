@@ -185,3 +185,26 @@ fn time_both_passes() {
         }
     }
 }
+
+#[test]
+fn blocks_equal_the_twins_with_the_wider_instructions_left_alone() {
+    // On a processor with AVX2 the levels reach its code for the second pass of widths
+    // of 16 and more; held to SSE4.1, the same blocks go through that code too.
+    let mut rng = Lcg(606);
+    let blocks: &[(usize, usize)] = match cfg!(miri) {
+        true => &[(16, 4)],
+        false => &[(8, 8), (16, 4), (16, 16), (32, 8), (48, 5), (64, 64)],
+    };
+    for &(w, h) in blocks {
+        for phase in (1..16).step_by(if cfg!(miri) { 9 } else { 3 }) {
+            let taps = (&taps_of(0, phase), &taps_of(4, 16 - phase));
+            for (narrow, ends) in [(false, false), (false, true), (true, false)] {
+                let stride = w + 7 + rng.next(5) as usize;
+                let max = if narrow { 255 } else { 1023 };
+                let s = samples(&mut rng, stride * (h + 7), max, ends);
+                both_passes_agree(&s, stride, (w, h), taps, narrow);
+                crate::simd::narrowly(|| both_passes_agree(&s, stride, (w, h), taps, narrow));
+            }
+        }
+    }
+}

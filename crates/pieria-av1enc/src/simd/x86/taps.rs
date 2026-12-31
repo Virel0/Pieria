@@ -32,6 +32,9 @@ pub(in crate::simd) fn down_sse41(
     max: u16,
     out: &mut [u16],
 ) {
+    if size.0.is_multiple_of(16) && super::wide() {
+        return checked_wide!(wide::down_wide(input, size, taps, max, out));
+    }
     checked!(down_inner(input, size, taps, max, out));
 }
 
