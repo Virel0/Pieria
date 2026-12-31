@@ -91,6 +91,17 @@ fuzz_target!(|data: &[u8]| {
     let Some(out) = first.filter(|_| settings.colour == Colour::Keep) else {
         return;
     };
+    // Shared among threads it's the same picture, its Cb and Cr apart too.
+    let hands = 2 + usize::from(sited % 5);
+    let scaler = Scaler::new(&settings, &Limits::default()).unwrap();
+    let mut scaler = twins::shared(scaler, &settings, hands);
+    let mut shared = Vec::new();
+    assert!(scaler.picture(&picture, &mut shared).is_ok());
+    assert!(shared == out, "{settings:?} in {hands}");
+    if scaler.set_planes(true) {
+        assert!(scaler.rows(&by_row, &mut shared).is_ok());
+        assert!(shared == apart(output, &out), "{settings:?} in {hands}");
+    }
     let deep = deep(&settings, &picture);
     assert_eq!(deep.len(), out.len());
     // The corners, the middle, and places the bytes choose.
@@ -172,6 +183,11 @@ fn deep(settings: &Settings, picture: &[u8]) -> Vec<u16> {
     });
     let first = made.next().unwrap();
     assert!(made.all(|out| out == first), "{settings:?}");
+    let scaler = Scaler::deep(settings, &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    let mut scaler = twins::shared(scaler, settings, 3);
+    assert!(scaler.picture(picture, &mut out).is_ok());
+    assert!(out == first, "{settings:?} in 3");
     let samples = first.as_chunks::<2>().0.iter();
     samples.map(|&s| u16::from_le_bytes(s) >> 6).collect()
 }

@@ -28,6 +28,10 @@ pub(crate) enum Source<'a> {
     Rows(&'a dyn Rows),
 }
 
+/// Some rows of the output one after another: the first one's number, and their samples. Cb and Cr
+/// put out apart have a slice each.
+pub(crate) type Band<'a> = (usize, [&'a mut [u8]; 2]);
+
 /// The rows of a [`Source::Rows`] around the one worked on, as they were given: few enough to stay
 /// in a processor's nearest caches, where a whole picture would go to memory and back.
 #[derive(Debug, Clone)]
@@ -243,17 +247,18 @@ impl Plane {
         Some(wide)
     }
 
-    /// Scales `source`, samples of `depth` bits, into `out`: a pair of channels in turns, or if
-    /// `apart` all of one and then all of the other.
+    /// Scales `source`, samples of `depth` bits, into the rows of `band`: a pair of channels in
+    /// turns, or if `apart` each in its own.
     pub(crate) fn scale(
         &self,
         source: (Source<'_>, u8),
-        (out, apart): (&mut [u8], bool),
+        ((from, [out, second]), apart): (Band<'_>, bool),
         scratch: &mut Scratch,
         level: Level,
     ) {
-        let [_, high] = self.output();
         let wide = self.columns.len();
+        let within = if apart { 1 } else { self.channels };
+        let high = out.len() / (wide * within).max(1);
         let Scratch {
             held,
             down,
@@ -261,7 +266,7 @@ impl Plane {
             across,
             ..
         } = scratch;
-        for y in 0..high {
+        for (n, y) in (from..).enumerate().take(high) {
             // Whether `down` has both channels in turns.
             let mut both = false;
             for (channel, across) in across.iter_mut().enumerate().take(self.channels) {
@@ -278,8 +283,12 @@ impl Plane {
                     pad(down, (self.channels > 1).then_some(channel), padded);
                 }
                 let row = if apart || self.channels == 1 {
-                    let start = (channel * high + y) * wide;
-                    out.get_mut(start..start + wide)
+                    let out = if channel == 0 {
+                        &mut *out
+                    } else {
+                        &mut *second
+                    };
+                    out.get_mut(n * wide..(n + 1) * wide)
                 } else {
                     across.get_mut(..wide)
                 };
@@ -289,7 +298,7 @@ impl Plane {
             if apart || self.channels == 1 {
                 continue;
             }
-            let row = out.get_mut(2 * y * wide..2 * (y + 1) * wide);
+            let row = out.get_mut(2 * n * wide..2 * (n + 1) * wide);
             let (row, _) = row.unwrap_or_default().as_chunks_mut::<2>();
             let [cb, cr] = across;
             for ((at, &cb), &cr) in row.iter_mut().zip(cb.iter()).zip(cr.iter()) {
@@ -298,11 +307,12 @@ impl Plane {
         }
     }
 
-    /// Scales `source`, samples of `depth` bits, into `out`, two bytes a sample as P010 has them.
+    /// Scales `source`, samples of `depth` bits, into the rows of `band`, two bytes a sample as
+    /// P010 has them.
     pub(crate) fn scale_deep(
         &self,
         source: (Source<'_>, u8),
-        out: &mut [u8],
+        (from, [out, _]): Band<'_>,
         scratch: &mut Scratch,
         level: Level,
     ) {
@@ -310,7 +320,7 @@ impl Plane {
         let mut deep = std::mem::take(&mut scratch.deep);
         deep.iter_mut().for_each(|row| row.resize(wide, 0));
         let lines = out.chunks_exact_mut((2 * wide * self.channels).max(1));
-        for (y, line) in lines.enumerate() {
+        for (y, line) in (from..).zip(lines) {
             self.row(y, source, &mut deep, (scratch, level));
             let [one, two] = &deep;
             if self.channels == 1 {

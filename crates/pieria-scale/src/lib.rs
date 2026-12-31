@@ -17,6 +17,7 @@
 mod colour;
 mod plain;
 mod plane;
+mod share;
 #[allow(unsafe_code)]
 mod simd;
 mod taps;
@@ -30,7 +31,8 @@ use pieria_core::{Error, Limits, Threads};
 
 use colour::Coloured;
 pub use colour::{Colour, Matrix, Transfer};
-use plane::{Plane, Scratch, Source};
+use plane::{Band, Plane, Scratch, Source};
+use share::among;
 use simd::Level;
 pub use tone::Coding;
 pub use turn::Turn;
@@ -40,6 +42,9 @@ pub const MAX_SIDE: u32 = 16_384;
 
 /// The most a picture may shrink along either axis, as the picture shader's.
 pub const MAX_SHRINK: u32 = 8;
+
+/// The luma samples, given and put out, that are worth a thread: far more work than starting one.
+const SHARE: usize = 1 << 19;
 
 /// How samples are resampled, as `pieria_gpu::picture::Filter`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,7 +108,8 @@ pub struct Scaler {
     planes: bool,
     /// Whether samples are put out with 10 bits.
     deep: bool,
-    scratch: Scratch,
+    /// What each thread writes to on the way, where colours are kept.
+    hands: Vec<Scratch>,
 }
 
 /// How the output's samples come of the source's.
@@ -125,16 +131,47 @@ impl Scaler {
         Self::at(simd::level(), settings, limits)
     }
 
-    /// The same, sharing pictures whose colours change among `threads`: scaling alone takes too
-    /// little to be worth it. Every count gives the same pictures.
+    /// The same, sharing each picture among `threads`, or among fewer where it's small and its
+    /// colours are kept. Every count gives the same pictures.
     pub fn threaded(settings: &Settings, threads: Threads, limits: &Limits) -> Result<Self, Error> {
-        Self::on(simd::level(), settings, threads, limits)
+        let mut scaler = Self::on(simd::level(), settings, threads, limits)?;
+        scaler.share(settings, threads);
+        Ok(scaler)
     }
 
     /// A scaler that puts pictures out with 10 bits a sample, as P010, and not 8: their colours are
     /// kept.
     pub fn deep(settings: &Settings, limits: &Limits) -> Result<Self, Error> {
         Self::deep_at(simd::level(), settings, limits)
+    }
+
+    /// The same of [`Scaler::deep`] as [`Scaler::threaded`] is of [`Scaler::new`].
+    pub fn deep_threaded(
+        settings: &Settings,
+        threads: Threads,
+        limits: &Limits,
+    ) -> Result<Self, Error> {
+        let mut scaler = Self::deep(settings, limits)?;
+        scaler.share(settings, threads);
+        Ok(scaler)
+    }
+
+    /// Has pictures whose colours are kept shared among as many of `threads` as have [`SHARE`]
+    /// samples each.
+    fn share(&mut self, settings: &Settings, threads: Threads) {
+        if matches!(self.way, Way::Kept(_)) {
+            let samples = |[w, h]: [u32; 2]| w as usize * h as usize;
+            let worth = (samples(settings.input) + samples(settings.output)) / SHARE;
+            self.set_hands(settings, worth.clamp(1, threads.get()));
+        }
+    }
+
+    /// Has pictures whose colours are kept made in `hands` shares, at most one for each row of
+    /// chroma.
+    fn set_hands(&mut self, settings: &Settings, hands: usize) {
+        let most = settings.output[1].div_ceil(2) as usize;
+        self.hands
+            .resize_with(hands.clamp(1, most), || Scratch::new(settings));
     }
 
     fn deep_at(level: Level, settings: &Settings, limits: &Limits) -> Result<Self, Error> {
@@ -200,7 +237,7 @@ impl Scaler {
             level,
             planes: false,
             deep: false,
-            scratch: Scratch::new(settings),
+            hands: vec![Scratch::new(settings)],
         })
     }
 
@@ -232,7 +269,7 @@ impl Scaler {
     }
 
     /// As [`Scaler::picture`] of `picture`, which has the size and depth given to the scaler; its
-    /// rows are asked for by several threads where its colours change.
+    /// rows are asked for by several threads where it's shared.
     pub fn rows(&mut self, picture: &dyn Rows, out: &mut Vec<u8>) -> Result<(), Error> {
         self.planes([Source::Rows(picture); 2], out)
     }
@@ -247,23 +284,48 @@ impl Scaler {
                 return coloured.picture((sources, self.depth), out, self.level);
             }
         };
-        self.scratch.begin();
-        let mut target = out.as_mut_slice();
-        for (plane, source) in planes.iter().zip(sources) {
-            let [wide, high] = plane.output();
-            let bytes = if self.deep { 2 } else { 1 };
-            let (rows, rest) = target.split_at_mut(wide * high * bytes);
-            target = rest;
-            if self.deep {
-                let source = (source, self.depth);
-                plane.scale_deep(source, rows, &mut self.scratch, self.level);
-                continue;
+        let sizes = planes.each_ref().map(Plane::output);
+        let shares = shares(out, sizes, (self.deep, self.planes), &mut self.hands);
+        let (deep, apart, depth, level) = (self.deep, self.planes, self.depth, self.level);
+        among(shares, |(scratch, bands)| {
+            scratch.begin();
+            for ((plane, source), band) in planes.iter().zip(sources).zip(bands) {
+                match deep {
+                    true => plane.scale_deep((source, depth), band, scratch, level),
+                    false => plane.scale((source, depth), (band, apart), scratch, level),
+                }
             }
-            let rows = (rows, self.planes);
-            plane.scale((source, self.depth), rows, &mut self.scratch, self.level);
-        }
-        Ok(())
+        })
     }
+}
+
+/// The rows of `out` in equal shares, one for each of `hands`: a band of luma and one of chroma, of
+/// planes of `sizes`.
+fn shares<'a>(
+    out: &'a mut [u8],
+    [[wide, high], [wide_chroma, high_chroma]]: [[usize; 2]; 2],
+    (deep, apart): (bool, bool),
+    hands: &'a mut [Scratch],
+) -> Vec<(&'a mut Scratch, [Band<'a>; 2])> {
+    let bytes = if deep { 2 } else { 1 };
+    let share = high_chroma.div_ceil(hands.len().max(1));
+    let (luma, chroma) = out.split_at_mut(wide * high * bytes);
+    let (of_cb, wide_chroma) = match apart {
+        true => (chroma.len() / 2, wide_chroma / 2),
+        false => (chroma.len(), wide_chroma),
+    };
+    let (cb, cr) = chroma.split_at_mut(of_cb);
+    let mut lumas = luma.chunks_mut(2 * share * wide * bytes);
+    let mut chromas = [cb, cr].map(|plane| plane.chunks_mut(share * wide_chroma * bytes));
+    hands
+        .iter_mut()
+        .enumerate()
+        .map(|(n, hand)| {
+            let luma = [lumas.next().unwrap_or_default(), &mut []];
+            let chroma = chromas.each_mut().map(|p| p.next().unwrap_or_default());
+            (hand, [(2 * n * share, luma), (n * share, chroma)])
+        })
+        .collect()
 }
 
 #[cfg(test)]

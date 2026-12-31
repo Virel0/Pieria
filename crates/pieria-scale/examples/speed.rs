@@ -2,7 +2,8 @@
 //!
 //!     cargo run --release --features twins --example speed -- 1920x1080 1280x720 8 200
 //!
-//! prints the milliseconds a picture takes, the twins' first; with `matrix`, `pq` or `coded` as a
+//! prints the milliseconds a picture takes, the twins' first and then shared among threads as jobs
+//! share it; with `matrix`, `pq` or `coded` as a
 //! fifth word, for pictures taken from BT.601's matrix to BT.709's, or tone-mapped from PQ, as Y'CbCr
 //! or as Dolby Vision's profile 5 codes them.
 
@@ -10,8 +11,8 @@
 
 use std::time::Instant;
 
-use pieria_core::Limits;
-use pieria_scale::{Coding, Colour, Filter, Matrix, Settings, Transfer, twins};
+use pieria_core::{Limits, Threads};
+use pieria_scale::{Coding, Colour, Filter, Matrix, Scaler, Settings, Transfer, twins};
 
 /// A public stream's numbers, as `docs/observations/dolby-vision-profile-5.md` has them.
 const CODING: Coding = Coding {
@@ -67,7 +68,10 @@ fn main() {
         .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
         .collect();
     let count: u32 = count.parse().unwrap();
-    for mut scaler in twins::scalers(&settings, &Limits::default()).unwrap() {
+    let limits = Limits::default();
+    let mut scalers = twins::scalers(&settings, &limits).unwrap();
+    scalers.push(Scaler::threaded(&settings, Threads::default(), &limits).unwrap());
+    for mut scaler in scalers {
         if rest.iter().any(|word| word == "coded") {
             scaler.code(&CODING).unwrap();
         }
