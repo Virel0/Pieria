@@ -94,9 +94,32 @@ impl Decoder {
 
     /// Takes the stream's next unit, giving `out` each picture that is ready. Fails on a
     /// stream past the limits, and as unsupported on a picture coded at a smaller size
-    /// (`RESPIC`); damage within a picture isn't an error: what it hides is concealed and
-    /// counted.
+    /// (`RESPIC`), once `out` has the pictures before it; damage within a picture isn't an error:
+    /// what it hides is concealed and counted.
     pub fn push(&mut self, unit: &[u8], out: &mut Sink<'_>) -> Result<(), Error> {
+        let taken = self.take(unit, out);
+        self.or_drain(taken, out)
+    }
+
+    /// Ends the stream: decodes the frame being gathered and gives out the last anchor.
+    pub fn finish(&mut self, out: &mut Sink<'_>) -> Result<(), Error> {
+        let ended = self.end_frame(out);
+        self.or_drain(ended, out)?;
+        self.end(out)
+    }
+
+    /// `result`, with the pictures worker threads still decode given out first if it is an error, as
+    /// one thread has given them out by then.
+    fn or_drain(&mut self, result: Result<(), Error>, out: &mut Sink<'_>) -> Result<(), Error> {
+        if result.is_err() {
+            // Of two errors the first is the one to tell.
+            let _ = self.drain(out, true);
+        }
+        result
+    }
+
+    /// Takes the stream's next unit.
+    fn take(&mut self, unit: &[u8], out: &mut Sink<'_>) -> Result<(), Error> {
         if matches!(self.mode, Mode::Unknown)
             && let Ok(layer) = vc1::parse_sequence_layer(unit)
             && let vc1::StructC::SimpleMain(m) = layer.struct_c
@@ -113,12 +136,6 @@ impl Decoder {
             return self.simple_main_frame(unit, &coding, level, out);
         }
         self.advanced_unit(unit, out)
-    }
-
-    /// Ends the stream: decodes the frame being gathered and gives out the last anchor.
-    pub fn finish(&mut self, out: &mut Sink<'_>) -> Result<(), Error> {
-        self.end_frame(out)?;
-        self.end(out)
     }
 
     /// An Advanced profile unit, by its start code suffix (annex E, table 256).

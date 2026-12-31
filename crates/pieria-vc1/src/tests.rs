@@ -348,6 +348,30 @@ fn limits_bound_the_frames() {
 }
 
 #[test]
+fn a_refused_unit_loses_no_picture_before_it_on_any_threads() {
+    let limits = Limits {
+        max_allocation: 1 << 16,
+        ..Limits::default()
+    };
+    let mut units = mixed();
+    // A frame past the limits, after a B picture a worker may still be decoding.
+    units.push([&[0x0D][..], &[0xFF; 1 << 17]].concat());
+    let pictures = |threads| {
+        decode_threaded(Threads::new(threads), limits, |d| {
+            let mut kinds = Vec::new();
+            let mut sink = |p: &crate::Picture<'_>| kinds.push(p.kind);
+            let refused = units.iter().any(|u| d.push(u, &mut sink).is_err());
+            assert!(refused, "the last unit is refused");
+            (kinds, d.stats())
+        })
+        .unwrap()
+    };
+    let one = pictures(1);
+    assert_eq!(one.0, [I, B, B, P, Bi, P, B]);
+    assert_eq!(pictures(3), one);
+}
+
+#[test]
 fn seed_files_are_the_written_streams() {
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     let mut all = streams();
