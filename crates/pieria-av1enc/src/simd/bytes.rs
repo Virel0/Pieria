@@ -5,6 +5,7 @@
 //! with `PSADBW`, and AVX2, where the processor has it, thirty-two at a time.
 
 use super::Level;
+pub(super) use super::held::Held;
 use super::rows::LOOK;
 
 /// A square block of bytes and the block it is measured against: each the bytes from the
@@ -44,42 +45,6 @@ pub(crate) fn sad_narrow(at: Level, pair: &Pair<'_>, stop: u64) -> u64 {
     match at.0 {
         super::Kind::Sse41 => super::x86::sad_bytes(pair, stop, false),
         _ => sad_twin(pair, stop),
-    }
-}
-
-/// Rows of `N` bytes, a row every `stride`, all of which a slice holds: checked once, when
-/// it is made, so that a kernel reads a block's rows without a check for each. The only
-/// code here that reads through a pointer.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Held<'a, const N: usize> {
-    samples: &'a [u8],
-    stride: usize,
-    /// The last row's number.
-    last: usize,
-}
-
-impl<'a, const N: usize> Held<'a, N> {
-    /// The first `count` rows of `samples`; none unless it holds them whole, or for no
-    /// rows.
-    #[inline]
-    pub(super) fn new(samples: &'a [u8], stride: usize, count: usize) -> Option<Self> {
-        let last = count.checked_sub(1)?;
-        let end = last.checked_mul(stride)?.checked_add(N)?;
-        (end <= samples.len()).then_some(Self {
-            samples,
-            stride,
-            last,
-        })
-    }
-
-    /// Row `i`, or the last row for an `i` past it.
-    #[inline(always)]
-    pub(super) fn row(&self, i: usize) -> &'a [u8; N] {
-        let at = i.min(self.last) * self.stride;
-        // SAFETY: `at` is at most `last * stride`, and `new` checked that the slice holds
-        // `N` bytes from there; the fields are set nowhere else. A `[u8; N]` has no
-        // alignment to keep, and the reference lives no longer than the slice's borrow.
-        unsafe { &*self.samples.as_ptr().add(at).cast::<[u8; N]>() }
     }
 }
 

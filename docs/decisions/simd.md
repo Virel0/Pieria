@@ -42,6 +42,11 @@ shows a gain, and only under these rules:
   one; it stays the only code that reads or writes plane rows through a pointer; the vector
   kernels that use it have twins that index the slice, and its tests run under Miri wherever
   Miri runs the instructions.
+  Decided 2026-12-30: `pieria-av1enc`'s kernels read a block's rows through such a type as
+  well (`simd::held`), and only read: a search's sums of a block ran to its last row nearly
+  every time, and finding and bounding each row cost more than summing it
+  (`docs/benchmarks/2026-12-30-av1-kernels.md`). It checks once that the slice holds every
+  row, gives the last row for a number past it, and its tests run under Miri.
 - **One kernel for several instruction sets:** Decided 2026-12-24: kernels whose arithmetic is
   the same everywhere may be written once over a short list of instructions that a file per
   architecture gives the same names (`pieria-h264`'s `simd::deep`, for samples above 8 bits).

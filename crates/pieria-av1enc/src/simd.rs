@@ -4,8 +4,10 @@
 //! for bit.
 //!
 //! The only `unsafe` here is calling a function compiled for some instructions right after
-//! checking at run time that the processor has them, and loads and stores within slices whose
-//! lengths were just checked. The functions take slices and integers, never pointers.
+//! checking at run time that the processor has them, loads and stores within slices whose
+//! lengths were just checked, and a block's rows read where they lie through one type that
+//! checks once that the slice holds them ([`held`]). The functions take slices and integers,
+//! never pointers.
 //!
 //! - **Matrix products of `f64`** ([`matmul`]), the two passes of the forward transform: each
 //!   lane holds one output and adds the products in the twin's order, one rounding for the
@@ -39,6 +41,7 @@ mod aarch64;
 pub(crate) mod bytes;
 pub(crate) mod cdef;
 pub(crate) mod deblock;
+mod held;
 pub(crate) mod quant;
 pub(crate) mod rows;
 pub(crate) mod taps;

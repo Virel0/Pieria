@@ -104,24 +104,3 @@ fn a_side_that_ends_early_ends_the_sum() {
         }
     }
 }
-
-#[test]
-fn held_rows_are_those_of_the_slice_and_none_past_it() {
-    use super::Held;
-    let bytes: Vec<u8> = (0..=255).collect();
-    // Five rows of 16 bytes every 20: the last ends at byte 96.
-    let held = Held::<16>::new(&bytes[..96], 20, 5).unwrap();
-    for i in 0..5 {
-        assert_eq!(held.row(i)[..], bytes[i * 20..i * 20 + 16]);
-    }
-    // A row past the last is the last.
-    assert_eq!(held.row(5), held.row(4));
-    assert_eq!(held.row(usize::MAX), held.row(4));
-    // One byte short, no rows, or sizes past any slice: none.
-    assert!(Held::<16>::new(&bytes[..95], 20, 5).is_none());
-    assert!(Held::<16>::new(&bytes, 20, 0).is_none());
-    assert!(Held::<16>::new(&bytes, usize::MAX, 3).is_none());
-    assert!(Held::<16>::new(&bytes, 1, usize::MAX).is_none());
-    assert!(Held::<8>::new(&bytes[..8], 0, 9).is_some());
-    assert!(Held::<8>::new(&bytes[..7], 0, 1).is_none());
-}
