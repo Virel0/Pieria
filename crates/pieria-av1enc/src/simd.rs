@@ -32,11 +32,12 @@
 //! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
 //!   side, in 16-bit lanes. NEON and SSE4.1 (its SSE2 part).
 //!
-//! Every path here measured faster than its twin, but AVX2's, which no processor at hand
-//! has: that code is checked against the twins under emulation, and asked for by the
-//! functions that have it, each time, of a processor with SSE4.1. AVX2 has the sums of
-//! bytes, the two passes of the eight taps on bytes sixteen outputs at a time, and the
-//! CDEF filter of bytes four rows of a block at a time.
+//! Every path here measured faster than its twin. AVX2's code is asked for by the
+//! functions that have it, each time, of a processor with SSE4.1, and was timed in whole
+//! jobs (`docs/benchmarks/2026-12-31-av1-lean2.md`), but for the sums of bytes, whose
+//! part wasn't told apart. AVX2 has the sums of bytes and of 16 bits, the eight taps on
+//! bytes and their second pass on 16 bits, sixteen outputs at a time, the CDEF filter of
+//! bytes four rows of a block at a time, and the live preset's transforms.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;

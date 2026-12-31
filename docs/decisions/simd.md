@@ -106,6 +106,15 @@ shows a gain, and only under these rules:
   synthesis and spreading rotation; measured and dropped for Vorbis and AAC, whose shared
   inverse MDCT gained nothing from FMA over the same code with AVX2 alone
   (`docs/benchmarks/2026-12-08-opus-fma.md`).
+- **Plain code compiled a second time, exact:** Decided 2026-12-31: where a step is plain
+  Rust on rows of values that the compiler makes of registers, and wider registers would
+  hold more of them, its functions may be written once in a macro and compiled twice:
+  plainly, and under `#[target_feature]` for the wider set (`pieria-av1enc`'s
+  transforms of the live preset, for AVX2). The second copy lives beside the first, outside the
+  `simd` module, since it has no `unsafe` in it; the one `unsafe` call into it is in
+  `simd`, after the usual check. The plain copy is its twin: the two do the same
+  operations on each value in the same order, nothing is fused, so they agree bit for
+  bit, floats included, and a test and the fuzz target hold them to that.
 - **Exact where the scalar code is:** integer code gives the same numbers as its twin, which
   may need conditions (sums known to fit their lanes); those are worked out, documented, and
   tested at their edges.

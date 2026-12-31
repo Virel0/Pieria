@@ -648,7 +648,12 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   - AVX2 code is in for those sums though no processor at hand runs it: it is held to its
     twin under emulation by the tests and the fuzz target, and a function that has it asks
     the processor each time. This takes the place of leaving AVX2 out until it is timed;
-    the timing on a processor that has it is still owed;
+    the timing on a processor that has it is still owed. Decided 2026-12-31: AVX2 code
+    also for the eight taps and CDEF on bytes, the sums and the taps' second pass on 16
+    bits, and the plain code of the live preset's transforms, compiled a second time.
+    Timed in whole jobs on such a processor, each of them pays, a tenth off the jobs of
+    8 bits together; the same for four smaller steps didn't, and isn't in the code
+    (`docs/decisions/simd.md`, `docs/benchmarks/2026-12-31-av1-lean2.md`);
   - the small copies are searched a row of eight or sixteen places at once; CDEF's
     direction takes a row of a block at a time; the second pass of the eight-tap filter has
     NEON code; the end of a block is the largest place in the scan of a level that isn't
@@ -704,6 +709,13 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   samples past a twelfth of the step, not a sixteenth. Together 3.7 points fewer bytes at
   the same VMAF and 0.5 more at the same SSIM. Whatever saved more time cost SSIM, and
   wasn't taken: the note has each.
+  Measured and not taken (2026-12-31, `docs/benchmarks/2026-12-31-av1-lean2.md`): frames
+  of two kinds in shown order. A coarser frame that is no reference costs 12 to 21 % more
+  bytes at the same quantizer; a finer frame every fourth with rate control that knows
+  the two kinds loses 4.9 points of bytes at the same VMAF at equal bytes and gains none
+  at the same SSIM. A choice that moves the bytes by more than a few in a hundred is
+  measured at a bit rate: against another encoder's curve at constant quantizers, spending
+  more bytes alone shows as a gain.
 - **No pyramid** (decided 2026-12-30). Frames coded out of their shown order were built and
   measured, and are not in the code: groups of 2 to 16 pictures with order hints, the last
   coded first and hidden (`show_existing_frame` at its turn), the ones between predicting
