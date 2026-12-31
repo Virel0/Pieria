@@ -14,8 +14,8 @@
 //!   loops are laid out for it, was as fast as hand-written NEON.
 //! - **The eight-tap filters of inter prediction** ([`taps`]) on 16-bit samples, the first
 //!   pass straight from the reference plane: 16-bit lanes but for the sums, and in 16 bits
-//!   throughout for samples of 8 bits. SSE4.1, and on aarch64 the compiler's NEON code for
-//!   plain loops.
+//!   throughout for samples of 8 bits. SSE4.1; on aarch64 NEON for the second pass and the
+//!   compiler's NEON code for the first's plain loops.
 //! - **Sums of absolute and squared differences over rows of samples** ([`rows`]),
 //!   which the motion search takes straight from the planes and every trial's distortion
 //!   from its blocks: differences in 16 bits, sums in 32-bit lanes. SSE4.1 (its SSE2 part)

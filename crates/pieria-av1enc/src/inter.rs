@@ -252,19 +252,49 @@ impl Reference<'_> {
                     total += u64::from(simd::rows::sad_mean(at, src, a, b));
                 }
             } else {
-                let mut line = 0u32;
-                for (j, &s) in src.iter().enumerate() {
-                    let (cx, cy) = (rx + j as i64, ry + i as i64);
-                    let r = self.at(0, cx, cy) + self.at(0, cx + ex as i64, cy + ey as i64);
-                    line += u32::from(s).abs_diff((r as u32).div_ceil(2));
-                }
-                total += u64::from(line);
+                // The row and the one its means are taken with, each sample clamped into
+                // the plane, gathered once: the same samples, summed as the rows inside.
+                let mut rows = [[0u16; 64]; 2];
+                let [a, b] = &mut rows;
+                let (Some(a), Some(b)) = (a.get_mut(..src.len()), b.get_mut(..src.len())) else {
+                    break;
+                };
+                let cy = ry + i as i64;
+                self.clamped(cy, rx, a);
+                total += u64::from(if ex + ey == 0 {
+                    simd::rows::sad(at, src, a)
+                } else {
+                    self.clamped(cy + ey as i64, rx + ex as i64, b);
+                    simd::rows::sad_mean(at, src, a, b)
+                });
             }
         }
         total
     }
 }
 impl Reference<'_> {
+    /// The luma samples of row `y` from column `x` on into `out`, each clamped into the
+    /// plane as [`Reference::at`] clamps it: the row's first sample again before it, its
+    /// own between, and its last after.
+    fn clamped(&self, y: i64, x: i64, out: &mut [u16]) {
+        let ([plane, ..], [pw, ..], [ph, ..], [stride, ..]) =
+            (self.planes, self.widths, self.heights, self.strides);
+        let row = y.clamp(0, (ph as i64 - 1).max(0)) as usize * stride;
+        let Some(row) = plane.get(row..row + pw) else {
+            return;
+        };
+        let (first, last) = (row.first().copied(), row.last().copied());
+        // How many samples lie left of the plane, and where the rest start in the row.
+        let before = (x.min(0).unsigned_abs() as usize).min(out.len());
+        let (left, rest) = out.split_at_mut(before);
+        left.fill(first.unwrap_or(0));
+        let inside = row.get(x.max(0) as usize..).unwrap_or(&[]);
+        let held = inside.len().min(rest.len());
+        let (middle, right) = rest.split_at_mut(held);
+        middle.copy_from_slice(inside.get(..held).unwrap_or(&[]));
+        right.fill(last.unwrap_or(0));
+    }
+
     /// [`Reference::sad_until`] from bytes, where the reference comes with a copy of its
     /// luma plane that holds a sample in a byte, `source` is the picture's and holds the
     /// block, and the block it is measured against lies no further past the frame than the

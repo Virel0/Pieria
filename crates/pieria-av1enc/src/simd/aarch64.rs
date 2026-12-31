@@ -17,6 +17,8 @@ mod bytes;
 pub(super) use bytes::sad_bytes;
 mod rows;
 pub(super) use rows::sad_block;
+mod taps;
+pub(super) use taps::down as taps_down;
 
 /// The first eight samples of `row` as signed lanes, or its first four with zeros after
 /// them where it holds fewer than eight; zeros if it holds fewer than four.

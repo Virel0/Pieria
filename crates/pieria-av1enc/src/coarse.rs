@@ -76,6 +76,9 @@ impl Small {
     /// The sum of absolute differences between `block`, `n` × `n`, and the samples at `x`,
     /// `y`, which must hold it.
     fn sad(&self, block: &[u8], n: usize, x: usize, y: usize) -> u32 {
+        if let (8, Some(total)) = (n, self.sad_eight(block, x, y)) {
+            return total;
+        }
         let mut total = 0u32;
         for (i, row) in block.chunks(n).enumerate() {
             let from = (y + i) * self.width + x;
@@ -90,35 +93,79 @@ impl Small {
         total
     }
 
+    /// [`Small::sad`] of a block of 8 × 8 that the samples hold whole: rows of a known
+    /// length, each of which the compiler makes of a register.
+    fn sad_eight(&self, block: &[u8], x: usize, y: usize) -> Option<u32> {
+        let (rows, []) = block.as_chunks::<8>() else {
+            return None;
+        };
+        if rows.len() != 8 || x + 8 > self.width {
+            return None;
+        }
+        let mut total = 0u32;
+        for (i, row) in rows.iter().enumerate() {
+            let against = self.samples.get((y + i) * self.width + x..)?;
+            let pairs = row.iter().zip(against.first_chunk::<8>()?);
+            total += pairs.map(|(&a, &b)| u32::from(a.abs_diff(b))).sum::<u32>();
+        }
+        Some(total)
+    }
+
+    /// [`Small::sad`] at the place `centre` from `at`, if the plane holds a block of `n` ×
+    /// `n` there.
+    fn placed(
+        &self,
+        block: &[u8],
+        n: usize,
+        at: (usize, usize),
+        centre: (i32, i32),
+    ) -> Option<u32> {
+        let most = |size: usize| size.saturating_sub(n) as i32;
+        let (x, y) = (at.0 as i32 + centre.0, at.1 as i32 + centre.1);
+        let inside = x >= 0 && y >= 0 && x <= most(self.width) && y <= most(self.height);
+        inside.then(|| self.sad(block, n, x as usize, y as usize))
+    }
+
     /// The sums of absolute differences between `block`, 8 × 8, and the samples at each of
-    /// the [`SIDE`] places from `x` on in row `y`, all of which the plane must hold: a
-    /// sample of the block against a row of the places at each step, which the compiler
-    /// makes of two registers.
-    fn sads(&self, block: &[u8], x: usize, y: usize) -> Option<[u16; SIDE]> {
-        if x + 8 + SIDE - 1 > self.width {
+    /// the `S` places from `x` on in row `y`, all of which the plane must hold: a sample of
+    /// the block against a row of the places at each step, which the compiler makes of a
+    /// register or two.
+    fn sads<const S: usize>(&self, block: &[u8], x: usize, y: usize) -> Option<[u16; S]> {
+        if x + 8 + S - 1 > self.width {
             return None;
         }
         // A sum for each column of the block, so that an addition doesn't wait for the one
         // before: each takes 8 differences.
-        let mut sums = [[0u16; SIDE]; 8];
+        let mut sums = [[0u16; S]; 8];
         for (i, row) in block.as_chunks::<8>().0.iter().enumerate().take(8) {
             let from = (y + i) * self.width + x;
-            let against = self.samples.get(from..from + 8 + SIDE - 1)?;
+            let against = self.samples.get(from..from + 8 + S - 1)?;
             for (j, (&b, sums)) in row.iter().zip(&mut sums).enumerate() {
-                let places = against.get(j..)?.first_chunk::<SIDE>()?;
+                let places = against.get(j..)?.first_chunk::<S>()?;
                 for (sum, &a) in sums.iter_mut().zip(places) {
                     *sum += u16::from(b.abs_diff(a));
                 }
             }
         }
-        let mut all = [0u16; SIDE];
+        let mut all = [0u16; S];
         for column in sums {
             for (sum, v) in all.iter_mut().zip(column) {
                 *sum += v;
             }
         }
-        let sums = all;
-        Some(sums)
+        Some(all)
+    }
+
+    /// [`Small::sads`] for the `places` beside each other from `x` on, 16 at most: of 8 of
+    /// them where that is enough, the rest then being zeros.
+    fn row(&self, block: &[u8], (x, y): (usize, usize), places: usize) -> Option<[u16; SIDE]> {
+        if places > 8 {
+            return self.sads::<SIDE>(block, x, y);
+        }
+        let few = self.sads::<8>(block, x, y)?;
+        let mut all = [0u16; SIDE];
+        all.first_chunk_mut::<8>()?.copy_from_slice(&few);
+        Some(all)
     }
 
     /// The place within `range` samples of `centre` where `block`, `n` × `n` and lying at
@@ -137,16 +184,18 @@ impl Small {
         let (ax, ay) = (at.0 as i32, at.1 as i32);
         let mut best = ((0, 0), u32::MAX);
         let first = ax + centre.0 - range;
-        // A row of places all inside the plane is measured at once.
-        let row = (n == 8 && block.len() == 64 && 2 * range < SIDE as i32)
+        // A row of places all inside the plane is measured at once, eight or sixteen.
+        let places = (2 * range + 1) as usize;
+        let last = first + if places > 8 { SIDE as i32 } else { 8 } - 1;
+        let row = (n == 8 && block.len() == 64 && places <= SIDE)
             .then_some(first)
-            .filter(|&first| first >= 0 && first + SIDE as i32 - 1 <= max_x);
+            .filter(|&first| first >= 0 && last <= max_x);
         for dy in centre.1 - range..=centre.1 + range {
             let y = ay + dy;
             if y < 0 || y > max_y {
                 continue;
             }
-            let sums = row.and_then(|first| self.sads(block, first as usize, y as usize));
+            let sums = row.and_then(|first| self.row(block, (first as usize, y as usize), places));
             for dx in centre.0 - range..=centre.0 + range {
                 let x = ax + dx;
                 if x < 0 || x > max_x {
@@ -336,13 +385,11 @@ impl Coarse {
             let mut best = ((0, 0), u32::MAX);
             for start in starts {
                 let centre = (start[1] >> 5, start[0] >> 5);
-                let found = self.quarter.search(&part, 8, at, centre, 0);
-                let (px, py) = (at.0 as i32 + found.0, at.1 as i32 + found.1);
-                if (found != (0, 0) || centre == (0, 0)) && px >= 0 && py >= 0 {
-                    let sad = self.quarter.sad(&part, 8, px as usize, py as usize);
-                    if sad < best.1 {
-                        best = (centre, sad);
-                    }
+                // A start past the plane is left out.
+                if let Some(sad) = self.quarter.placed(&part, 8, at, centre)
+                    && sad < best.1
+                {
+                    best = (centre, sad);
                 }
             }
             let (dx, dy) = self.quarter.search(&part, 8, at, best.0, 2);
@@ -409,19 +456,27 @@ mod tests {
         }
         assert_eq!(small.search(&held, 8, (18, 7), (0, 0), 6), (2, 2));
         // The sums of a row of places are each place's.
-        let sums = small.sads(&other, 40, 3).unwrap();
+        let alone: u32 = (0..64)
+            .map(|i| u32::from(other[i].abs_diff(small.samples[(3 + i / 8) * 64 + 40 + i % 8])))
+            .sum();
+        assert_eq!(small.sad(&other, 8, 40, 3), alone);
+        assert_eq!(small.placed(&other, 8, (38, 1), (2, 2)), Some(alone));
+        assert_eq!(small.placed(&other, 8, (38, 1), (19, 2)), None);
+        assert_eq!(small.placed(&other, 8, (38, 1), (0, -2)), None);
+        let sums = small.sads::<SIDE>(&other, 40, 3).unwrap();
         for (k, &sum) in sums.iter().enumerate() {
             assert_eq!(u32::from(sum), small.sad(&other, 8, 40 + k, 3));
         }
-        assert!(small.sads(&other, 64 - 8 - SIDE + 2, 3).is_none());
-        assert!(small.sads(&other, 0, 25).is_none());
+        assert!(small.sads::<SIDE>(&other, 64 - 8 - SIDE + 2, 3).is_none());
+        assert_eq!(small.sads::<8>(&other, 40, 3).unwrap(), sums[..8]);
+        assert!(small.sads::<SIDE>(&other, 0, 25).is_none());
         // The largest sums fit their 16 bits.
         let full = Small {
             width: 32,
             height: 8,
             samples: vec![255; 256],
         };
-        assert_eq!(full.sads(&[0; 64], 0, 0), Some([255 * 64; SIDE]));
+        assert_eq!(full.sads::<SIDE>(&[0; 64], 0, 0), Some([255 * 64; SIDE]));
     }
 
     #[test]
