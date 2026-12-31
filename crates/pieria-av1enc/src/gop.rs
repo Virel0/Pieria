@@ -252,6 +252,7 @@ impl Gop {
         let quantizer = match state.as_mut() {
             Some(state) => {
                 state.steep(encoder.fast());
+                state.pace(encoder.live());
                 state.quantizer(false, self.key_interval)
             }
             None => encoder.settings().quantizer,
@@ -294,6 +295,7 @@ fn sized(
     let key = previous.is_none();
     let mut state = rate.clone();
     state.steep(encoder.fast());
+    state.pace(encoder.live());
     let mut coded = encoder.encode_at(picture, previous, state.quantizer(key, interval))?;
     let bits = |c: &Coded| c.0.data.len() as f64 * 8.0;
     state.learn(key, coded.0.quantizer, bits(&coded));
