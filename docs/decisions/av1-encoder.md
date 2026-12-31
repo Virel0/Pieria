@@ -593,11 +593,18 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   for 32-bit samples, which nothing but its own tests ran any more, is gone (decided
   2026-12-22); the plain filters and the plain sum of squares stay for the tests alone
   (`simd/plain.rs`), as what the 16-bit code is held to.
+- **For `transcode`** (decided 2026-12-30): `with_signal` on `Encoder` and `Gop` has the sequence
+  header say the colours (`color_description_present_flag`), the range and the chroma's place, and
+  claim at least a given level, for a host that knows the frame and bit rates; an `av1C` record says
+  the same. `Gop::start_group` makes the next picture a key frame, the interval counting from
+  it. Neither changes how a frame is coded, and a stream that asks for neither is what it was.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
   on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
-  memory.
+  memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses less memory,
+  but isn't there yet by speed on fast processors or by quality anywhere
+  (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`).
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial

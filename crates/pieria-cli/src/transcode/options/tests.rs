@@ -62,6 +62,24 @@ fn takes_av1_in_fmp4_mp4_and_matroska_but_not_mpeg_ts() {
 }
 
 #[test]
+fn takes_av1_on_the_processor_named() {
+    for flags in ["--api cpu --encoder cpu", "--encoder cpu"] {
+        for to in ["--bitrate 2M", "--qp 120", "--format fmp4"] {
+            let o = options(&args(&format!("{BASE} --codec av1 {flags} {to}"))).unwrap();
+            assert_eq!(
+                (o.encoder.codec, o.encoder.choice),
+                (VideoCodec::Av1, Choice::Cpu)
+            );
+            assert_eq!(o.format(), Format::Fmp4);
+        }
+        for refused in ["--format ts", "--quality 24", "--speed live --bitrate 2M"] {
+            let flags = format!("{BASE} --codec av1 {flags} {refused}");
+            assert!(options(&args(&flags)).is_none(), "{flags}");
+        }
+    }
+}
+
+#[test]
 fn takes_the_encoders_and_rate_controls() {
     let o = options(&args(&format!(
         "{BASE} --encoder nvenc --preset p6 --bitrate 3000k --rate-control cbr --device 1"

@@ -17,6 +17,7 @@
 
 use crate::bits::{BitWriter, leb128};
 use crate::frame::ALLOW_HIGH_PRECISION_MV;
+use crate::signal::Signal;
 use crate::tiles::{Layout, TileLimits};
 use crate::tools::{Filters, Tools};
 
@@ -74,12 +75,19 @@ pub(crate) fn obu(kind: u8, payload: &[u8], out: &mut Vec<u8>) {
 /// filters of `tools` that need it.
 #[cfg(test)]
 pub(crate) fn sequence_header(stream: &Stream, tools: Tools) -> Vec<u8> {
-    sequence_header_at(stream, tools, level(stream.width, stream.height))
+    let level = level(stream.width, stream.height);
+    sequence_header_at(stream, tools, level, &Signal::default())
 }
 
 /// The payload of a sequence header OBU (5.5) for `stream` at `seq_level_idx` `level`,
-/// enabling the in-loop filters of `tools` that need it.
-pub(crate) fn sequence_header_at(stream: &Stream, tools: Tools, level: u32) -> Vec<u8> {
+/// enabling the in-loop filters of `tools` that need it and saying what `signal` does of the
+/// pictures' samples.
+pub(crate) fn sequence_header_at(
+    stream: &Stream,
+    tools: Tools,
+    level: u32,
+    signal: &Signal,
+) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.f(3, 0); // seq_profile: Main, 8 or 10 bits 4:2:0.
     w.flag(false); // still_picture
@@ -115,9 +123,7 @@ pub(crate) fn sequence_header_at(stream: &Stream, tools: Tools, level: u32) -> V
     // color_config( ) (5.5.2).
     w.flag(stream.bit_depth > 8); // high_bitdepth
     w.flag(false); // mono_chrome
-    w.flag(false); // color_description_present_flag
-    w.flag(false); // color_range: studio swing
-    w.f(2, 0); // chroma_sample_position: CSP_UNKNOWN
+    signal.write(&mut w); // color_description_present_flag to chroma_sample_position
     w.flag(false); // separate_uv_delta_q
     w.flag(false); // film_grain_params_present
     w.trailing_bits();

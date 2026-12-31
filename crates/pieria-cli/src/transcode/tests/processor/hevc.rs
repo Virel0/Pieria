@@ -4,11 +4,11 @@ use super::*;
 
 mod described;
 
-const TEN: &str = "hevc-main10-176x144.mkv";
-const PQ: &str = "hevc-pq-128x96.mkv";
+pub(super) const TEN: &str = "hevc-main10-176x144.mkv";
+pub(super) const PQ: &str = "hevc-pq-128x96.mkv";
 
 /// Where three segments of `input` start, in milliseconds.
-fn starts(input: &str) -> [i64; 3] {
+pub(super) fn starts(input: &str) -> [i64; 3] {
     if input == TEN {
         [0, 120, 200]
     } else {
@@ -17,7 +17,7 @@ fn starts(input: &str) -> [i64; 3] {
 }
 
 /// The options for them.
-fn from_starts(input: &str) -> String {
+pub(super) fn from_starts(input: &str) -> String {
     let [a, b, c] = starts(input).map(|ms| ms * 1_000_000);
     format!("--starts {a},{b},{c}")
 }
@@ -191,7 +191,7 @@ fn a_live_speed_is_another_stream_of_the_same_pictures() {
 }
 
 /// The mean square of the differences between two pictures of `depth` bits, in steps of 8 bits.
-fn apart(a: &[u8], b: &[u8], depth: u8) -> f64 {
+pub(super) fn apart(a: &[u8], b: &[u8], depth: u8) -> f64 {
     if depth == 8 {
         return error(a, b);
     }

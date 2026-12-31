@@ -1,11 +1,12 @@
-//! The processor's encoders, `pieria-h264enc` and `pieria-hevcenc`, as one: their settings from
-//! what's asked for, pictures in, coded pictures out.
+//! The processor's encoders, `pieria-h264enc`, `pieria-hevcenc` and `pieria-av1enc` ([`av1`]), as
+//! one: their settings from what's asked for, pictures in, coded pictures out.
 
 use pieria_core::{Error, Limits, Threads};
 use pieria_gpu::encode::RateControl;
 use pieria_h264enc as h264;
 use pieria_hevcenc as h265;
 
+use super::av1;
 use crate::Failure;
 use crate::transcode::encode::Decoded;
 use crate::transcode::encoders::{Choice, LIVE, Shape, VideoCodec, Wanted, rate_control};
@@ -13,13 +14,13 @@ use crate::transcode::encoders::{Choice, LIVE, Shape, VideoCodec, Wanted, rate_c
 /// The most B pictures in a row, and how many pictures a decoder then holds back at most to show
 /// them in order: the middle one of three is coded before the two beside it.
 const BETWEEN: u8 = 3;
-pub(super) const REORDERED: usize = 2;
+const REORDERED: usize = 2;
 
 /// Whether the processor encodes `codec` at `depth` bits.
 pub(crate) fn encodes(codec: VideoCodec, depth: u8) -> bool {
     matches!(
         (codec, depth),
-        (VideoCodec::H264, 8) | (VideoCodec::H265, 8 | 10)
+        (VideoCodec::H264, 8) | (VideoCodec::H265 | VideoCodec::Av1, 8 | 10)
     )
 }
 
@@ -28,6 +29,7 @@ pub(crate) fn encodes(codec: VideoCodec, depth: u8) -> bool {
 pub(super) enum Settings {
     H264(h264::Settings, h264::Signal),
     H265(h265::Settings, h265::Speed, h265::Described),
+    Av1(av1::Settings),
 }
 
 /// A picture encoded: its access unit, its place among those given, and whether it's a key picture.
@@ -103,8 +105,8 @@ impl Codes for h265::Encoder<'_> {
     }
 }
 
-/// How finely pictures are to be coded, for either encoder.
-enum Rate {
+/// How finely pictures are to be coded, for any of the encoders.
+pub(super) enum Rate {
     Quantiser(u8),
     /// The rate to come to, its cap and the buffer.
     Bits([u64; 3]),
@@ -130,12 +132,15 @@ impl Settings {
     /// The settings for pictures of `shape` coded as `wanted` says.
     pub(super) fn new(wanted: &Wanted, shape: &Shape) -> Result<Self, Failure> {
         if !encodes(wanted.codec, shape.depth) {
-            let why = "the processor encodes H.264 at 8 bits, and H.265 at 8 or 10";
+            let why = "the processor encodes H.264 at 8 bits, and H.265 and AV1 at 8 or 10";
             return Err(Failure::new(4, why));
         }
         let [width, height] = shape.size;
         let frame_rate = shape.frame_rate.into();
         let rate = Rate::of(rate_control(wanted, shape));
+        if wanted.codec == VideoCodec::Av1 {
+            return av1::Settings::new(shape, &rate).map(Self::Av1);
+        }
         if wanted.codec == VideoCodec::H265 {
             let settings = h265::Settings {
                 width,
@@ -193,6 +198,7 @@ impl Settings {
                 }
             }
             Self::H265(.., said) => *said = described,
+            Self::Av1(settings) => settings.describe(described),
         }
     }
 
@@ -201,6 +207,15 @@ impl Settings {
         match self {
             Self::H264(..) => "H.264",
             Self::H265(..) => "H.265",
+            Self::Av1(_) => "AV1",
+        }
+    }
+
+    /// How many pictures a decoder holds back at most to show them in order.
+    pub(super) fn reordered(&self) -> usize {
+        match self {
+            Self::H264(..) | Self::H265(..) => REORDERED,
+            Self::Av1(_) => 0,
         }
     }
 
@@ -223,6 +238,10 @@ impl Settings {
                     encoder.set_speed(speed)?;
                     job(encoder)
                 })
+            }
+            Self::Av1(settings) => {
+                let threads = threads.unwrap_or_else(pieria_av1enc::default_threads);
+                job(&mut settings.open(threads, &limits)?)
             }
         }
     }

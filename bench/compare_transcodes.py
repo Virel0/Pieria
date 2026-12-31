@@ -26,6 +26,10 @@ def ours(file, rate, api, encoder, codec="h264", height=None, seek=0, whole=None
 
 def theirs(file, rate, encoder, before=(), filters=(), seek=0, whole=None, fmp4=False):
     def build(t, out):
+        # SVT-AV1 takes no cap beside a rate.
+        svt = "libsvtav1" in encoder
+        held = [] if svt else ["-maxrate", rate, "-bufsize", 2 * rate]
+        steered = ["-svtav1-params", t.svt_params] if svt and t.svt_params else []
         vf = [f.replace("LINES", str(t.files / "lines.ass")) for f in filters]
         given = [b.replace("NODE", t.render_node) for b in before]
         end = (["-movflags", "+faststart", "-f", whole, out / f"whole.{whole}"] if whole else
@@ -36,9 +40,9 @@ def theirs(file, rate, encoder, before=(), filters=(), seek=0, whole=None, fmp4=
                                       *(["-ss", seek * 6] if seek else []), "-i", t.files / file,
                                       "-map", "0:v:0", "-map", "0:a:0", "-sn", "-dn",
                                       "-max_muxing_queue_size", "2048",
-                                      *(["-vf", ",".join(vf)] if vf else []), *encoder, "-b:v",
-                                      rate, "-maxrate", rate, "-bufsize", 2 * rate,
-                                      "-force_key_frames", "expr:gte(t,n_forced*6)", "-c:a", "aac",
+                                      *(["-vf", ",".join(vf)] if vf else []), *encoder,
+                                      *steered, "-b:v", rate, *held, "-force_key_frames",
+                                      "expr:gte(t,n_forced*6)", "-c:a", "aac",
                                       "-ac", "2", "-b:a", "192k", *end])]]
     return build
 
@@ -93,6 +97,17 @@ def on_the_processor():
     yield job("HDR10 to H.265, 544 lines, kept HDR10", "hdr10.mkv", LOW,
               {"height": 544, "codec": "h265"},
               {"filters": ["scale=-2:544", "format=yuv420p10le"], **x265("main10")})
+
+    svt = {"fmp4": True, "encoder": ["-c:v", "libsvtav1", "-preset", "10", "-dolbyvision", "0"]}
+    ten = "format=yuv420p10le"
+    yield job("to AV1", "h264.mkv", LOW, {"height": 720, "codec": "av1"},
+              {"filters": [small, flat], **svt})
+    yield job("to AV1 at its own size", "h264.mkv", HD, {"codec": "av1"},
+              {"filters": [flat], **svt})
+    yield job("10-bit H.265 to AV1", "hevc-10.mkv", LOW, {"height": 720, "codec": "av1"},
+              {"filters": [small, ten], **svt})
+    yield job("HDR10 to AV1, 544 lines, kept HDR10", "hdr10.mkv", LOW,
+              {"height": 544, "codec": "av1"}, {"filters": ["scale=-2:544", ten], **svt})
 
 
 def on_a_gpu():

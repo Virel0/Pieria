@@ -274,8 +274,9 @@ Pieria already has, with no codec of its own:
   times are written as seconds in 64-bit floats, exact only below that.
 - **Encoding** a segment at a time behind one interface (`transcode/encoders.rs`): Vulkan Video's
   H.264 encoder and its AV1 (8 and 10-bit), VA-API's H.264 and H.265, and NVENC's H.264 and H.265
-  (8 and 10-bit). AV1 is encoded only when `--encoder vulkan` names it, and refused (status 2)
-  otherwise, until it has been proven in use (`vulkan-av1-encode.md`); an AV1 call takes at most
+  (8 and 10-bit). AV1 is encoded only when `--encoder` names Vulkan Video's encoder, until it
+  has been proven in use (`vulkan-av1-encode.md`), or the processor's (`cpu`, below); `auto`, `vaapi`
+  and `nvenc` refuse it (status 2). A call of Vulkan's AV1 encoder takes at most
   128 pictures, so a longer segment gets another key frame part way, and without `--qp` or
   `--bitrate` it's VBR at a quarter of the bitrate its picture's level allows, which claims that
   level and keeps to it (`vulkan-av1-encode.md`). With `--encoder auto`, Vulkan
@@ -292,11 +293,23 @@ Pieria already has, with no codec of its own:
   segment longer than one call takes (32,768 pictures) gets another IDR picture part way.
 - **Encoding on the processor** (Decided 2026-12-26, for H.265 2026-12-28): `--encoder cpu` encodes
   H.264 at 8 bits with `pieria-h264enc` (`h264-cpu-encoder.md`) and H.265 at 8 and 10 with
-  `pieria-hevcenc` (`hevc-cpu-encoder.md`), whatever decodes. `auto` takes it only where no GPU's
+  `pieria-hevcenc` (`hevc-cpu-encoder.md`), whatever decodes, and AV1 at 8 and 10 (below). `auto` takes it only where no GPU's
   encoder is usable: after decoding on the processor where none opens for the settings, and after a
   GPU's decoding where that GPU has none that does and no other GPU lists one. It never takes it
-  where `--device` names a GPU. AV1, and settings the encoder doesn't take, are refused (status 4)
-  before anything is written. Everything below holds for both encoders.
+  where `--device` names a GPU. Settings the encoder doesn't take are refused (status 4)
+  before anything is written. Everything below holds for each encoder unless it names one.
+  - **AV1** (Decided 2026-12-30) is `pieria-av1enc`'s (`av1-encoder.md`) at preset 5, the one near
+    a player's speed, with the deblocking filter and CDEF and with CDFs carried from picture to
+    picture. Pictures of 500,000 samples or more are split into two columns and two rows of tiles, by their
+    size alone, so that a run's bytes are the same on any number of threads. It
+    codes a picture as it comes, predicted from the one before, so none is held back or reordered,
+    and it takes odd sizes. It has to be named: `auto` refuses AV1, as at equal bytes
+    this encoder is slower than ffmpeg's SVT-AV1 at preset 10 on a fast processor, and its pictures
+    score lower (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`). A host that has SVT-AV1 keeps it
+    until the speed rule is met.
+    `--bitrate` is held on average, with `cbr` as with `vbr`: the encoder has no cap, and the rate
+    counts only for the level claimed. `--qp` is the quantizer index, 1 to 255: 0 would be
+    coding without loss, which it doesn't do.
   - `--bitrate` with `cbr` caps the stream at the rate itself and with `vbr` at twice that, as the
     GPU encoders are asked, over a decoder's buffer of two seconds of the rate, which is what a
     host asks libx264 for with `-maxrate` and `-bufsize`. A host that caps at the rate itself
@@ -343,7 +356,10 @@ Pieria already has, with no codec of its own:
     (`transcode/units/saying.rs`): its sequence parameter sets are written again with these fields
     and every other bit as it was, and H.265's key pictures get the SEI messages. One place then
     serves Vulkan, VA-API and NVENC, and no driver is asked for something new. A set Pieria can't
-    read stays as the driver wrote it. AV1's stream still says nothing; its container does.
+    read stays as the driver wrote it. A GPU's AV1 stream still says nothing; its container does. The
+    processor's says the colours, range and chroma's place in its sequence header, and the light in
+    metadata OBUs in every key picture's unit (Decided 2026-12-30), as a stream taken out of its
+    container has them nowhere else.
   - **The container gives the light too** (Decided 2026-12-29), whichever encoder ran: `mdcv` and
     `clli` boxes in MP4 and fMP4, `MasteringMetadata`, `MaxCLL` and `MaxFALL` in Matroska where the
     source's own `Colour` lacks them. Players that set the display up before they decode read it

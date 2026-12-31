@@ -350,6 +350,7 @@ def main():
     parser.add_argument("--render-node", default="/dev/dri/renderD128")
     parser.add_argument("--after-gpu", help="a shell command run after each GPU run")
     parser.add_argument("--tuned", action="store_true", help="try faster ffmpeg options too")
+    parser.add_argument("--svt-params", default="", help="-svtav1-params for ffmpeg's SVT-AV1")
     parser.add_argument("--vmaf", action="store_true", help="score pictures by VMAF as well")
     args = parser.parse_args()
     known = [json.loads(line) for line in args.results.read_text().splitlines()
@@ -370,7 +371,7 @@ def main():
             os.symlink(args.film.resolve(), files / "film")
         tools = compare_jobs.Tools(str(Path(args.pieria).resolve()), f"{names}/reference",
                                    f"{names}/reference-probe", files, args.gpu, args.render_node,
-                                   vmaf=args.vmaf)
+                                   vmaf=args.vmaf, svt_params=args.svt_params)
         for job in compare_jobs.every_job():
             card = job.group.partition("transcode, ")[2]
             if (job.key in done or not fnmatch.fnmatch(job.key, args.jobs)

@@ -19,6 +19,7 @@ use crate::obu::{self, Stream, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::preset::Preset;
 use crate::restore;
+use crate::signal::Signal;
 use crate::tiles::{Layout, Tiling};
 use crate::tools::{Filters, Tools};
 
@@ -66,6 +67,18 @@ pub struct Encoded {
     pub quantizer: u8,
 }
 
+/// The most threads [`default_threads`] gives.
+const MOST_THREADS: usize = 12;
+
+/// How many threads to code on where the host gives no count of its own: as many as the
+/// processors this process may run on (`std::thread::available_parallelism`, which follows its
+/// affinity and a container's quota), at most 12, past which none was gained at
+/// 720 lines (`docs/benchmarks/2026-12-30-av1-cpu-transcode.md`).
+pub fn default_threads() -> Threads {
+    let offered = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    Threads::new(offered.min(MOST_THREADS))
+}
+
 /// Encodes pictures as AV1 key frames, or as inter frames predicting from the reconstruction
 /// of an earlier one ([`crate::Gop`] keeps the order).
 #[derive(Debug, Clone)]
@@ -77,6 +90,8 @@ pub struct Encoder {
     layout: Layout,
     /// The `seq_level_idx` the sequence header claims.
     level: u32,
+    /// What it says of the pictures' samples.
+    signal: Signal,
     /// How many threads a frame is coded on.
     threads: Threads,
     /// How hard the search works.
@@ -148,6 +163,7 @@ impl Encoder {
             forward: Forward::new(),
             tools: Tools::NONE,
             level: obu::level_of(width, height, &layout),
+            signal: Signal::default(),
             layout,
             threads: Threads::ONE,
             preset: Preset::SLOWEST,
@@ -187,6 +203,15 @@ impl Encoder {
         self
     }
 
+    /// The encoder whose sequence headers say `signal` of the pictures; nothing, at first. No
+    /// frame is coded otherwise for it. Refused for what a header has no place for.
+    pub fn with_signal(mut self, signal: Signal) -> Result<Self, Error> {
+        signal.check()?;
+        self.level = self.level.max(signal.least_level.into());
+        self.signal = signal;
+        Ok(self)
+    }
+
     /// The in-loop filters frames use.
     pub fn tools(&self) -> Tools {
         self.tools
@@ -215,14 +240,15 @@ impl Encoder {
         }
     }
 
+    /// The sequence header OBU's payload.
+    fn header(&self) -> Vec<u8> {
+        obu::sequence_header_at(&self.stream(), self.tools, self.level, &self.signal)
+    }
+
     /// The sequence header OBU, as an AV1 configuration record's `configOBUs` carry it.
     pub fn sequence_header(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        obu::obu(
-            kind::SEQUENCE_HEADER,
-            &obu::sequence_header_at(&self.stream(), self.tools, self.level),
-            &mut out,
-        );
+        obu::obu(kind::SEQUENCE_HEADER, &self.header(), &mut out);
         out
     }
 
@@ -235,8 +261,9 @@ impl Encoder {
         let level = self.level as u8;
         // seq_profile 0 and seq_level_idx_0 as the sequence header has it; seq_tier_0 0,
         // high_bitdepth, twelve_bit 0, monochrome 0, chroma_subsampling_x and _y 1,
-        // chroma_sample_position 0 (unknown).
-        let mut out = vec![0x81, level & 0x1f, (high_bitdepth << 6) | 0b1100, 0];
+        // chroma_sample_position.
+        let depth_and_chroma = (high_bitdepth << 6) | 0b1100 | self.signal.chroma_position;
+        let mut out = vec![0x81, level & 0x1f, depth_and_chroma, 0];
         out.extend_from_slice(&self.sequence_header());
         out
     }
@@ -388,7 +415,7 @@ impl Encoder {
 
     /// What `frame` coded in `frame_obus` gives, saving the CDFs `saved`.
     fn coded(&self, mut frame: FrameState, frame_obus: Vec<u8>, saved: Cdfs) -> Coded {
-        let sequence_header = obu::sequence_header_at(&self.stream(), self.tools, self.level);
+        let sequence_header = self.header();
         let mut data = Vec::with_capacity(frame_obus.len() + sequence_header.len() + 8);
         obu::obu(kind::TEMPORAL_DELIMITER, &[], &mut data);
         obu::obu(kind::SEQUENCE_HEADER, &sequence_header, &mut data);
