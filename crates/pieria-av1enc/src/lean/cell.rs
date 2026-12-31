@@ -53,6 +53,9 @@ pub(crate) struct Work<T> {
     near: Vec<T>,
     /// The superblock's reconstruction, by plane: 64 × 64, then twice 32 × 32.
     pub(crate) samples: [Vec<T>; 3],
+    /// The sums of absolute differences the superblocks searched whole were left with, in a
+    /// frame predicted from one other.
+    pub(crate) sad: u64,
 }
 
 impl<T: Sample> Default for Work<T> {
@@ -71,6 +74,7 @@ impl<T: Sample> Default for Work<T> {
             wide: [vec![0; 64 * 64], vec![0; 64 * 64]],
             near: vec![T::default(); 64 * 64],
             samples: square(64),
+            sad: 0,
         }
     }
 }
@@ -248,6 +252,9 @@ impl<T: Sample> Search<'_, '_, T> {
         let source = self.cell.source.from(0, x, y);
         let from = (starts.all(), origin);
         let (mv, sad) = motion::search(reference, source, &spot, from, work, APART_LIMIT);
+        if bsl == 4 {
+            self.cell.work.sad += sad;
+        }
         if bsl > 1 && self.splits(&spot, mv, sad, step) {
             return self.split(r, c, bsl, &Hints::of(&[mv]));
         }

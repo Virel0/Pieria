@@ -98,34 +98,6 @@ impl Grid {
         }
     }
 
-    /// What the square of `n` 4 × 4 blocks at `r`, `c` adds, to put back later.
-    pub(crate) fn save_seconds(&self, r: usize, c: usize, n: usize) -> Vec<Second> {
-        let (rows, cols) = self.square(r, c, n);
-        let mut out = Vec::with_capacity(n * n);
-        for r in rows {
-            for c in cols.clone() {
-                out.push(self.second(r, c));
-            }
-        }
-        out
-    }
-
-    /// Puts back what [`Grid::save_seconds`] took for the same square.
-    pub(crate) fn restore_seconds(&mut self, r: usize, c: usize, n: usize, saved: &[Second]) {
-        let (rows, cols) = self.square(r, c, n);
-        let mut seconds = saved.iter();
-        for r in rows {
-            for c in cols.clone() {
-                if let (Some(&s), Some(d)) = (
-                    seconds.next(),
-                    self.index(r, c).and_then(|i| self.seconds.get_mut(i)),
-                ) {
-                    *d = s;
-                }
-            }
-        }
-    }
-
     /// Copies what `tile` adds from its index `from` on into this grid, `len` entries from
     /// index `start`.
     pub(super) fn merge_seconds(&mut self, tile: &Grid, from: usize, start: usize, len: usize) {

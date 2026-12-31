@@ -1,6 +1,7 @@
 //! What a sequence keeps between its frames coded this way, and how the encoder codes one.
 
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
 
 use pieria_core::Error;
 
@@ -19,7 +20,7 @@ use crate::plane::Plane;
 /// A frame kept to predict from: its reconstruction, its borders filled, and the small
 /// copies of its luma plane.
 #[derive(Debug, Default, Clone)]
-struct Stored<T> {
+pub(crate) struct Stored<T> {
     frame: Frame<T>,
     coarse: Coarse,
     /// How its blocks moved.
@@ -54,10 +55,10 @@ pub(crate) struct Places {
     pub(crate) referred: bool,
     /// What its header says of its place among the others, in a stream with order hints.
     pub(crate) order: Option<Order>,
-    /// The multiplier, as a share of the preset's.
-    pub(crate) weight: f64,
     /// How many pictures before it the first is shown, and how many after it the second.
     pub(crate) spans: (u8, u8),
+    /// How many threads code it.
+    pub(crate) threads: usize,
 }
 
 impl<T: Sample> Clone for Kept<T> {
@@ -73,7 +74,7 @@ impl<T: Sample> Clone for Kept<T> {
 
 impl<T: Sample> Kept<T> {
     /// Takes out the frame at `place`, an empty one if there is none yet.
-    fn take(&mut self, place: usize) -> Stored<T> {
+    pub(crate) fn take(&mut self, place: usize) -> Stored<T> {
         if self.frames.len() <= place {
             self.frames.resize_with(place + 1, Stored::default);
         }
@@ -82,7 +83,7 @@ impl<T: Sample> Kept<T> {
     }
 
     /// Puts `stored` at `place`, which [`Kept::take`] made.
-    fn put(&mut self, place: usize, stored: Stored<T>) {
+    pub(crate) fn put(&mut self, place: usize, stored: Stored<T>) {
         if let Some(slot) = self.frames.get_mut(place) {
             *slot = stored;
         }
@@ -121,12 +122,13 @@ impl<T: Sample> Kept<T> {
         }
         self.put(0, stored);
     }
+}
 
-    /// The `w` × `h` samples that show of `plane` of the frame at `place`, by rows.
-    pub(crate) fn crop(&self, place: usize, plane: usize, (w, h): (usize, usize)) -> Vec<u16> {
+impl<T: Sample> Stored<T> {
+    /// The `w` × `h` samples that show of `plane`, by rows.
+    fn crop(&self, plane: usize, (w, h): (usize, usize)) -> Vec<u16> {
         let mut out = Vec::with_capacity(w * h);
-        let stored = self.frames.get(place);
-        if let Some(p) = stored.and_then(|s| s.frame.planes.get(plane)) {
+        if let Some(p) = self.frame.planes.get(plane) {
             for y in 0..h {
                 let row = p.from(0, y as i64).iter().take(w);
                 out.extend(row.map(|&s| Into::<u16>::into(s)));
@@ -136,8 +138,9 @@ impl<T: Sample> Kept<T> {
     }
 }
 
-/// A frame coded this way: its OBUs, the CDFs it saves, and its quantizer.
-pub(crate) type Placed = (Vec<u8>, Cdfs, u8);
+/// A frame coded this way: its OBUs, the CDFs it saves, its quantizer, and the sum of
+/// absolute differences its superblocks' searches were left with.
+pub(crate) type Placed = (Vec<u8>, Cdfs, u8, u64);
 
 impl Encoder {
     /// Whether the encoder codes inter frames in planes of the samples' own size
@@ -156,17 +159,21 @@ impl Encoder {
         kept: &mut Kept<T>,
         cdfs: Option<&Cdfs>,
         quantizer: u8,
-    ) -> Result<(Encoded, Cdfs), Error> {
+    ) -> Result<(Encoded, Cdfs, u64), Error> {
         let places = Places {
             last: kept.at,
             back: None,
             into: kept.at ^ 1,
             referred: true,
             order: None,
-            weight: 1.0,
             spans: (1, 0),
+            threads: self.threads.get(),
         };
-        let (obus, saved, qindex) = self.encode_placed(picture, kept, cdfs, quantizer, &places)?;
+        let mut room = kept.take(places.into);
+        let coded = self.encode_placed(picture, (kept, &mut room), cdfs, quantizer, &places);
+        let reconstruction = self.cropped(&room);
+        kept.put(places.into, room);
+        let (obus, saved, qindex, sad) = coded?;
         kept.at = places.into;
         let sequence_header = self.header();
         let mut data = Vec::with_capacity(obus.len() + sequence_header.len() + 8);
@@ -175,29 +182,29 @@ impl Encoder {
         data.extend_from_slice(&obus);
         let encoded = Encoded {
             data,
-            reconstruction: self.cropped(kept, places.into),
+            reconstruction,
             quantizer: qindex,
         };
-        Ok((encoded, saved))
+        Ok((encoded, saved, sad))
     }
 
-    /// The reconstruction of the frame at `place` of `kept` as [`Encoded`] gives it: empty
-    /// unless the encoder was asked for it.
-    pub(crate) fn cropped<T: Sample>(&self, kept: &Kept<T>, place: usize) -> [Vec<u16>; 3] {
+    /// The reconstruction `stored` holds as [`Encoded`] gives it: empty unless the encoder
+    /// was asked for it.
+    pub(crate) fn cropped<T: Sample>(&self, stored: &Stored<T>) -> [Vec<u16>; 3] {
         let frame = self.bare_frame(1);
         std::array::from_fn(|plane| match self.reconstruction {
-            true => kept.crop(place, plane, frame.visible(plane)),
+            true => stored.crop(plane, frame.visible(plane)),
             false => Vec::new(),
         })
     }
 
     /// Encodes `picture` as an inter frame predicting from the frames of `kept` that
-    /// `places` names, into the place it names, starting from `cdfs` if they carry, at
+    /// `places` names, into `room`, taken out of the place it names, starting from `cdfs` if they carry, at
     /// `quantizer` or coarser ones until it fits.
     pub(crate) fn encode_placed<T: Sample>(
         &self,
         picture: &Picture<'_>,
-        kept: &mut Kept<T>,
+        (kept, room): (&Kept<T>, &mut Stored<T>),
         cdfs: Option<&Cdfs>,
         quantizer: u8,
         places: &Places,
@@ -206,7 +213,7 @@ impl Encoder {
         let mut qindex = quantizer.max(1);
         loop {
             let at = (qindex, true);
-            if let Some(coded) = self.lean_attempt(picture, kept, cdfs, at, places)? {
+            if let Some(coded) = self.lean_attempt(picture, (kept, room), cdfs, at, places)? {
                 return Ok(coded);
             }
             if qindex == u8::MAX {
@@ -214,7 +221,7 @@ impl Encoder {
             }
             qindex = qindex.saturating_add((qindex / 2).max(32));
         }
-        self.lean_attempt(picture, kept, cdfs, (u8::MAX, false), places)?
+        self.lean_attempt(picture, (kept, room), cdfs, (u8::MAX, false), places)?
             .ok_or(Error::Invalid {
                 at: 0,
                 what: "AV1 encoder: a frame without coefficients past its byte bound",
@@ -226,7 +233,7 @@ impl Encoder {
     fn lean_attempt<T: Sample>(
         &self,
         picture: &Picture<'_>,
-        kept: &mut Kept<T>,
+        (kept, room): (&Kept<T>, &mut Stored<T>),
         saved: Option<&Cdfs>,
         (qindex, coefficients): (u8, bool),
         places: &Places,
@@ -240,7 +247,6 @@ impl Encoder {
         let mut filters = self.known_filters(&frame);
         filters.order = places.order;
         let (width, rows) = frame.padded();
-        let mut room = kept.take(places.into);
         if !room.frame.is(width, rows) {
             room.frame = Frame::new(width, rows);
         }
@@ -270,12 +276,16 @@ impl Encoder {
                 coarse: &stored.coarse,
             }),
             bare: !places.referred && !self.reconstruction,
-            weight: places.weight,
             moves: Moves {
-                fields: [back.map(|stored| &stored.field), Some(&last.field)],
+                // Frames coded each from the one before start as they always did.
+                fields: match places.order {
+                    Some(_) => [back.map(|stored| &stored.field), Some(&last.field)],
+                    None => [None, None],
+                },
                 spans: places.spans,
             },
             leaf: !places.referred,
+            sad: AtomicU64::new(0),
             forward: &self.forward,
             coefficients,
             effort: self.preset.effort(),
@@ -287,19 +297,23 @@ impl Encoder {
                 bound: self.bound(),
                 inter: true,
                 carried: saved.is_some(),
-                threads: self.threads.get(),
+                threads: places.threads.max(1),
             },
             works: &kept.works,
             windows: &kept.windows,
         };
         let written = lean.run(&mut room.frame, &mut room.coarse, &mut room.field);
-        let Lean { source, coding, .. } = lean;
+        let Lean {
+            source,
+            coding,
+            sad,
+            ..
+        } = lean;
         source.finish();
         let assembled = written.and_then(|w| Ok(coding.assemble(w.ok_or(Error::Thread)?)));
-        kept.put(places.into, room);
         let Some((obus, saved)) = assembled? else {
             return Ok(None);
         };
-        Ok(Some((obus, saved, qindex)))
+        Ok(Some((obus, saved, qindex, sad.into_inner())))
     }
 }

@@ -168,7 +168,20 @@ impl Gop {
 
     /// Encodes the next picture: a key frame at the start of each interval, else an inter
     /// frame. A picture that fails to code changes nothing, so the next one takes its place.
+    /// A sequence that codes its pictures in groups ([`Gop::with_between`]) takes them
+    /// through [`Gop::push`] and refuses them here.
     pub fn encode(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        if self.encoder.ordered {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: pictures coded in groups are pushed",
+            });
+        }
+        self.encode_one(picture)
+    }
+
+    /// [`Gop::encode`], for a sequence with groups its key frames.
+    pub(crate) fn encode_one(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
         if self.fresh && self.since_key < self.key_interval {
             return self.encode_lean(picture);
         }
@@ -243,7 +256,7 @@ impl Gop {
             }
             None => encoder.settings().quantizer,
         };
-        let (coded, cdfs) = match self.lean.as_mut() {
+        let (coded, cdfs, _) = match self.lean.as_mut() {
             Some(Lean::Eight(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
             Some(Lean::Ten(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
             None => {
@@ -298,7 +311,6 @@ fn sized(
     Ok(coded)
 }
 
-mod ahead;
 mod between;
 
 #[cfg(test)]

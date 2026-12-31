@@ -6,7 +6,7 @@
 mod bridge;
 mod kept;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
@@ -64,13 +64,13 @@ pub(super) struct Lean<'a, T> {
     /// Whether the reconstruction is of no use once the frame is coded: no frame predicts
     /// from it and no one asked for it, so the in-loop filters aren't run on it.
     pub(super) bare: bool,
-    /// The multiplier, as a share of the preset's.
-    pub(super) weight: f64,
     /// What its blocks may start from.
     pub(super) moves: Moves<'a>,
     /// Whether nothing predicts from the frame, so that what it leaves out is not carried
     /// on.
     pub(super) leaf: bool,
+    /// The sum of what the superblocks' searches were left with ([`Work`]'s).
+    pub(super) sad: AtomicU64,
     /// The transforms, for the blocks tried again.
     pub(super) forward: &'a Forward,
     pub(super) coefficients: bool,
@@ -126,7 +126,7 @@ impl<T: Sample> Lean<'_, T> {
         let parts = filters.as_ref().map_or(1, Filtering::parts);
         let plan = Plan::new(&rects, lanes, size.0).parts(parts);
         let quantizer = crate::quant::Quantizer::new(frame.bit_depth, frame.qindex);
-        let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA * self.weight;
+        let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA;
         let Some(quick) = self.forward.quicker() else {
             return Ok(None);
         };
@@ -192,6 +192,8 @@ impl<T: Sample> Jobs for Hand<'_, T> {
         for (t, k, c) in batch.iter().flatten().copied() {
             self.search((t, k, c), &mut work)?;
         }
+        let sad = std::mem::take(&mut work.sad);
+        self.lean.sad.fetch_add(sad, Ordering::Relaxed);
         self.lean.works.lock().ok()?.push(work);
         Some(())
     }
@@ -277,7 +279,7 @@ impl<T: Sample> Hand<'_, T> {
             (r * 4 + 32).min(frame.height - 1),
         );
         let moved = lean.moves.towards(centre);
-        let scouted = !lean.leaf || moved.is_none() || crate::lean::knob("SC", 0) == 1;
+        let scouted = !lean.leaf || moved.is_none();
         let mut starts = match scouted {
             true => beside(|i, j| self.scout(i, j), self.size, (r / SB4, c / SB4)),
             false => Vec::new(),
@@ -307,17 +309,7 @@ impl<T: Sample> Hand<'_, T> {
             moves: lean.moves,
             coefficients: lean.coefficients,
             bounds: match lean.leaf {
-                true => {
-                    let k = |name, default| crate::lean::knob(name, default) as u64;
-                    crate::preset::Bounds {
-                        whole_64: k("W64", 8),
-                        whole: k("WH", 1),
-                        well: k("WELL", 6),
-                        enough: k("EN", 8),
-                        early: k("EARLY", 4),
-                        retry: k("RETRY", 3),
-                    }
-                }
+                true => lean.effort.bounds_between(),
                 false => lean.effort.bounds(),
             },
             work,

@@ -213,9 +213,8 @@ impl<T: Sample> Search<'_, '_, T> {
         let rate = self.cell.tools.lambda.sqrt();
         let sads = self.trio(spot, pair);
         let mut best = best;
-        let both = crate::lean::knob("BOTH", 1) == 1;
         for (refs, sad) in [Refs::Last, Refs::Back, Refs::Both].into_iter().zip(sads) {
-            if sad == u64::MAX || (refs == Refs::Both && !both) {
+            if sad == u64::MAX {
                 continue;
             }
             let bits = bits_of(refs, pair, nearest);

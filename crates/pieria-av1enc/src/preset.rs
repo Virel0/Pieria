@@ -152,6 +152,19 @@ impl Effort {
         }
     }
 
+    /// [`Effort::bounds`] for a frame between two others that nothing predicts from: what
+    /// it leaves out goes no further, so a 64 × 64 square is coded whole within a twelfth
+    /// of the step a sample, a block goes without its transform tried within an eighth,
+    /// and one is tried again as an intra block past three steps.
+    pub(crate) fn bounds_between(&self) -> Bounds {
+        Bounds {
+            whole_64: 12,
+            well: 8,
+            retry: 3,
+            ..self.bounds()
+        }
+    }
+
     /// `count` of `0..total`, spread evenly (all of them if `count` is `total`).
     pub(crate) fn spread(count: usize, total: usize) -> impl Iterator<Item = usize> {
         let count = count.min(total);

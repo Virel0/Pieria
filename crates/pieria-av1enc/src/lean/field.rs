@@ -72,3 +72,42 @@ impl Field {
         Some([scaled(i32::from(past)), scaled(-i32::from(future))])
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Field;
+    use crate::frame::{Block, Grid, Inter, Refs, Second};
+
+    #[test]
+    fn a_block_moves_between_nearer_frames_by_its_share_of_the_way() {
+        let mut grid = Grid::new(8, 8);
+        let block = |r, c, mv, refs| Block {
+            r,
+            c,
+            bsl: 1,
+            inter: Some(Inter {
+                mv,
+                ..Inter::default()
+            }),
+            second: Second {
+                refs,
+                ..Second::default()
+            },
+            ..Block::default()
+        };
+        grid.store(&block(0, 0, [16, -40], Refs::Last));
+        grid.store(&block(0, 2, [16, -40], Refs::Back));
+        let mut field = Field::default();
+        field.clear(8, 8);
+        // The frame predicts from one 4 pictures before it and one 2 after.
+        field.take(&grid, (0, 8), (0, 8), (4, 2));
+        // A frame a picture after one reference and a picture before the other: a quarter
+        // of the way back, and as far the other way.
+        assert_eq!(field.towards((3, 3), (1, 1)), Some([[4, -10], [-4, 10]]));
+        // A vector into the frame after points the other way, over 2 pictures.
+        assert_eq!(field.towards((8, 0), (1, 1)), Some([[-8, 20], [8, -20]]));
+        // A block that was not an inter block says nothing, nor does one outside.
+        assert_eq!(field.towards((20, 20), (1, 1)), None);
+        assert_eq!(field.towards((400, 0), (1, 1)), None);
+    }
+}

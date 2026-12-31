@@ -214,6 +214,12 @@ impl Controller {
         }
     }
 
+    /// Counts `bits` more than frames were counted with, or fewer if negative, where they
+    /// were counted before all were coded.
+    pub(crate) fn owe(&mut self, bits: f64) {
+        self.buffer += bits;
+    }
+
     /// Counts a frame, a key frame if `key`, coded at `quantizer` in `bits`, against its
     /// share.
     pub(crate) fn spend(&mut self, key: bool, interval: u32, quantizer: u8, bits: f64) {
