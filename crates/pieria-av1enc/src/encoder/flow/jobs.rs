@@ -81,7 +81,8 @@ pub(super) trait Jobs: Sync {
     fn again(&self, t: usize, k: usize) -> Option<()>;
     /// The symbols of tile `t`'s row `k`.
     fn find(&self, t: usize, k: usize) -> Option<Tokens>;
-    /// Filters the frame's superblock row `k`.
+    /// Filters the frame's superblock row `k`, or does the job numbered `k` of the rows'
+    /// filtering where the plan has a row's in several.
     fn filter(&self, k: usize) -> Option<()>;
 }
 

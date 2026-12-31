@@ -8,7 +8,7 @@ use super::motion::{self, Tried};
 use super::planes::Frame;
 use super::predict::Passes;
 use super::sample::Sample;
-use super::source::Row;
+use super::source::Square;
 use super::trial::{Room, Tools};
 use crate::coarse::{Coarse, means_of};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Grid, Mv, Node, SB4, TileRect, inter_mode};
@@ -107,8 +107,8 @@ pub(crate) struct Cell<'a, T> {
     pub(crate) dims: Dims,
     /// The tile the superblock lies in.
     pub(crate) tile: TileRect,
-    /// The picture's superblock row.
-    pub(crate) source: &'a Row<T>,
+    /// The picture's superblock.
+    pub(crate) source: &'a Square<T>,
     /// The frame before.
     pub(crate) reference: &'a Frame<T>,
     /// The small copies of its luma plane.

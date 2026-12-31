@@ -74,6 +74,27 @@ fn plain(encoder: &Encoder, pictures: &[[Vec<u16>; 3]]) -> Vec<Encoded> {
     out
 }
 
+/// A frame's size, depth and quantizer, its tools, its threads and its tiling.
+type Case = (u32, u32, u8, u8, Tools, usize, Option<Tiling>);
+
+/// Frames narrow and wide, of 8 and 10 bits, with and without filters and tiles.
+fn cases(carry: &Tiling) -> Vec<Case> {
+    let filtered = |cdef: bool| Tools {
+        deblock: true,
+        cdef,
+        restoration: false,
+    };
+    vec![
+        (200, 136, 8, 100, filtered(true), 3, Some(carry.clone())),
+        (136, 72, 10, 120, Tools::NONE, 1, None),
+        // Wide enough for a row's filters to go in two parts, and in three.
+        (840, 100, 8, 90, filtered(true), 3, None),
+        (1160, 70, 10, 110, filtered(true), 5, Some(carry.clone())),
+        (131, 77, 8, 60, filtered(false), 2, None),
+        (264, 200, 10, 90, filtered(true), 4, Some(carry.clone())),
+    ]
+}
+
 #[test]
 fn frames_in_planes_of_their_own_samples_are_those_of_the_flow_in_16_bits() {
     let carry = Tiling {
@@ -84,48 +105,7 @@ fn frames_in_planes_of_their_own_samples_are_those_of_the_flow_in_16_bits() {
         groups: 1,
         carry_cdfs: true,
     };
-    let cases = [
-        (
-            200,
-            136,
-            8,
-            100,
-            Tools {
-                deblock: true,
-                cdef: true,
-                restoration: false,
-            },
-            3,
-            Some(carry.clone()),
-        ),
-        (136, 72, 10, 120, Tools::NONE, 1, None),
-        (
-            131,
-            77,
-            8,
-            60,
-            Tools {
-                deblock: true,
-                cdef: false,
-                restoration: false,
-            },
-            2,
-            None,
-        ),
-        (
-            264,
-            200,
-            10,
-            90,
-            Tools {
-                deblock: true,
-                cdef: true,
-                restoration: false,
-            },
-            4,
-            Some(carry.clone()),
-        ),
-    ];
+    let cases = cases(&carry);
     for (w, h, depth, quantizer, tools, threads, tiling) in cases {
         let settings = Settings {
             width: w,
@@ -134,7 +114,8 @@ fn frames_in_planes_of_their_own_samples_are_those_of_the_flow_in_16_bits() {
             quantizer,
         };
         let tiling = tiling.unwrap_or_default();
-        let pictures = pictures(w as usize, h as usize, depth, 5);
+        let count = if w > 500 { 3 } else { 5 };
+        let pictures = pictures(w as usize, h as usize, depth, count);
         let encoder = Encoder::tiled(settings, &tiling, &Limits::default())
             .unwrap()
             .with_tools(tools)
@@ -163,6 +144,40 @@ fn frames_in_planes_of_their_own_samples_are_those_of_the_flow_in_16_bits() {
             coded += got.data.len();
         }
         // Blocks with residuals, and not a stream of nothing.
-        assert!(coded > 5 * 200, "{coded} bytes");
+        assert!(coded > count * 200, "{coded} bytes");
+    }
+}
+
+#[test]
+fn a_grid_takes_of_another_the_blocks_both_hold() {
+    use crate::frame::{Block, Grid, TileRect};
+    // A superblock's blocks into a part of the frame that holds its last two columns
+    // alone, and into one that holds its first two: no entry past either's rows.
+    let rect = |rows: (usize, usize), cols: (usize, usize)| TileRect {
+        row_start: rows.0,
+        row_end: rows.1,
+        col_start: cols.0,
+        col_end: cols.1,
+    };
+    let mut cell = Grid::of_tile(64, 32, rect((0, 16), (16, 32)));
+    for (r, c) in [(0, 16), (0, 30), (2, 30), (14, 16)] {
+        cell.store(&Block {
+            r,
+            c,
+            bsl: 1,
+            y_mode: 7,
+            ..Block::default()
+        });
+    }
+    for cols in [(30, 48), (0, 18), (16, 32), (20, 24), (32, 40)] {
+        let mut part = Grid::of_tile(64, 32, rect((0, 18), cols));
+        part.merge(&cell, 0);
+        for r in 0..18 {
+            for c in cols.0..cols.1 {
+                let held = (16..32).contains(&c) && r < 16;
+                let want = if held { cell.y_mode(r, c) } else { 0 };
+                assert_eq!(part.y_mode(r, c), want, "{cols:?} at {r}, {c}");
+            }
+        }
     }
 }

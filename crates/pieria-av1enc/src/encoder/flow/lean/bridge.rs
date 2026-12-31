@@ -163,21 +163,41 @@ impl<T: Sample> Hand<'_, T> {
     }
 }
 
-/// How many 4 × 4 luma rows past a superblock row are deblocked with it.
+/// How many 4 × 4 luma rows and columns past its own a part of a superblock row is
+/// deblocked with.
 const PAST: usize = 2;
 
-/// The filters of a frame, by superblock rows filtered in any order: `super::super::filter`'s,
-/// from and into planes of the samples' own size.
-/// A window a row is deblocked in, and room for its samples in their own size.
-pub(crate) type Window<T> = (Plane, Vec<T>);
+/// How many superblocks a part of a row holds at least, and the most parts a row is
+/// filtered in.
+const SUPERBLOCKS: usize = 6;
+const PARTS: usize = 4;
 
+/// A window a part of a row is deblocked in, and room for its samples in their own size
+/// and for the blocks CDEF makes of them.
+pub(crate) type Window<T> = (Plane, Vec<T>, Vec<T>);
+
+/// A superblock row of a plane before the filters, as much as its other parts and the
+/// rows beside it read: its first and last rows, and the columns either side of where two
+/// of its parts meet.
+pub(super) struct Unfiltered {
+    ends: [Plane; 2],
+    sides: Vec<Plane>,
+}
+
+/// The filters of a frame, by parts of superblock rows filtered in any order:
+/// `super::super::filter`'s, from and into planes of the samples' own size, each row in up
+/// to [`PARTS`] parts of its columns, so that a frame's last rows are shared among the
+/// threads. A part is deblocked in a window copied from the frame with [`PAST`] 4 × 4
+/// columns more either side, as a row is with as many rows above and below: of the
+/// vertical edges further out, the nearest lies 8 luma samples from the part, where only
+/// blocks of 8 × 8 have one, and changes 3 samples each side of it, none of which the
+/// part's own edges or its CDEF read.
 pub(super) struct Filtering<'a, T> {
     area: Area,
     lf: LoopFilter,
     /// CDEF's strengths and the blocks' sets, if the frame uses it: luma's alone.
     cdef: Option<&'a (Cdef, Choices)>,
-    /// Windows no thread is using: one a row is deblocked in, and room for its samples in
-    /// their own size, which CDEF reads.
+    /// Windows no thread is using.
     windows: &'a Mutex<Vec<Window<T>>>,
 }
 
@@ -197,113 +217,218 @@ impl<'a, T: Sample> Filtering<'a, T> {
         })
     }
 
-    /// The part of the frame whose blocks row `k`'s filters read.
-    pub(super) fn reads(&self, k: usize) -> TileRect {
+    /// How many parts a row is filtered in.
+    pub(super) fn parts(&self) -> usize {
+        let across = self.area.mi_cols.div_ceil(SB4);
+        (across / SUPERBLOCKS).clamp(1, PARTS)
+    }
+
+    /// The superblock columns of a row's part numbered `part`.
+    fn columns(&self, part: usize) -> Range<usize> {
+        let (across, parts) = (self.area.mi_cols.div_ceil(SB4), self.parts());
+        part * across / parts..(part + 1) * across / parts
+    }
+
+    /// The part of the frame whose blocks the filters of row `k`'s part `part` read.
+    pub(super) fn reads(&self, k: usize, part: usize) -> TileRect {
+        let columns = self.columns(part);
         TileRect {
             row_start: (k * SB4).saturating_sub(PAST),
             row_end: ((k + 1) * SB4 + PAST).min(self.area.mi_rows),
-            col_start: 0,
-            col_end: self.area.mi_cols,
+            col_start: (columns.start * SB4).saturating_sub(PAST),
+            col_end: (columns.end * SB4 + PAST).min(self.area.mi_cols),
         }
     }
 
-    /// Filters row `k` of `frame` once: it and the rows beside it hold their last samples
-    /// before the filters, and `grid` their blocks ([`Self::reads`]).
-    pub(super) fn filter(&self, k: usize, grid: &Grid, frame: &[Strip<'_, T>]) -> Option<()> {
-        let mut windows = self.windows.lock().ok()?.pop().unwrap_or_default();
+    /// Filters the part numbered `part` of row `k` of `frame` once: the row and those
+    /// beside it hold their last samples before the filters, and `grid` their blocks
+    /// ([`Self::reads`]).
+    pub(super) fn filter(
+        &self,
+        (k, part): (usize, usize),
+        grid: &Grid,
+        frame: &[Strip<'_, T>],
+    ) -> Option<()> {
+        let mut window = self.windows.lock().ok()?.pop().unwrap_or_default();
         for plane in 0..3 {
-            self.plane((plane, k), grid, frame, &mut windows)?;
+            self.plane((plane, k, part), grid, frame, &mut window)?;
         }
-        self.windows.lock().ok()?.push(windows);
+        self.windows.lock().ok()?.push(window);
         Some(())
     }
 
-    /// The samples of `rows` of `plane` that `strip` holds, from before the filters, into
-    /// `window`.
-    fn unfiltered(
+    /// What the other parts of superblock row `k` of `plane` and the rows beside it read
+    /// of it from before the filters, kept from before its first part is filtered.
+    fn kept<'s>(&self, strip: &'s Strip<'_, T>, plane: usize, k: usize) -> Option<&'s Unfiltered> {
+        let edges = strip.edges.get(plane)?;
+        if let Some(kept) = edges.get() {
+            return Some(kept);
+        }
+        let sub = plane.min(1);
+        let (tall, past) = (64 >> sub, (PAST * 4) >> sub);
+        let across = (self.area.mi_cols.div_ceil(SB4) * 64) >> sub;
+        let top = k * tall;
+        let bands = strip.bands.read().ok()?;
+        let band = bands.get(plane)?;
+        let cut = |(x, y): (usize, usize), (w, h): (usize, usize)| {
+            let mut plane = Plane::window(x, y, w, h);
+            widen(band, &mut plane, (x, w), y..y + h);
+            plane
+        };
+        let ends = [(0, top), (0, top + tall - past)].map(|at| cut(at, (across, past)));
+        let meets = (1..self.parts()).map(|part| (self.columns(part).start * 64) >> sub);
+        let sides = meets
+            .map(|x| cut((x - past, top), (2 * past, tall)))
+            .collect();
+        drop(bands);
+        // No part of the row puts its samples into the frame before this is set, by its
+        // own job or another's, so whichever was made first holds the samples from before.
+        let _ = edges.set(Unfiltered { ends, sides });
+        edges.get()
+    }
+
+    /// The samples of `rows` and of the columns `across` of `plane` that the strip beside
+    /// the one in hand holds, from before the filters, into `window`.
+    fn beside(
         strip: &Strip<'_, T>,
         plane: usize,
         window: &mut Plane,
-        rows: Range<usize>,
+        (rows, across): (Range<usize>, (usize, usize)),
     ) -> Option<()> {
         let edges = strip.edges.get(plane)?;
-        let across = (0, window.width());
         if edges.get().is_none() {
             let bands = strip.bands.read().ok()?;
-            // Whoever filters the strip sets `edges` before it asks to write its bands,
-            // which it can't while this reads: with none there, the samples are the old ones.
+            // Whoever filters a part of the strip sets `edges` before it asks to write its
+            // bands, which it can't while this reads: with none there, the samples are
+            // the old ones.
             if edges.get().is_none() {
                 widen(bands.get(plane)?, window, across, rows);
                 return Some(());
             }
         }
-        for edge in edges.get()? {
-            for y in rows.clone() {
-                let line = edge.row(0, y, across.1);
-                window.row_mut(0, y, line.len()).copy_from_slice(line);
-            }
+        for end in &edges.get()?.ends {
+            copy(end, window, across, rows.clone());
         }
         Some(())
     }
 
-    /// Filters superblock row `k` of `plane`, working in `windows`.
+    /// Deblocks the part numbered `part` of superblock row `k` of `plane` in a window, a
+    /// copy of it and of what its edges read around it, then puts its samples into the
+    /// frame: luma's as CDEF makes them, if the frame has it.
     fn plane(
         &self,
-        (plane, k): (usize, usize),
+        (plane, k, part): (usize, usize, usize),
         grid: &Grid,
         frame: &[Strip<'_, T>],
-        (window, room): &mut Window<T>,
+        (window, room, made): &mut Window<T>,
     ) -> Option<()> {
         let (area, lf) = (self.area, self.lf);
         let (first, sub) = (k * SB4, plane.min(1));
         let samples = |rows: Range<usize>| (rows.start * 4) >> sub..(rows.end * 4) >> sub;
         // To the end of the superblocks, which may lie past the frame's last block row.
         let (top, end) = (first.saturating_sub(PAST), first + SB4);
-        let tall = 64 >> sub;
+        let (tall, past) = (64 >> sub, (PAST * 4) >> sub);
         let rows = samples(top..end + PAST);
         let rows = rows.start..rows.end.min(frame.len() * tall);
         let across = (area.mi_cols.div_ceil(SB4) * 64) >> sub;
-        window.reset(rows.start, across, rows.len());
-        let beside = frame.iter().enumerate().take(k + 2);
-        for (j, strip) in beside.skip(k.saturating_sub(1)) {
-            let held = (j * tall).max(rows.start)..((j + 1) * tall).min(rows.end);
-            Self::unfiltered(strip, plane, window, held)?;
-        }
+        let columns = self.columns(part);
+        // The part's own columns, and those with the ones its edges read.
+        let own = (columns.start * 64) >> sub..(columns.end * 64) >> sub;
+        let held = own.start.saturating_sub(past)..(own.end + past).min(across);
+        window.reset((held.start, rows.start), held.len(), rows.len());
         let strip = frame.get(k)?;
-        let edge = |rows| window.part(samples(rows));
-        // Set once: a row is filtered once.
-        let _ = strip
-            .edges
-            .get(plane)?
-            .set([edge(first..first + PAST), edge(end - PAST..end)]);
+        let kept = self.kept(strip, plane, k)?;
+        let beside = frame.iter().enumerate().take(k + 2);
+        for (j, other) in beside.skip(k.saturating_sub(1)) {
+            let rows = (j * tall).max(rows.start)..((j + 1) * tall).min(rows.end);
+            if j != k {
+                Self::beside(other, plane, window, (rows, (held.start, held.len())))?;
+                continue;
+            }
+            // Its own columns as the frame holds them, no part having changed them, and
+            // those beside them from before any part did.
+            let bands = strip.bands.read().ok()?;
+            widen(
+                bands.get(plane)?,
+                window,
+                (own.start, own.len()),
+                rows.clone(),
+            );
+            drop(bands);
+            let before = part.checked_sub(1).and_then(|side| kept.sides.get(side));
+            if let Some(side) = before {
+                copy(
+                    side,
+                    window,
+                    (held.start, own.start - held.start),
+                    rows.clone(),
+                );
+            }
+            if let Some(side) = kept.sides.get(part) {
+                copy(side, window, (own.end, held.end - own.end), rows.clone());
+            }
+        }
         if lf.level[0] != 0 || lf.level[1] != 0 {
-            let all = 0..area.mi_cols;
+            let (c0, c1) = (columns.start * SB4, (columns.end * SB4).min(area.mi_cols));
+            // The vertical edges from the part's first to the one past its last.
+            let edges = c0..(c1 + 1).min(area.mi_cols);
             let rows = top..(end + PAST).min(area.mi_rows);
-            filter_part(window, plane, 0, grid, area, lf, (rows, all.clone()));
-            // The horizontal edges from the row's top to its bottom, both among them.
+            filter_part(window, plane, 0, grid, area, lf, (rows, edges));
+            // The horizontal edges from the row's top to its bottom, both among them, over
+            // the part's columns and those beside them that its CDEF reads.
+            let all = c0.saturating_sub(PAST)..(c1 + PAST).min(area.mi_cols);
             let rows = first..(end + 1).min(area.mi_rows);
             filter_part(window, plane, 1, grid, area, lf, (rows, all));
         }
-        let own = samples(first..end);
-        let mut bands = strip.bands.write().ok()?;
-        let band = bands.get_mut(plane)?;
+        // The last part takes what lies past the frame's last block with it.
+        let across = (own.start, own.len());
+        let rows = samples(first..end);
         let (Some((cdef, choices)), 0) = (self.cdef, plane) else {
-            narrow(window, band, (0, across), own);
+            narrow(
+                window,
+                strip.bands.write().ok()?.get_mut(plane)?,
+                across,
+                rows,
+            );
             return Some(());
         };
-        // The row's samples as they are deblocked, then its blocks as CDEF makes them.
+        // The part's samples as they are deblocked, then its blocks as CDEF makes them.
         let (wide, stride, top) = window.rows_from();
         let input = Deblocked {
             rows: (T::held(wide, room), stride),
             top,
+            left: held.start,
         };
-        for y in own {
-            let line = input.from(0, y).get(..across)?;
-            band.rest_mut(0, y as i64)
-                .get_mut(..across)?
-                .copy_from_slice(line);
+        made.clear();
+        for y in rows.clone() {
+            made.extend_from_slice(input.from(own.start, y).get(..own.len())?);
         }
-        filter_row(&input, band, first, grid, area, (cdef, choices));
+        let at = (first, columns.start * SB4..columns.end * SB4);
+        filter_row(&input, at, grid, area, (cdef, choices), |(x, y), block| {
+            let from = (y - rows.start) * own.len() + (x - own.start);
+            let lines = made
+                .get_mut(from..)
+                .unwrap_or(&mut [])
+                .chunks_mut(own.len());
+            for (line, row) in lines.zip(block) {
+                if let Some(line) = line.first_chunk_mut::<8>() {
+                    *line = *row;
+                }
+            }
+        });
+        let mut bands = strip.bands.write().ok()?;
+        bands
+            .get_mut(plane)?
+            .put((own.start, rows.start), (own.len(), rows.len()), made);
         Some(())
+    }
+}
+
+/// Copies into `window` the samples of the columns from `x` on, `w` of them, of those of
+/// `rows` that `from` holds: it holds those columns of each row it holds.
+fn copy(from: &Plane, window: &mut Plane, (x, w): (usize, usize), rows: Range<usize>) {
+    for y in rows {
+        let line = from.row(x, y, w);
+        window.row_mut(x, y, line.len()).copy_from_slice(line);
     }
 }

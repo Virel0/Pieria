@@ -4,7 +4,6 @@
 //! through the kernel of its samples' size; one at the frame's edge is gathered in 16
 //! bits with its neighbours, those outside the frame marked, as `crate::cdef` gathers it.
 
-use super::planes::Band;
 use super::sample::{Rows, Sample};
 use crate::cdef::{Cdef, Choices, Filter, direction_of, luma_strengths, skipped, taps};
 use crate::deblock::Area;
@@ -15,36 +14,41 @@ use crate::simd;
 /// reads: the samples from row `top` of the plane on.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Deblocked<'a, T> {
-    /// The samples, by rows from column 0.
+    /// The samples, by rows from column `left`.
     pub(crate) rows: Rows<'a, T>,
     /// The first row held.
     pub(crate) top: usize,
+    /// The first column held.
+    pub(crate) left: usize,
 }
 
 impl<'a, T: Sample> Deblocked<'a, T> {
-    /// The samples from column `x` of row `y` on; none above the first row held.
+    /// The samples from column `x` of row `y` on; none above or left of the first held.
     #[inline]
     pub(crate) fn from(&self, x: usize, y: usize) -> &'a [T] {
         let (samples, stride) = self.rows;
-        let at = y.checked_sub(self.top).map(|i| i * stride + x);
+        let at = y.checked_sub(self.top).zip(x.checked_sub(self.left));
+        let at = at.filter(|(_, j)| *j < stride).map(|(i, j)| i * stride + j);
         at.and_then(|at| samples.get(at..)).unwrap_or(&[])
     }
 }
 
-/// Filters the luma blocks of the superblock row at 4 × 4 block row `first` from `input`
-/// into `band`, which holds the row's samples as they are in `input`.
+/// Filters the luma blocks of the superblock row at 4 × 4 block row `first`, at the 4 × 4
+/// block columns `columns`, from `input`, which holds them and the two samples around them
+/// that the frame has: each block that is filtered is handed to `put` with the column and
+/// row of its first sample.
 pub(crate) fn filter_row<T: Sample>(
     input: &Deblocked<'_, T>,
-    band: &mut Band<'_, T>,
-    first: usize,
+    (first, columns): (usize, std::ops::Range<usize>),
     grid: &Grid,
     area: Area,
     (cdef, choices): (&Cdef, &Choices),
+    mut put: impl FnMut((usize, usize), &[[T; 8]; 8]),
 ) {
     let (w, h) = (area.mi_cols * 4, area.mi_rows * 4);
     let depth = T::DEPTH;
     for r in (first..(first + SB4).min(area.mi_rows)).step_by(2) {
-        for c in (0..area.mi_cols).step_by(2) {
+        for c in (columns.start..columns.end.min(area.mi_cols)).step_by(2) {
             let Ok(idx) = usize::try_from(choices.at(r, c)) else {
                 continue;
             };
@@ -71,7 +75,7 @@ pub(crate) fn filter_row<T: Sample>(
                 false => edged(input, (x0, y0), (w, h), f, &mut made),
             };
             if done {
-                band.put_eight((x0, y0), &made);
+                put((x0, y0), &made);
             }
         }
     }

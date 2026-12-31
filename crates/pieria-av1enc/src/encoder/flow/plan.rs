@@ -56,8 +56,11 @@ pub(super) struct Plan {
     /// The symbols of the tiles' rows.
     pub(super) writing: Shared,
     /// For each superblock row to filter, until it is handed out: how many tiles' rows not
-    /// tried again yet it lies in or beside.
+    /// tried again yet it lies in or beside. With a row's filtering in several jobs
+    /// ([`Plan::parts`]), each of them, a row's after another's.
     filters: Vec<Option<usize>>,
+    /// How many jobs a row's filtering is.
+    parts: usize,
     /// How many threads wait for a job.
     pub(super) waiting: usize,
 }
@@ -99,16 +102,28 @@ impl Plan {
                 failed: false,
             },
             filters: vec![Some(0); filters],
+            parts: 1,
             waiting: 0,
         };
         for tile in &plan.tiles {
             for row in 0..tile.tried.len() {
-                for slot in beside(&mut plan.filters, tile.top + row) {
+                for slot in beside(&mut plan.filters, tile.top + row, 1) {
                     *slot = slot.map(|n| n + 1);
                 }
             }
         }
         plan
+    }
+
+    /// The plan with each row's filtering in `parts` jobs, which [`Step::Filter`] numbers
+    /// a row after another, a row's all handed out as the one job would be. For a plan no
+    /// job of which is handed out yet.
+    pub(super) fn parts(mut self, parts: usize) -> Self {
+        let parts = parts.max(1);
+        let each = |left: &Option<usize>| std::iter::repeat_n(*left, parts);
+        self.filters = self.filters.iter().flat_map(each).collect();
+        self.parts = parts;
+        self
     }
 
     /// How many jobs there are at the start, to start no more threads than that.
@@ -143,7 +158,8 @@ impl Plan {
         // A row's symbols read the blocks of the row before too.
         let lane = self.writing.lanes.get_mut(t)?;
         lane.shut = lane.ready.len() - tile.past;
-        for slot in beside(&mut self.filters, tile.top + k) {
+        let parts = self.parts;
+        for slot in beside(&mut self.filters, tile.top + k, parts) {
             *slot = slot.map(|n| n - 1);
         }
         Some(())
@@ -247,9 +263,11 @@ impl Plan {
     }
 }
 
-/// Of `rows`, row `k` and those above and below it.
-fn beside<T>(rows: &mut [T], k: usize) -> impl Iterator<Item = &mut T> {
-    rows.iter_mut().take(k + 2).skip(k.saturating_sub(1))
+/// Of `rows`, which hold `parts` values a row, those of row `k` and of the rows above and
+/// below it.
+fn beside<T>(rows: &mut [T], k: usize, parts: usize) -> impl Iterator<Item = &mut T> {
+    let rows = rows.iter_mut().take((k + 2) * parts);
+    rows.skip(k.saturating_sub(1) * parts)
 }
 
 #[cfg(test)]

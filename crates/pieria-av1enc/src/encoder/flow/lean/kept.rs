@@ -25,8 +25,8 @@ pub(crate) struct Kept<T> {
     /// The planes the next frame is reconstructed in, and its small copies.
     room: Frame<T>,
     small: Coarse,
-    /// The picture's rows and the threads' buffers, between frames.
-    rows: Mutex<Vec<source::Row<T>>>,
+    /// The picture's superblocks and the threads' buffers, between frames.
+    squares: Mutex<Vec<source::Square<T>>>,
     works: Mutex<Vec<Work<T>>>,
     /// The filters' windows.
     windows: Mutex<Vec<Window<T>>>,
@@ -150,8 +150,8 @@ impl Encoder {
             source: source::Source::new(
                 source.planes,
                 source.sizes,
-                (rows / 64, width),
-                &kept.rows,
+                (rows / 64, width / 64),
+                &kept.squares,
             ),
             reference: &kept.reference,
             coarse: &kept.coarse,

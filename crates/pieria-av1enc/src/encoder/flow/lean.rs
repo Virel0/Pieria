@@ -6,6 +6,7 @@
 mod bridge;
 mod kept;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
 use std::thread;
 
@@ -28,22 +29,23 @@ use crate::lean::cell::{self, Dims, Work};
 use crate::lean::planes::Band;
 use crate::lean::trial::Tools;
 use crate::lean::{Frame, Sample, source};
-use crate::plane::Plane;
 use crate::preset::Effort;
 use crate::search::REACH;
-use bridge::Filtering;
 pub(crate) use bridge::Window;
+use bridge::{Filtering, Unfiltered};
 pub(crate) use kept::Kept;
 
 /// A superblock row of the reconstruction: its band of every plane.
 pub(super) struct Strip<'a, T> {
     /// Its samples: before the in-loop filters until `edges` is there, then perhaps after.
     pub(super) bands: RwLock<[Band<'a, T>; 3]>,
-    /// Each plane's first and last rows before the filters, as many as the rows beside it
-    /// read, from when it is about to be filtered.
-    pub(super) edges: [OnceLock<[Plane; 2]>; 3],
+    /// What each plane's other parts and the rows beside it read of it from before the
+    /// filters, from when its first part is about to be filtered.
+    edges: [OnceLock<Unfiltered>; 3],
     /// Its part of the frame's small copies, made once the row holds its last samples.
     small: Mutex<Part<'a>>,
+    /// How many jobs of its filtering are not done.
+    left: AtomicUsize,
 }
 
 /// What coding a frame this way needs.
@@ -105,7 +107,8 @@ impl<T: Sample> Lean<'_, T> {
         let lanes = self.coding.lanes(&tiles);
         let filters = Filtering::new(Area::of(frame), self.coding.filters, self.windows);
         // Every row is finished by a job, whether the frame has filters or not.
-        let plan = Plan::new(&rects, lanes, size.0);
+        let parts = filters.as_ref().map_or(1, Filtering::parts);
+        let plan = Plan::new(&rects, lanes, size.0).parts(parts);
         let quantizer = crate::quant::Quantizer::new(frame.bit_depth, frame.qindex);
         let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA;
         let Some(quick) = self.forward.quicker() else {
@@ -115,6 +118,7 @@ impl<T: Sample> Lean<'_, T> {
             bands: RwLock::new(bands),
             edges: Default::default(),
             small: Mutex::new(small),
+            left: AtomicUsize::new(parts),
         };
         let rows = recon.rows_mut().into_iter().zip(small.rows_mut());
         let hand = Hand {
@@ -172,12 +176,18 @@ impl<T: Sample> Jobs for Hand<'_, T> {
         Hand::find(self, t, k)
     }
 
-    fn filter(&self, k: usize) -> Option<()> {
+    fn filter(&self, job: usize) -> Option<()> {
+        let parts = self.filters.as_ref().map_or(1, Filtering::parts);
+        let (k, part) = (job / parts, job % parts);
         if let Some(filters) = self.filters.as_ref() {
-            let grid = self.grid(filters.reads(k))?;
-            filters.filter(k, &grid, &self.recon)?;
+            let grid = self.grid(filters.reads(k, part))?;
+            filters.filter((k, part), &grid, &self.recon)?;
         }
-        self.finish(k)
+        // The job that leaves none of the row's to do finishes it.
+        match self.recon.get(k)?.left.fetch_sub(1, Ordering::AcqRel) {
+            1 => self.finish(k),
+            _ => Some(()),
+        }
     }
 }
 
@@ -199,19 +209,20 @@ impl<T: Sample> Hand<'_, T> {
         if let Some(&found) = found.get() {
             return Some(found);
         }
-        let row = self.lean.source.row(i)?;
+        let square = self.lean.source.square(i, j)?;
         let at = (j * 64, i * 64);
-        Some(*found.get_or_init(|| {
-            let block = crate::coarse::means_of(row.from(0, at.0, at.1), 8);
-            self.lean.coarse.superblock_of(&block, at, REACH)
-        }))
+        // Found here even if another thread is finding it: both find the same, and
+        // neither waits.
+        let block = crate::coarse::means_of(square.from(0, at.0, at.1), 8);
+        let mv = self.lean.coarse.superblock_of(&block, at, REACH);
+        Some(*found.get_or_init(|| mv))
     }
 
     /// Searches the superblock at column `c` of tile `t`'s row `k`, working in `work`.
     fn search(&self, (t, k, c): (usize, usize, usize), work: &mut Work<T>) -> Option<()> {
         let (tile, r) = self.top(t, k)?;
         let (lean, frame) = (self.lean, self.lean.frame);
-        let source = lean.source.row(r / SB4)?;
+        let source = lean.source.square(r / SB4, c / SB4)?;
         let starts = beside(|i, j| self.scout(i, j), self.size, (r / SB4, c / SB4));
         let mut cell = cell::Cell {
             tools: self.tools,
@@ -267,9 +278,9 @@ impl<T: Sample> Hand<'_, T> {
     fn grid(&self, part: TileRect) -> Option<Grid> {
         let frame = self.lean.frame;
         let mut grid = Grid::of_tile(frame.mi_cols, frame.mi_rows, part);
-        let first = part.row_start / SB4 * SB4;
-        for r in (first..part.row_end).step_by(SB4) {
-            for c in (part.col_start..part.col_end).step_by(SB4) {
+        let first = (part.row_start / SB4 * SB4, part.col_start / SB4 * SB4);
+        for r in (first.0..part.row_end).step_by(SB4) {
+            for c in (first.1..part.col_end).step_by(SB4) {
                 let cell = self.cell(r, c)?.read().ok()?;
                 grid.merge(&cell.as_ref()?.grid, part.row_start);
             }
