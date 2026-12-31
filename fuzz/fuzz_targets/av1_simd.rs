@@ -223,6 +223,19 @@ fuzz_target!(|data: &[u8]| {
             let qindex = (next16() as u8).max(1);
             let (wide, plain) = twins::quick_levels(&source, &pred, tx, (depth, qindex));
             assert_eq!(wide, plain);
+            // Levels back to samples, likewise: a few rows of them, small or of any size.
+            if tx > 0 {
+                let held = [4, 8, 16, 32][usize::from(extra >> 6)].min(n);
+                let turned: Vec<i32> = (0..n * held)
+                    .map(|_| {
+                        let v = i32::from(next16());
+                        if v % 5 == 0 { v >> (extra & 12) } else { 0 }
+                    })
+                    .collect();
+                let [wide, plain] =
+                    twins::fused_inverse(&turned, (tx, held), &pred, (depth == 10, qindex));
+                assert_eq!(wide, plain);
+            }
         }
         _ => {
             // Rows of samples of 8 or 10 bits for blocks up to 64 × 64, more often of the

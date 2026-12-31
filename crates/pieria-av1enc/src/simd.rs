@@ -129,6 +129,29 @@ pub(crate) fn quick_levels(
     None
 }
 
+/// [`inverse_onto`] with its passes compiled for AVX2, on an x86-64 processor that has
+/// it; none elsewhere, with nothing done. The passes are the plain ones', value for value.
+///
+/// [`inverse_onto`]: crate::transform::lanes::fused::inverse_onto
+#[inline]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(unused_variables, reason = "the wider passes are x86-64's")
+)]
+pub(crate) fn inverse_onto<T: crate::lean::Sample>(
+    levels: crate::transform::lanes::fused::Turned<'_>,
+    tx: usize,
+    q: crate::transform::lanes::fused::Dequant,
+    pred: &[T],
+    recon: &mut [T],
+) -> Option<bool> {
+    #[cfg(target_arch = "x86_64")]
+    if level().0 == Kind::Sse41 {
+        return x86::inverse_onto(levels, tx, q, pred, recon);
+    }
+    None
+}
+
 /// The best instruction set the processor has of those the module has code for.
 fn detect() -> Kind {
     #[cfg(target_arch = "aarch64")]

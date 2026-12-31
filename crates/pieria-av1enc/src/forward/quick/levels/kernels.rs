@@ -72,7 +72,7 @@ macro_rules! kernels {
         /// `into[j][i] = from[i][j]` for as many rows of `from` as `into` is wide and as many of
         /// `into` as `from` is wide: a block turned about its diagonal, four rows and columns at a
         /// time, which the compiler makes of four registers shuffled. Both widths are multiples of 4.
-        $(#[$attr])*
+        #[inline(always)]
         pub(in crate::forward) fn turn<T: Copy, const N: usize, const W: usize>(from: &[[T; N]], into: &mut [[T; W]]) {
             let (bands, _) = into.as_chunks_mut::<4>();
             for (i, rows) in from.as_chunks::<4>().0.iter().enumerate().take(W / 4) {

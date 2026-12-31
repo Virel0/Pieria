@@ -30,6 +30,28 @@ pub(super) struct Narrow {
     negated: [bool; 32],
 }
 
+/// The steps of [`Narrow::inverse`], for each of the functions that are compiled of them.
+macro_rules! steps {
+    ($lanes:ident, $n:ident, $adst:ident) => {{
+        for step in program($n, $adst) {
+            match *step {
+                Step::B(a, bb, cos, sin, flip) => {
+                    $lanes.rotate((usize::from(a), usize::from(bb)), cos, sin, flip);
+                }
+                Step::H(a, bb) => $lanes.h(usize::from(a), usize::from(bb), false),
+                Step::Permute(count, ref from) => {
+                    $lanes.permute(usize::from(count), |i| {
+                        from.get(i).map_or(0, |&f| usize::from(f))
+                    });
+                }
+                Step::Negate(i) => $lanes.negate(usize::from(i)),
+                Step::Adst4 => $lanes.adst4(),
+            }
+        }
+        $lanes.bad.iter().all(|&b| b >> 16 == 0)
+    }};
+}
+
 impl Narrow {
     /// An array of zeros.
     pub(super) fn new() -> Self {
@@ -45,22 +67,15 @@ impl Narrow {
     /// steps are gone through as a list made once ([`program`]): each with its places and
     /// its cosines worked out, where the steps themselves work them out as they go.
     pub(super) fn inverse(&mut self, n: u32, adst: bool) -> bool {
-        for step in program(n, adst) {
-            match *step {
-                Step::B(a, bb, cos, sin, flip) => {
-                    self.rotate((usize::from(a), usize::from(bb)), cos, sin, flip);
-                }
-                Step::H(a, bb) => self.h(usize::from(a), usize::from(bb), false),
-                Step::Permute(count, ref from) => {
-                    self.permute(usize::from(count), |i| {
-                        from.get(i).map_or(0, |&f| usize::from(f))
-                    });
-                }
-                Step::Negate(i) => self.negate(usize::from(i)),
-                Step::Adst4 => self.adst4(),
-            }
-        }
-        self.bad.iter().all(|&b| b >> 16 == 0)
+        steps!(self, n, adst)
+    }
+
+    /// [`Narrow::inverse`] compiled for AVX2, where the products of a rotation's eight
+    /// lanes fill one register: the same steps on the same values.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    pub(super) fn inverse_widely(&mut self, n: u32, adst: bool) -> bool {
+        steps!(self, n, adst)
     }
 
     /// `B( a, b, angle, flip )` with the angle's cosine and sine.

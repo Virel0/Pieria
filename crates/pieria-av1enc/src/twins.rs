@@ -155,6 +155,51 @@ pub fn quick_levels(
     (run(true), run(false))
 }
 
+/// The inverse DCT of the levels `turned` (the level of row `k`, column `x` at
+/// `x * held + k`, for the first `held` rows of a block `4 << tx` wide, `tx` 1 to 3) added
+/// to `pred`, samples of 8 bits or of 10 as `ten` says, at quantizer index `qindex`: with
+/// the passes compiled for the widest registers the processor has, then with the plain
+/// ones. Each is the verdict and, where it is good, the samples.
+pub fn fused_inverse(
+    turned: &[i32],
+    (tx, held): (usize, usize),
+    pred: &[u16],
+    (ten, qindex): (bool, u8),
+) -> [(bool, Vec<u16>); 2] {
+    use crate::lean::Sample;
+    use crate::transform::lanes::fused::{Dequant, Turned, inverse_onto, inverse_plainly};
+    fn run<T: Sample>(
+        turned: &[i32],
+        (tx, held): (usize, usize),
+        pred: &[u16],
+        qindex: u8,
+    ) -> [(bool, Vec<u16>); 2] {
+        let quantizer = crate::quant::Quantizer::new(T::DEPTH, qindex.max(1));
+        let q = Dequant {
+            dc: quantizer.dc(),
+            ac: quantizer.ac(),
+        };
+        let levels = Turned {
+            levels: turned,
+            held,
+        };
+        let pred: Vec<T> = pred.iter().map(|&s| T::of(s)).collect();
+        [true, false].map(|wide| {
+            let mut recon = vec![T::default(); pred.len()];
+            let ok = match wide {
+                true => inverse_onto(levels, tx, q, &pred, &mut recon),
+                false => inverse_plainly(levels, tx, q, &pred, &mut recon),
+            };
+            let samples = recon.iter().map(|&s| s.into());
+            (ok, samples.filter(|_| ok).collect())
+        })
+    }
+    match ten {
+        true => run::<u16>(turned, (tx, held), pred, qindex),
+        false => run::<u8>(turned, (tx, held), pred, qindex),
+    }
+}
+
 /// The 2D inverse transform of `dequant` (a square `4 << tx` wide by rows, `tx` 0 to 3) of
 /// type `kind` at `bit_depth`, several rows or columns at a time and then one at a time: for
 /// each, whether every value stayed in range, and the residual.

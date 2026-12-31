@@ -108,7 +108,7 @@ impl Quick {
 
 /// `into[j][i] = from[i][j]` for as many rows of `from` as `into` is wide and as many of
 /// `into` as `from` is wide: a block turned about its diagonal ([`levels::kernels`]).
-#[inline]
+#[inline(always)]
 pub(crate) fn turn<T: Copy, const N: usize, const W: usize>(from: &[[T; N]], into: &mut [[T; W]]) {
     levels::kernels::plain::turn(from, into);
 }

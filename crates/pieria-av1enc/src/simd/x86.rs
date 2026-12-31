@@ -61,6 +61,19 @@ pub(super) fn quick_levels(
     wide().then(|| checked_wide!(quick.levels_widely(block, tx, steps, levels, room)))
 }
 
+/// [`super::inverse_onto`] on a processor with AVX2; none on one without.
+#[inline]
+pub(super) fn inverse_onto<T: crate::lean::Sample>(
+    levels: crate::transform::lanes::fused::Turned<'_>,
+    tx: usize,
+    q: crate::transform::lanes::fused::Dequant,
+    pred: &[T],
+    recon: &mut [T],
+) -> Option<bool> {
+    use crate::transform::lanes::fused::inverse_widely;
+    wide().then(|| checked_wide!(inverse_widely(levels, tx, q, pred, recon)))
+}
+
 mod blocks;
 mod bytes;
 mod cdef;

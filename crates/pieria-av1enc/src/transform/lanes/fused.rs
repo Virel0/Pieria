@@ -6,12 +6,7 @@
 //! are added to the prediction as they are rounded. The values and the verdict are those
 //! of [`super::inverse_2d_first`] after `crate::quant`'s dequantizer.
 
-use super::narrow::{LANES, Narrow};
-use super::{LANES as FOUR, Wide};
-use crate::forward::turn;
 use crate::lean::Sample;
-use crate::lean::sample::most;
-use crate::tables::TRANSFORM_ROW_SHIFT;
 
 /// A frame's dequantizer for levels that need no clamp: the steps of the first coefficient
 /// and of the others.
@@ -55,6 +50,23 @@ pub(crate) fn inverse_onto<T: Sample>(
     pred: &[T],
     recon: &mut [T],
 ) -> bool {
+    // The same steps compiled for wider registers, where the processor has them.
+    if let Some(ok) = crate::simd::inverse_onto(levels, tx, q, pred, recon) {
+        return ok;
+    }
+    inverse_plainly(levels, tx, q, pred, recon)
+}
+
+/// [`inverse_onto`] with the instructions every processor has.
+#[must_use]
+pub(crate) fn inverse_plainly<T: Sample>(
+    levels: Turned<'_>,
+    tx: usize,
+    q: Dequant,
+    pred: &[T],
+    recon: &mut [T],
+) -> bool {
+    use plain::onto;
     match tx {
         1 => onto::<T, 8>(levels, tx, q, pred, recon),
         2 => onto::<T, 16>(levels, tx, q, pred, recon),
@@ -63,136 +75,186 @@ pub(crate) fn inverse_onto<T: Sample>(
     }
 }
 
-/// [`inverse_onto`] for a block `W` wide.
-fn onto<T: Sample, const W: usize>(
+/// [`inverse_onto`] compiled for AVX2: for `crate::simd` to call on a processor that has
+/// it.
+#[must_use]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+pub(crate) fn inverse_widely<T: Sample>(
     levels: Turned<'_>,
     tx: usize,
     q: Dequant,
     pred: &[T],
     recon: &mut [T],
 ) -> bool {
-    let n = tx as u32 + 2;
-    let mut between = [[0i16; W]; W];
-    let used = levels.held.next_multiple_of(LANES).min(W);
-    let mut ok = true;
-    for (band, rows) in between.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
-        if band * LANES >= used {
-            break;
-        }
-        ok &= match T::DEPTH {
-            8 => narrow_rows(levels, (tx, band * LANES), q, rows),
-            _ => wide_rows(levels, (tx, band * LANES), q, rows),
-        };
+    use wide::onto;
+    match tx {
+        1 => onto::<T, 8>(levels, tx, q, pred, recon),
+        2 => onto::<T, 16>(levels, tx, q, pred, recon),
+        3 => onto::<T, 32>(levels, tx, q, pred, recon),
+        _ => false,
     }
-    let max = most::<T>() as i16;
-    for j in (0..W).step_by(LANES) {
-        let mut lanes = Narrow::new();
-        for (t, row) in lanes.t.iter_mut().zip(&between) {
-            if let Some(from) = row.get(j..).and_then(|row| row.first_chunk::<LANES>()) {
-                *t = *from;
+}
+
+/// The passes, each with the attributes given, going through the transform of eight
+/// rows or columns by `$inverse`: written once and compiled twice, as
+/// `crate::forward::quick`'s steps are.
+macro_rules! passes {
+    ($inverse:ident $(, #[$attr:meta])*) => {
+        use super::{Dequant, Turned};
+        use crate::forward::turn;
+        use crate::lean::Sample;
+        use crate::lean::sample::most;
+        use crate::tables::TRANSFORM_ROW_SHIFT;
+        use crate::transform::lanes::narrow::{LANES, Narrow};
+        use crate::transform::lanes::{LANES as FOUR, Wide};
+
+        /// [`inverse_onto`] for a block `W` wide.
+        $(#[$attr])*
+        pub(super) fn onto<T: Sample, const W: usize>(
+            levels: Turned<'_>,
+            tx: usize,
+            q: Dequant,
+            pred: &[T],
+            recon: &mut [T],
+        ) -> bool {
+            let n = tx as u32 + 2;
+            let mut between = [[0i16; W]; W];
+            let used = levels.held.next_multiple_of(LANES).min(W);
+            let mut ok = true;
+            for (band, rows) in between.as_chunks_mut::<LANES>().0.iter_mut().enumerate() {
+                if band * LANES >= used {
+                    break;
+                }
+                ok &= match T::DEPTH {
+                    8 => narrow_rows(levels, (tx, band * LANES), q, rows),
+                    _ => wide_rows(levels, (tx, band * LANES), q, rows),
+                };
             }
+            let max = most::<T>() as i16;
+            for j in (0..W).step_by(LANES) {
+                let mut lanes = Narrow::new();
+                for (t, row) in lanes.t.iter_mut().zip(&between) {
+                    if let Some(from) = row.get(j..).and_then(|row| row.first_chunk::<LANES>()) {
+                        *t = *from;
+                    }
+                }
+                ok &= lanes.$inverse(n, false);
+                let rows = pred.chunks(W).zip(recon.chunks_mut(W));
+                for (t, (p, r)) in lanes.t.iter().zip(rows) {
+                    let (Some(p), Some(r)) = (
+                        p.get(j..).and_then(|p| p.first_chunk::<LANES>()),
+                        r.get_mut(j..).and_then(|r| r.first_chunk_mut::<LANES>()),
+                    ) else {
+                        return false;
+                    };
+                    for ((r, &p), &v) in r.iter_mut().zip(p).zip(t) {
+                        // `Round2( T[ i ], 4 )`, then the sum of 7.12.3 clipped to the depth.
+                        let residual = ((i32::from(v) + 8) >> 4) as i16;
+                        *r = T::of((Into::<u16>::into(p) as i16 + residual).clamp(0, max) as u16);
+                    }
+                }
+            }
+            ok
         }
-        ok &= lanes.inverse(n, false);
-        let rows = pred.chunks(W).zip(recon.chunks_mut(W));
-        for (t, (p, r)) in lanes.t.iter().zip(rows) {
-            let (Some(p), Some(r)) = (
-                p.get(j..).and_then(|p| p.first_chunk::<LANES>()),
-                r.get_mut(j..).and_then(|r| r.first_chunk_mut::<LANES>()),
-            ) else {
+
+        /// The 1D transform of the [`LANES`] rows of `levels` from row `first`, in 16 bits, into
+        /// `rows` rounded as 7.13.3 rounds a row's results; and whether every value stayed in
+        /// range.
+        $(#[$attr])*
+        pub(super) fn narrow_rows<const W: usize>(
+            levels: Turned<'_>,
+            (tx, first): (usize, usize),
+            q: Dequant,
+            rows: &mut [[i16; W]; LANES],
+        ) -> bool {
+            let halved = u32::from(tx >= 3);
+            let shift = u32::from(TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0));
+            let mut lanes = Narrow::new();
+            let columns = levels.levels.chunks(levels.held.max(1));
+            for (t, column) in lanes.t.iter_mut().zip(columns).take(W) {
+                let from = column.get(first..).unwrap_or(&[]);
+                for (d, &level) in t.iter_mut().zip(from) {
+                    *d = Dequant::of(level, q.ac, halved) as i16;
+                }
+            }
+            if let (0, Some(&level), Some(d)) = (
+                first,
+                levels.levels.first(),
+                lanes.t.as_flattened_mut().first_mut(),
+            ) {
+                *d = Dequant::of(level, q.dc, halved) as i16;
+            }
+            let ok = lanes.$inverse(tx as u32 + 2, false);
+            let Some(made) = lanes.t.get_mut(..W) else {
                 return false;
             };
-            for ((r, &p), &v) in r.iter_mut().zip(p).zip(t) {
-                // `Round2( T[ i ], 4 )`, then the sum of 7.12.3 clipped to the depth.
-                let residual = ((i32::from(v) + 8) >> 4) as i16;
-                *r = T::of((Into::<u16>::into(p) as i16 + residual).clamp(0, max) as u16);
+            if shift > 0 {
+                for v in made.as_flattened_mut() {
+                    *v = ((i32::from(*v) + (1 << (shift - 1))) >> shift) as i16;
+                }
             }
+            turn(made, rows);
+            ok
         }
-    }
-    ok
-}
 
-/// The 1D transform of the [`LANES`] rows of `levels` from row `first`, in 16 bits, into
-/// `rows` rounded as 7.13.3 rounds a row's results; and whether every value stayed in
-/// range.
-fn narrow_rows<const W: usize>(
-    levels: Turned<'_>,
-    (tx, first): (usize, usize),
-    q: Dequant,
-    rows: &mut [[i16; W]; LANES],
-) -> bool {
-    let halved = u32::from(tx >= 3);
-    let shift = u32::from(TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0));
-    let mut lanes = Narrow::new();
-    let columns = levels.levels.chunks(levels.held.max(1));
-    for (t, column) in lanes.t.iter_mut().zip(columns).take(W) {
-        let from = column.get(first..).unwrap_or(&[]);
-        for (d, &level) in t.iter_mut().zip(from) {
-            *d = Dequant::of(level, q.ac, halved) as i16;
+        /// [`narrow_rows`] for a depth whose rows take more than 16 bits: four rows at a time in
+        /// 32 bits.
+        $(#[$attr])*
+        pub(super) fn wide_rows<const W: usize>(
+            levels: Turned<'_>,
+            (tx, first): (usize, usize),
+            q: Dequant,
+            rows: &mut [[i16; W]; LANES],
+        ) -> bool {
+            let halved = u32::from(tx >= 3);
+            let shift = u32::from(TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0));
+            let round = (1i32 << shift) >> 1;
+            let mut ok = true;
+            for (part, rows) in rows.as_chunks_mut::<FOUR>().0.iter_mut().enumerate() {
+                let from = first + part * FOUR;
+                let columns = levels.levels.chunks(levels.held.max(1));
+                // Rows of zeros give zeros, which `rows` holds.
+                let any = |column: &[i32]| column.iter().skip(from).take(FOUR).any(|&l| l != 0);
+                if !columns.clone().take(W).any(any) {
+                    continue;
+                }
+                let mut lanes = Wide::new(18);
+                for (t, column) in lanes.t.iter_mut().zip(columns).take(W) {
+                    for (d, &level) in t.iter_mut().zip(column.get(from..).unwrap_or(&[])) {
+                        *d = Dequant::of(level, q.ac, halved);
+                    }
+                }
+                if let (0, Some(&level), Some(d)) = (
+                    from,
+                    levels.levels.first(),
+                    lanes.t.as_flattened_mut().first_mut(),
+                ) {
+                    *d = Dequant::of(level, q.dc, halved);
+                }
+                ok &= lanes.inverse(tx as u32 + 2, false);
+                let mut made = [[0i16; FOUR]; 32];
+                for (m, t) in made.iter_mut().zip(&lanes.t).take(W) {
+                    for (m, &v) in m.iter_mut().zip(t) {
+                        *m = ((v + round) >> shift).clamp(-(1 << 15), (1 << 15) - 1) as i16;
+                    }
+                }
+                turn(made.get(..W).unwrap_or(&[]), rows);
+            }
+            ok
         }
-    }
-    if let (0, Some(&level), Some(d)) = (
-        first,
-        levels.levels.first(),
-        lanes.t.as_flattened_mut().first_mut(),
-    ) {
-        *d = Dequant::of(level, q.dc, halved) as i16;
-    }
-    let ok = lanes.inverse(tx as u32 + 2, false);
-    let Some(made) = lanes.t.get_mut(..W) else {
-        return false;
     };
-    if shift > 0 {
-        for v in made.as_flattened_mut() {
-            *v = ((i32::from(*v) + (1 << (shift - 1))) >> shift) as i16;
-        }
-    }
-    turn(made, rows);
-    ok
 }
 
-/// [`narrow_rows`] for a depth whose rows take more than 16 bits: four rows at a time in
-/// 32 bits.
-fn wide_rows<const W: usize>(
-    levels: Turned<'_>,
-    (tx, first): (usize, usize),
-    q: Dequant,
-    rows: &mut [[i16; W]; LANES],
-) -> bool {
-    let halved = u32::from(tx >= 3);
-    let shift = u32::from(TRANSFORM_ROW_SHIFT.get(tx).copied().unwrap_or(0));
-    let round = (1i32 << shift) >> 1;
-    let mut ok = true;
-    for (part, rows) in rows.as_chunks_mut::<FOUR>().0.iter_mut().enumerate() {
-        let from = first + part * FOUR;
-        let columns = levels.levels.chunks(levels.held.max(1));
-        // Rows of zeros give zeros, which `rows` holds.
-        let any = |column: &[i32]| column.iter().skip(from).take(FOUR).any(|&l| l != 0);
-        if !columns.clone().take(W).any(any) {
-            continue;
-        }
-        let mut lanes = Wide::new(18);
-        for (t, column) in lanes.t.iter_mut().zip(columns).take(W) {
-            for (d, &level) in t.iter_mut().zip(column.get(from..).unwrap_or(&[])) {
-                *d = Dequant::of(level, q.ac, halved);
-            }
-        }
-        if let (0, Some(&level), Some(d)) = (
-            from,
-            levels.levels.first(),
-            lanes.t.as_flattened_mut().first_mut(),
-        ) {
-            *d = Dequant::of(level, q.dc, halved);
-        }
-        ok &= lanes.inverse(tx as u32 + 2, false);
-        let mut made = [[0i16; FOUR]; 32];
-        for (m, t) in made.iter_mut().zip(&lanes.t).take(W) {
-            for (m, &v) in m.iter_mut().zip(t) {
-                *m = ((v + round) >> shift).clamp(-(1 << 15), (1 << 15) - 1) as i16;
-            }
-        }
-        turn(made.get(..W).unwrap_or(&[]), rows);
-    }
-    ok
+/// The passes as every processor runs them.
+mod plain {
+    passes!(inverse);
+}
+
+/// The passes compiled for AVX2.
+#[cfg(target_arch = "x86_64")]
+mod wide {
+    passes!(inverse_widely, #[target_feature(enable = "avx2")]);
 }
 
 #[cfg(test)]
@@ -272,5 +334,60 @@ mod tests {
         assert!(fine > 500 && broken > 0, "{fine} {broken}");
         let (fine, broken) = check::<u16>(&[1, 40, 120, 255]);
         assert!(fine > 500 && broken > 0, "{fine} {broken}");
+    }
+
+    /// Blocks through [`inverse_onto`], which goes through the passes compiled for AVX2
+    /// on a processor that has it, and through the plain ones: how many agreed on a good
+    /// verdict, and on a bad one.
+    fn both_ways<T: Sample>(seed: u32) -> (usize, usize) {
+        let mut state = seed;
+        let mut next = |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) % below.max(1)
+        };
+        let (mut fine, mut broken) = (0, 0);
+        for case in 0..400 {
+            let quantizer = Quantizer::new(T::DEPTH, 1 + next(255) as u8);
+            let q = Dequant {
+                dc: quantizer.dc(),
+                ac: quantizer.ac(),
+            };
+            let tx = 1 + case % 3;
+            let w = 4usize << tx;
+            let held = [4, 8, 16, 32][next(4) as usize].min(w);
+            let spread = [1, 2, 6, 3000][next(4) as usize];
+            let turned: Vec<i32> = (0..w * held)
+                .map(|_| match next(100) < 12 {
+                    true => next(spread + 1) as i32 * if next(2) == 0 { 1 } else { -1 },
+                    false => 0,
+                })
+                .collect();
+            let pred: Vec<T> = (0..w * w)
+                .map(|_| T::of(next(1 << T::DEPTH) as u16))
+                .collect();
+            let levels = Turned {
+                levels: &turned,
+                held,
+            };
+            let (mut got, mut plain) = (vec![T::default(); w * w], vec![T::default(); w * w]);
+            let ok = inverse_onto(levels, tx, q, &pred, &mut got);
+            assert_eq!(ok, super::inverse_plainly(levels, tx, q, &pred, &mut plain));
+            match ok {
+                true => {
+                    assert!(got == plain, "{tx} {held} {case}");
+                    fine += 1;
+                }
+                false => broken += 1,
+            }
+        }
+        (fine, broken)
+    }
+
+    #[test]
+    fn the_passes_compiled_for_wider_registers_give_the_plain_ones_samples() {
+        let (fine, broken) = both_ways::<u8>(11);
+        assert!(fine > 150 && broken > 5, "{fine} {broken}");
+        let (fine, _) = both_ways::<u16>(12);
+        assert!(fine > 150, "{fine}");
     }
 }
