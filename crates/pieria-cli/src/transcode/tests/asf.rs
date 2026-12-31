@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 
 use super::lost_audio::frames;
 use super::*;
-use crate::gpu_decode::container::tests::crcs;
+use crate::cut::Cut;
+use crate::gpu_decode::container::tests::{crc32, crcs};
 use crate::testing::{crates, saved};
 
 fn files() -> PathBuf {
@@ -99,7 +100,14 @@ fn a_file_cut_short_gives_the_pictures_before_the_cut() {
             &format!("asf-cut-{name}.wmv"),
             &whole[..whole.len() * 3 / 5],
         );
-        let (got, _, _) = decoded_on_the_processor(Path::new(&*cut));
+        // Read as a job that writes segments does: one that fails at the cut gives the pictures its
+        // threads happen to have done.
+        let (mut got, met) = (Vec::new(), Cut::default());
+        let mut out = |f: &pieria_gpu::decode::Frame<'_>, ns| got.push((ns, crc32(f.data)));
+        let from = (Path::new(&*cut), None);
+        let (_, ended) = decoded_to(Some(&met), Api::Cpu, from, None, &mut out);
+        assert_eq!(ended, Ok(got.len() as u64), "{name}");
+        assert_eq!(met.at(), Some(whole.len() as u64 * 3 / 5), "{name}");
         assert!(got.len() > 5 && got.len() < full.len(), "{name}");
         // The last pictures' times follow from frames the file no longer holds.
         let same = got.len() - 4;

@@ -2,6 +2,7 @@ use pieria_probe::Container;
 
 use super::encoders::{MOST_PICTURES, VideoCodec};
 use super::*;
+use crate::cut::Cut;
 
 mod asf;
 mod av1;
@@ -372,6 +373,17 @@ type Ended = (Vec<placement::DecodedOn>, Result<u64, (u8, String)>);
 /// starts at `at` reads, and hands each picture to `out` with its time.
 pub(super) fn decoded_through(
     api: Api,
+    from: (&std::path::Path, Option<i64>),
+    seen: Option<&dyn Fn(Option<shapes::Shape>)>,
+    out: &mut dyn FnMut(&pieria_gpu::decode::Frame<'_>, i64),
+) -> Ended {
+    decoded_to(None, api, from, seen, out)
+}
+
+/// [`decoded_through`], a file cut short decoded as far as it goes where `cut` is there to note it.
+fn decoded_to(
+    cut: Option<&Cut>,
+    api: Api,
     (path, at): (&std::path::Path, Option<i64>),
     seen: Option<&dyn Fn(Option<shapes::Shape>)>,
     out: &mut dyn FnMut(&pieria_gpu::decode::Frame<'_>, i64),
@@ -425,7 +437,8 @@ pub(super) fn decoded_through(
             Ok(())
         };
         let mut on_device = |on| told.push(on);
-        video::decode(&input, d, &processing, (&mut out, &mut on_device)).map_err(Stopped::from)
+        video::decode_to(cut, &input, d, &processing, (&mut out, &mut on_device))
+            .map_err(Stopped::from)
     };
     let decoded = match (codec, api) {
         (Codec::Mpeg2, Api::Vaapi) => vaapi::with_decoder((codec, None), &limits, run),
