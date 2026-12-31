@@ -126,7 +126,7 @@ use crate::gpu_decode::vp9_choice;
 use crate::input::open_audio;
 #[cfg(test)]
 use crate::open;
-use crate::{Failure, USAGE, failure, print_json};
+use crate::{Failure, USAGE, ending, failure, print_json};
 
 mod aspect;
 pub(crate) mod audio;
@@ -358,6 +358,9 @@ fn run_threads(
         let to = (plan, Lends::by((lending, kept)));
         let result = decode_and_encode(o, to, (input, processing), decoder, (encoding, sound));
         let name = decoder.device_name().unwrap_or_default().to_owned();
+        if result.is_ok() {
+            ending::done();
+        }
         Ok(((decoder.api(), name), result))
     };
     let vulkan = OnceCell::new();

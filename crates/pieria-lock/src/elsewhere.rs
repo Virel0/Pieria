@@ -15,6 +15,11 @@ pub fn enter(_: &Files) -> Lock {
     Lock::default()
 }
 
+/// Ends this process with `status`.
+pub fn end(status: u8) -> ! {
+    std::process::exit(status.into())
+}
+
 /// Nothing to say to the drivers here.
 pub fn keep_no_driver_caches() {}
 

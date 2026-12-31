@@ -11,7 +11,7 @@ mod sys;
 
 pub use helper::Helper;
 pub use landlock::files_can_be_locked;
-pub use sys::keep_no_driver_caches;
+pub use sys::{end, keep_no_driver_caches};
 
 use crate::filter;
 use crate::{Files, Lock};

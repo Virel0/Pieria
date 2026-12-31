@@ -84,7 +84,7 @@ fn serve(acts: &[Act], mut asked: PipeReader, mut answered: PipeWriter) -> ! {
             }
         }
     }
-    sys::exit()
+    sys::end(0)
 }
 
 /// Locks this process to renaming and removing in the folders `acts` name.

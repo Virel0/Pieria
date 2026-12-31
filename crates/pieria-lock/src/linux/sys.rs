@@ -223,10 +223,11 @@ pub(super) fn keep_only(a: RawFd, b: RawFd) -> io::Result<()> {
     close((high + 1).max(3), c_ulong::from(u32::MAX))
 }
 
-/// Ends this process at once, without what the program it was split from does at its end.
-pub(super) fn exit() -> ! {
+/// Ends this process with `status` at once, whatever its threads are doing: nothing that this program or
+/// a library it loaded has set to run at its end does.
+pub fn end(status: u8) -> ! {
     // SAFETY: the call takes a number and doesn't return.
-    unsafe { _exit(0) }
+    unsafe { _exit(status.into()) }
 }
 
 /// Tells the graphics drivers this process may load to keep no shader caches on disk, whatever the
