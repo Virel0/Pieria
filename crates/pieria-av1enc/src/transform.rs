@@ -7,7 +7,9 @@ mod lanes;
 
 use crate::tables::{COS128, TRANSFORM_ROW_SHIFT, tx_type};
 
+#[cfg(any(test, feature = "twins"))]
 pub(crate) use lanes::inverse_2d;
+pub(crate) use lanes::inverse_2d_first;
 
 /// The working array `T` of the 1D transforms, 32 entries for the sizes used here.
 pub(crate) type Row = [i32; 32];

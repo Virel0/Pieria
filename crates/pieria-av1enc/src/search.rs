@@ -29,7 +29,7 @@ use crate::preset::Effort;
 use crate::quant::{Quantizer, estimate_bits};
 use crate::simd;
 use crate::tables::tx_type::DCT_DCT;
-use crate::transform::inverse_2d;
+use crate::transform::inverse_2d_first;
 
 /// Lagrange multiplier per squared sample step: with the quantizer's step in samples `Δ`
 /// (an AC step over 8, for every square transform size), a bit is worth `LAMBDA · Δ²` of
@@ -133,10 +133,8 @@ impl<'a> Search<'a> {
     pub(crate) fn with_effort(mut self, effort: Effort) -> Self {
         if effort.live && !self.effort.live {
             self.lambda *= LIVE_LAMBDA;
-            if let Some(quick) = self.forward.quicker() {
-                let rules = |tx| self.quantizer.rules(tx, self.lambda);
-                self.steps = crate::forward::Steps::new(quick, rules);
-            }
+            let rules = |tx| self.quantizer.rules(tx, self.lambda);
+            self.steps = crate::forward::Steps::new(rules);
         }
         self.effort = effort;
         self
@@ -258,7 +256,8 @@ impl<'a> Search<'a> {
             eob = 0;
         }
         self.scratch = room;
-        self.tried((plane, x, y, tx), kind, (pred, source), (levels, eob))
+        let rows = 4 << tx;
+        self.tried((plane, x, y, tx), kind, (pred, source), (levels, eob, rows))
     }
 
     /// [`Search::trial`] with the DCT both ways, the levels made by `quick` straight from
@@ -272,18 +271,20 @@ impl<'a> Search<'a> {
     ) -> Trial {
         let mut levels = vec![0; pred.len()];
         let room = &mut self.scratch.forward;
-        let eob = quick.levels((source, pred), tx, &self.steps, &mut levels, room);
-        self.tried((plane, x, y, tx), DCT_DCT, (pred, source), (levels, eob))
+        let made = quick.levels((source, pred), tx, &self.steps, &mut levels, room);
+        let levels = (levels, made.end, made.rows);
+        self.tried((plane, x, y, tx), DCT_DCT, (pred, source), levels)
     }
 
     /// The trial of the transform block at `x`, `y` of `plane` whose levels are `levels`,
-    /// ending at `eob`: reconstructed as the decoder will, and its cost.
+    /// ending at `eob` and all zero past their first `rows` rows: reconstructed as the
+    /// decoder will, and its cost.
     fn tried(
         &mut self,
         (plane, x, y, tx): (usize, usize, usize, usize),
         kind: u8,
         (pred, source): (&[u16], &[u16]),
-        (mut levels, mut eob): (Vec<i32>, usize),
+        (mut levels, mut eob, rows): (Vec<i32>, usize, usize),
     ) -> Trial {
         let n = pred.len();
         let whole = tx < 4 && n == (4usize << tx) * (4usize << tx);
@@ -291,10 +292,15 @@ impl<'a> Search<'a> {
         if eob > 0 {
             let room = &mut self.scratch;
             sized(&mut room.dequant, n, whole);
-            self.quantizer.dequantize(&levels, tx, &mut room.dequant);
+            // Only the rows that hold levels are read, in eights.
+            let used = (rows.next_multiple_of(8) * (4 << tx)).min(n);
+            let (some, into) = (levels.get(..used), room.dequant.get_mut(..used));
+            if let (Some(some), Some(into)) = (some, into) {
+                self.quantizer.dequantize(some, tx, into);
+            }
             sized(&mut room.inverse, n, whole);
             let depth = self.frame.bit_depth;
-            if inverse_2d(&room.dequant, tx, kind, depth, &mut room.inverse) {
+            if inverse_2d_first(&room.dequant, (tx, rows), kind, depth, &mut room.inverse) {
                 let max = (1i32 << self.frame.bit_depth) - 1;
                 for (r, d) in recon.iter_mut().zip(&room.inverse) {
                     *r = (i32::from(*r) + d).clamp(0, max) as u16;

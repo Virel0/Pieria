@@ -133,18 +133,18 @@ impl Quick {
     }
 }
 
-/// `into[j][i] = from[i][j]`: a square turned about its diagonal, four rows and columns at
-/// a time, which the compiler makes of four registers shuffled.
-fn turn<T: Copy, const N: usize>(from: &[[T; N]], into: &mut [[T; N]]) {
+/// `into[j][i] = from[i][j]` for as many rows of `from` as `into` is wide and as many of
+/// `into` as `from` is wide: a block turned about its diagonal, four rows and columns at a
+/// time, which the compiler makes of four registers shuffled. Both widths are multiples of 4.
+fn turn<T: Copy, const N: usize, const W: usize>(from: &[[T; N]], into: &mut [[T; W]]) {
     let (bands, _) = into.as_chunks_mut::<4>();
-    for (i, rows) in from.as_chunks::<4>().0.iter().enumerate() {
+    for (i, rows) in from.as_chunks::<4>().0.iter().enumerate().take(W / 4) {
         let [a, b, c, d] = rows.each_ref().map(|row| row.as_chunks::<4>().0);
         let tiles = a.iter().zip(b).zip(c.iter().zip(d));
         for (((a, b), (c, d)), band) in tiles.zip(bands.iter_mut()) {
             for (k, row) in band.iter_mut().enumerate() {
-                let (Some(tile), Some(lanes)) =
-                    (row.as_chunks_mut::<4>().0.get_mut(i), lanes(a, b, c, d, k))
-                else {
+                let tile = row.as_chunks_mut::<4>().0.get_mut(i);
+                let (Some(tile), Some(lanes)) = (tile, lanes(a, b, c, d, k)) else {
                     return;
                 };
                 *tile = lanes;

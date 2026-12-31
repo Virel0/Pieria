@@ -7,11 +7,11 @@ use crate::simd::quant::Rule;
 
 /// How coefficients become levels at one quantizer, for each size of transform: the rules
 /// of `crate::quant` with a coefficient counted in steps.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Steps {
-    /// What each coefficient the passes leave is multiplied by to count in steps, by rows:
-    /// its scale over the step.
-    by: [Vec<f32>; 4],
+    /// What a coefficient at the scale of [`crate::forward::Forward`]'s is multiplied by to
+    /// count in steps: one over the step.
+    by: [f32; 4],
     /// The same for the first coefficient, whose step is its own.
     first_by: [f32; 4],
     /// What is added before rounding down, and the same for the first coefficient.
@@ -25,44 +25,53 @@ pub(crate) struct Steps {
 }
 
 impl Steps {
-    /// The steps of `quick`'s coefficients where `rules` gives, for a size, the rule of
-    /// its coefficients, that of the first, and what the last level of ±1 must save.
-    pub(crate) fn new(quick: &Quick, rules: impl Fn(usize) -> (Rule, Rule, f64)) -> Self {
+    /// The steps where `rules` gives, for a size, the rule of its coefficients, that of
+    /// the first, and what the last level of ±1 must save.
+    pub(crate) fn new(rules: impl Fn(usize) -> (Rule, Rule, f64)) -> Self {
         let mut steps = Self::default();
-        for (tx, scale) in quick.scale.iter().enumerate() {
+        for tx in 0..4 {
             let (rule, first, last) = rules(tx);
-            let Some(&dc) = scale.first() else {
-                continue;
-            };
-            let by = scale
-                .iter()
-                .flat_map(|&down| scale.iter().map(move |&across| down * across))
-                .map(|s| (f64::from(s) / rule.step) as f32)
-                .collect();
             // A level of 2 or more is kept whatever it is worth.
             let kept = |worth: f64| {
                 let from = Rule { worth, ..rule }.kept_from() / rule.step;
                 from.min(2.0 - rule.round) as f32
             };
             let set = |into: &mut [f32; 4], v: f32| into.get_mut(tx).map(|x| *x = v);
-            set(
-                &mut steps.first_by,
-                (f64::from(dc * dc) / first.step) as f32,
-            );
+            set(&mut steps.by, (1.0 / rule.step) as f32);
+            set(&mut steps.first_by, (1.0 / first.step) as f32);
             set(&mut steps.kept, kept(rule.worth));
             set(&mut steps.last, kept(last));
-            if let (Some(into), Some(most)) = (steps.by.get_mut(tx), steps.most.get_mut(tx)) {
-                (*into, *most) = (by, [rule.most, first.most]);
+            if let Some(most) = steps.most.get_mut(tx) {
+                *most = [rule.most, first.most];
             }
             steps.round = [rule.round as f32, first.round as f32];
         }
         steps
     }
+
+    /// The steps below which a coefficient other than the first of the transform
+    /// `4 << tx` wide gets no level, whatever its place.
+    fn none_below(&self, tx: usize) -> f32 {
+        let [round, _] = self.round;
+        self.kept.get(tx).copied().unwrap_or(0.0).min(1.0 - round)
+    }
+}
+
+/// What [`Quick::levels`] made of a block.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Made {
+    /// The end of the block: one more than the last place in the scan of a level that
+    /// isn't 0.
+    pub(crate) end: usize,
+    /// How many rows of levels were written, from the first: the rest were left as they
+    /// were, and would all be 0.
+    pub(crate) rows: usize,
 }
 
 impl Quick {
     /// The levels of the block `source` predicted as `pred`, `4 << tx` wide, into `levels`
-    /// by rows, and the end of the block; nothing, and 0, unless each holds the block.
+    /// by rows, which must hold zeros; nothing, and an end of 0, unless each holds the
+    /// block.
     pub(crate) fn levels(
         &self,
         (source, pred): (&[u16], &[u16]),
@@ -70,7 +79,7 @@ impl Quick {
         steps: &Steps,
         levels: &mut [i32],
         room: &mut Room,
-    ) -> usize {
+    ) -> Made {
         let block = (source, pred);
         match tx {
             0 => self.made::<4>(block, tx, steps, levels, room),
@@ -80,7 +89,8 @@ impl Quick {
         }
     }
 
-    /// [`Quick::levels`] for a block `N` wide.
+    /// [`Quick::levels`] for a block `N` wide: the DCT down its columns, then along the
+    /// rows that can still hold a level, four, eight, sixteen or all of them.
     fn made<const N: usize>(
         &self,
         (source, pred): (&[u16], &[u16]),
@@ -88,68 +98,129 @@ impl Quick {
         steps: &Steps,
         levels: &mut [i32],
         room: &mut Room,
-    ) -> usize {
-        let (levels, []) = levels.as_chunks_mut::<N>() else {
-            return 0;
+    ) -> Made {
+        let (into, []) = levels.as_chunks_mut::<N>() else {
+            return Made::default();
         };
-        if levels.len() != N || source.len() != N * N || pred.len() != N * N {
-            return 0;
+        if into.len() != N || source.len() != N * N || pred.len() != N * N {
+            return Made::default();
         }
         let [x, spare] = &mut room.narrow;
         x.resize(N * N, 0.0);
         spare.resize(N * N, 0.0);
-        room.turned.resize(N * N, 0);
-        let (x, _) = x.as_chunks_mut::<N>();
-        let (spare, _) = spare.as_chunks_mut::<N>();
-        let (turned, _) = room.turned.as_chunks_mut::<N>();
-        let rows = source
+        let (rows, _) = x.as_chunks_mut::<N>();
+        let samples = source
             .as_chunks::<N>()
             .0
             .iter()
             .zip(pred.as_chunks::<N>().0);
-        for (row, (s, p)) in x.iter_mut().zip(rows) {
+        for (row, (s, p)) in rows.iter_mut().zip(samples) {
             for ((v, &s), &p) in row.iter_mut().zip(s).zip(p) {
                 *v = (i32::from(s) - i32::from(p)) as f32;
             }
         }
-        self.columns(x, spare);
-        turn(x, spare);
+        self.columns(rows, spare.as_chunks_mut::<N>().0);
+        let live = self.live(rows, tx, steps);
+        let end = match live {
+            ..=4 => self.across::<N, 4>(tx, steps, levels, room),
+            5..=8 => self.across::<N, 8>(tx, steps, levels, room),
+            9..=16 => self.across::<N, 16>(tx, steps, levels, room),
+            _ => self.across::<N, 32>(tx, steps, levels, room),
+        };
+        Made {
+            end,
+            rows: if end > 0 {
+                live.next_power_of_two().clamp(4, N)
+            } else {
+                0
+            },
+        }
+    }
+
+    /// How many of `rows`, the block after the DCT down its columns, can still hold a
+    /// level, from the first: one more than the last whose values, added up without their
+    /// signs, reach what a level takes. A coefficient is at most that sum, since the DCT
+    /// along the row adds its values times cosines.
+    fn live<const N: usize>(&self, rows: &[[f32; N]], tx: usize, steps: &Steps) -> usize {
+        let scale = self.scale.get(tx).map_or(&[][..], Vec::as_slice);
+        let most = scale.iter().fold(0f32, |most, &s| most.max(s));
+        let by = steps.by.get(tx).copied().unwrap_or(0.0);
+        // A hundredth more than the arithmetic gives, for its rounding.
+        let none = steps.none_below(tx) / (most * by * 1.01);
+        let reaches = |(row, &down): (&[f32; N], &f32)| {
+            row.iter().fold(0f32, |sum, v| sum + v.abs()) * down >= none
+        };
+        let last = rows.iter().zip(scale).rposition(reaches);
+        last.map_or(1, |last| last + 1)
+    }
+
+    /// The second half of [`Quick::made`] for a block `N` wide whose first `W` rows after
+    /// the DCT down its columns, in the room's first vector, may hold levels: the end of
+    /// the block, and its levels in those rows of `levels`.
+    fn across<const N: usize, const W: usize>(
+        &self,
+        tx: usize,
+        steps: &Steps,
+        levels: &mut [i32],
+        room: &mut Room,
+    ) -> usize {
+        let [x, spare] = &mut room.narrow;
+        room.turned.resize(N * W, 0);
+        let (Some(x), Some(spare)) = (x.get_mut(..N * N), spare.get_mut(..N * W)) else {
+            return 0;
+        };
+        let (spare, _) = spare.as_chunks_mut::<W>();
+        let (turned, _) = room.turned.as_chunks_mut::<W>();
+        turn(x.as_chunks::<N>().0, spare);
+        let Some(x) = x.get_mut(..N * W) else {
+            return 0;
+        };
+        let (x, _) = x.as_chunks_mut::<W>();
         self.columns(spare, x);
         // The coefficients are in `spare`, turned about; `x` takes their sizes in steps.
         let end = self.sized(spare, tx, steps, (x, turned));
         let first = spare.as_flattened().first().copied().unwrap_or(0.0);
-        let end = Self::ended(tx, steps, first, (x, turned), end);
+        let end = self.ended(tx, steps, first, (x, turned), end);
         if end > 0 {
-            turn(turned, levels);
+            turn(turned, levels.as_chunks_mut::<N>().0);
         }
         end
     }
 
-    /// The level of each of `coefficients` into `levels` with its size in steps into
-    /// `sizes`, all turned about, the first coefficient's but a guess; and one more than
-    /// the last place in the scan of a level that isn't 0, the first left out.
-    fn sized<const N: usize>(
+    /// The level of each of `coefficients`, rows of the first `W` of each `N`, into
+    /// `levels` with its size in steps into `sizes`, all turned about, the first
+    /// coefficient's but a guess; and one more than the last place in the scan of a level
+    /// that isn't 0, the first left out.
+    fn sized<const W: usize>(
         &self,
-        coefficients: &[[f32; N]],
+        coefficients: &[[f32; W]],
         tx: usize,
         steps: &Steps,
-        (sizes, levels): (&mut [[f32; N]], &mut [[i32; N]]),
+        (sizes, levels): (&mut [[f32; W]], &mut [[i32; W]]),
     ) -> i32 {
-        let (Some(by), Some(places)) = (steps.by.get(tx), self.places.get(tx)) else {
+        let n = coefficients.len();
+        let (Some(scale), Some(places)) = (self.scale.get(tx), self.places.get(tx)) else {
             return 0;
         };
-        let [round, _] = steps.round;
+        let (Some(down), [round, _]) = (scale.first_chunk::<W>(), steps.round) else {
+            return 0;
+        };
+        let by = steps.by.get(tx).copied().unwrap_or(0.0);
         let kept = steps.kept.get(tx).copied().unwrap_or(0.0);
         let [most, _] = steps.most.get(tx).copied().unwrap_or([0; 2]);
-        let mut ends = [0i32; N];
-        let rows = coefficients.iter().zip(by.as_chunks::<N>().0);
+        let mut ends = [0i32; W];
+        let rows = coefficients.iter().zip(scale).zip(places.chunks(n.max(1)));
         let into = sizes.iter_mut().zip(levels.iter_mut());
-        for (((c, by), places), (sizes, levels)) in rows.zip(places.as_chunks::<N>().0).zip(into) {
-            let lanes = c.iter().zip(by).zip(places).zip(sizes.iter_mut());
-            for ((((&c, &by), &place), size), (level, end)) in
+        for (((c, &across), places), (sizes, levels)) in rows.zip(into) {
+            let Some(places) = places.first_chunk::<W>() else {
+                return 0;
+            };
+            let across = across * by;
+            let lanes = c.iter().zip(down).zip(places).zip(sizes.iter_mut());
+            for ((((&c, &down), &place), size), (level, end)) in
                 lanes.zip(levels.iter_mut().zip(&mut ends))
             {
-                *size = c.abs() * by;
+                *size = c.abs() * (down * across);
                 // Never below zero, so the conversion's rounding toward zero is its floor.
                 let magnitude = ((*size + round) as i32).min(most);
                 let magnitude = if *size < kept { 0 } else { magnitude };
@@ -164,16 +235,19 @@ impl Quick {
     /// Sets the level of the first coefficient, `first`, by its own step, and takes away
     /// the last levels of ±1 that aren't worth what a last level costs; the end of the
     /// block, `end` being [`Quick::sized`]'s.
-    fn ended<const N: usize>(
+    fn ended<const W: usize>(
+        &self,
         tx: usize,
         steps: &Steps,
         first: f32,
-        (sizes, levels): (&[[f32; N]], &mut [[i32; N]]),
+        (sizes, levels): (&[[f32; W]], &mut [[i32; W]]),
         end: i32,
     ) -> usize {
+        let n = sizes.len().max(1);
         let [_, round] = steps.round;
         let [_, most] = steps.most.get(tx).copied().unwrap_or([0; 2]);
-        let by = steps.first_by.get(tx).copied().unwrap_or(0.0);
+        let scale = self.scale.get(tx).and_then(|s| s.first()).copied();
+        let by = steps.first_by.get(tx).copied().unwrap_or(0.0) * scale.unwrap_or(0.0).powi(2);
         let magnitude = ((first.abs() * by + round) as i32).min(most);
         if let Some(level) = levels.as_flattened_mut().first_mut() {
             *level = if first < 0.0 { -magnitude } else { magnitude };
@@ -183,12 +257,13 @@ impl Quick {
         let order = crate::tables::scan(tx);
         while end > 1 {
             let p = order.get(end - 1).map_or(0, |&p| usize::from(p));
-            let at = |rows: &[[f32; N]]| rows.get(p % N).and_then(|row| row.get(p / N)).copied();
-            let size = at(sizes).unwrap_or(0.0);
-            let Some(level) = levels.get_mut(p % N).and_then(|row| row.get_mut(p / N)) else {
-                break;
-            };
-            if *level != 0 {
+            let size = sizes.get(p % n).and_then(|row| row.get(p / n));
+            // A place in a row that holds no level has none.
+            if let (Some(level), Some(&size)) = (
+                levels.get_mut(p % n).and_then(|row| row.get_mut(p / n)),
+                size,
+            ) && *level != 0
+            {
                 if level.abs() != 1 || size >= last {
                     break;
                 }
@@ -206,7 +281,7 @@ impl Quick {
 
 #[cfg(test)]
 mod tests {
-    use super::Steps;
+    use super::{Made, Steps};
     use crate::forward::{Forward, Room};
     use crate::quant::{Quantizer, end_of_block};
 
@@ -226,7 +301,7 @@ mod tests {
             (10, 140, 90.0),
         ] {
             let quantizer = Quantizer::new(depth, qindex);
-            let steps = Steps::new(quick, |tx| quantizer.rules(tx, lambda));
+            let steps = Steps::new(|tx| quantizer.rules(tx, lambda));
             let mut room = Room::default();
             for tx in 0..4 {
                 let n = 4usize << tx;
@@ -242,8 +317,12 @@ mod tests {
                         .map(|s| s.min((1 << depth) - 1))
                         .collect();
                     let mut got = vec![0; n * n];
-                    let end = quick.levels((&source, &pred), tx, &steps, &mut got, &mut room);
+                    let made = quick.levels((&source, &pred), tx, &steps, &mut got, &mut room);
+                    let end = made.end;
                     assert_eq!(end, end_of_block(&got, tx), "{tx} {spread}");
+                    // No level lies past the rows said to be written.
+                    assert!(got[made.rows * n..].iter().all(|&l| l == 0));
+                    assert!(made.rows <= n && (end == 0) == (made.rows == 0));
                     // The same block through the whole matrix and the rule in `f64`.
                     let residual: Vec<i32> = source
                         .iter()
@@ -270,18 +349,15 @@ mod tests {
         let forward = Forward::quick();
         let quick = forward.quicker().unwrap();
         let quantizer = Quantizer::new(8, 100);
-        let steps = Steps::new(quick, |tx| quantizer.rules(tx, 20.0));
+        let steps = Steps::new(|tx| quantizer.rules(tx, 20.0));
         let (source, pred) = (vec![200u16; 60], vec![0u16; 64]);
         let mut levels = vec![7; 64];
         let mut room = Room::default();
-        assert_eq!(
-            quick.levels((&source, &pred), 1, &steps, &mut levels, &mut room),
-            0
-        );
-        assert_eq!(
-            quick.levels((&pred, &pred), 1, &steps, &mut levels[..60], &mut room),
-            0
-        );
+        let none = Made::default();
+        let made = quick.levels((&source, &pred), 1, &steps, &mut levels, &mut room);
+        assert_eq!(made, none);
+        let made = quick.levels((&pred, &pred), 1, &steps, &mut levels[..60], &mut room);
+        assert_eq!(made, none);
         assert_eq!(levels, [7; 64]);
     }
 }
