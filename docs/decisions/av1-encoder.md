@@ -657,6 +657,10 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
     own, those outside the frame marked, and filtered in registers by a second form of the
     vector code that counts a marked neighbour as the sample itself; a block whose only
     level is its first is inverted by two transforms of one row;
+  - a block's rows are read through one check a block (`simd::held`, `simd.md`) by the sums
+    of bytes and of samples and by CDEF, whose kernels also make each tap's numbers once a
+    block; the 16-bit inverse transform goes through its steps as a list made once, with
+    their places and cosines;
   - a block's remaining trials aren't made once those made cost what the block costs
     without residual, at every preset: a trial costs nothing or more;
   - a frame's threads are started as a tree, two by each thread, and a thread takes up to
