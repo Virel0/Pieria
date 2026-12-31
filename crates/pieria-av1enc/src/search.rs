@@ -28,6 +28,7 @@ use crate::predict::Place;
 use crate::preset::Effort;
 use crate::quant::{Quantizer, estimate_bits};
 use crate::simd;
+use crate::tables::tx_type::DCT_DCT;
 use crate::transform::inverse_2d;
 
 /// Lagrange multiplier per squared sample step: with the quantizer's step in samples `Δ`
@@ -96,6 +97,8 @@ pub(crate) struct Search<'a> {
     reference: Option<&'a Reference<'a>>,
     /// What the search tries.
     effort: Effort,
+    /// How the quick DCT's coefficients become levels, where it is used.
+    steps: crate::forward::Steps,
     /// Room for a trial's working.
     scratch: Scratch,
 }
@@ -118,6 +121,7 @@ impl<'a> Search<'a> {
             coefficients,
             reference,
             effort: crate::preset::Preset::SLOWEST.effort(),
+            steps: Default::default(),
             scratch: Scratch::default(),
         }
     }
@@ -126,6 +130,10 @@ impl<'a> Search<'a> {
     pub(crate) fn with_effort(mut self, effort: Effort) -> Self {
         if effort.live && !self.effort.live {
             self.lambda *= LIVE_LAMBDA;
+            if let Some(quick) = self.forward.quicker() {
+                let rules = |tx| self.quantizer.rules(tx, self.lambda);
+                self.steps = crate::forward::Steps::new(quick, rules);
+            }
         }
         self.effort = effort;
         self
@@ -215,6 +223,10 @@ impl<'a> Search<'a> {
         source: &[u16],
     ) -> Trial {
         let n = pred.len();
+        let quick = self.forward.quicker().filter(|_| self.effort.live);
+        if let (Some(quick), DCT_DCT, true) = (quick, kind, self.coefficients) {
+            return self.quick_trial(quick, (plane, x, y, tx), pred, source);
+        }
         let mut room = std::mem::take(&mut self.scratch);
         room.residual.clear();
         let differences = source.iter().zip(pred);
@@ -242,8 +254,39 @@ impl<'a> Search<'a> {
             levels.fill(0);
             eob = 0;
         }
+        self.scratch = room;
+        self.tried((plane, x, y, tx), kind, (pred, source), (levels, eob))
+    }
+
+    /// [`Search::trial`] with the DCT both ways, the levels made by `quick` straight from
+    /// the samples.
+    fn quick_trial(
+        &mut self,
+        quick: &crate::forward::Quick,
+        (plane, x, y, tx): (usize, usize, usize, usize),
+        pred: &[u16],
+        source: &[u16],
+    ) -> Trial {
+        let mut levels = vec![0; pred.len()];
+        let room = &mut self.scratch.forward;
+        let eob = quick.levels((source, pred), tx, &self.steps, &mut levels, room);
+        self.tried((plane, x, y, tx), DCT_DCT, (pred, source), (levels, eob))
+    }
+
+    /// The trial of the transform block at `x`, `y` of `plane` whose levels are `levels`,
+    /// ending at `eob`: reconstructed as the decoder will, and its cost.
+    fn tried(
+        &mut self,
+        (plane, x, y, tx): (usize, usize, usize, usize),
+        kind: u8,
+        (pred, source): (&[u16], &[u16]),
+        (mut levels, mut eob): (Vec<i32>, usize),
+    ) -> Trial {
+        let n = pred.len();
+        let whole = tx < 4 && n == (4usize << tx) * (4usize << tx);
         let mut recon = pred.to_vec();
         if eob > 0 {
+            let room = &mut self.scratch;
             sized(&mut room.dequant, n, whole);
             self.quantizer.dequantize(&levels, tx, &mut room.dequant);
             sized(&mut room.inverse, n, whole);
@@ -260,7 +303,6 @@ impl<'a> Search<'a> {
                 eob = 0;
             }
         }
-        self.scratch = room;
         let distortion = self.distortion(plane, x, y, &recon, source);
         let cost = distortion + self.lambda * estimate_bits(&levels, tx, eob);
         Trial {

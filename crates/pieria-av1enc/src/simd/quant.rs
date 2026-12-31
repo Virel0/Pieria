@@ -43,8 +43,7 @@ impl Rule {
 
     /// The coefficient magnitude from which a level of ±1 is worth its bits: where
     /// [`Rule::saved`] is `worth`, up to rounding.
-    #[cfg(any(target_arch = "x86_64", test))]
-    pub(super) fn kept_from(&self) -> f64 {
+    pub(crate) fn kept_from(&self) -> f64 {
         (self.worth / (self.gain * self.gain) + self.step * self.step) / (2.0 * self.step)
     }
 }

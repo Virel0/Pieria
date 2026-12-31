@@ -118,6 +118,33 @@ impl Quantizer {
         self.quantize_some(coefficients, (tx, coefficients.len()), lambda, levels)
     }
 
+    /// How a coefficient of the transform `4 << tx` wide other than the first becomes a
+    /// level with `lambda`.
+    fn rule(&self, tx: usize, lambda: f64) -> Rule {
+        let denominator = denominator(tx);
+        Rule {
+            step: f64::from(self.ac) / f64::from(denominator),
+            round: ROUND_AC,
+            most: self.most(1, denominator),
+            gain: gain(tx),
+            worth: lambda * BITS_ONE,
+        }
+    }
+
+    /// [`Quantizer::rule`], the rule of the first coefficient, whose level is kept whatever
+    /// it is worth, and what a level of ±1 must save to be kept as a block's last.
+    pub(crate) fn rules(&self, tx: usize, lambda: f64) -> (Rule, Rule, f64) {
+        let denominator = denominator(tx);
+        let first = Rule {
+            step: f64::from(self.dc) / f64::from(denominator),
+            round: ROUND_DC,
+            most: self.most(0, denominator),
+            gain: gain(tx),
+            worth: 0.0,
+        };
+        (self.rule(tx, lambda), first, lambda * BITS_LAST)
+    }
+
     /// [`Quantizer::quantize_trimmed`] over the first `used` coefficients, the rest left as
     /// `levels` has them.
     fn quantize_some(
@@ -127,15 +154,7 @@ impl Quantizer {
         lambda: f64,
         levels: &mut [i32],
     ) -> usize {
-        let denominator = denominator(tx);
-        let step = f64::from(self.ac) / f64::from(denominator);
-        let rule = Rule {
-            step,
-            round: ROUND_AC,
-            most: self.most(1, denominator),
-            gain: gain(tx),
-            worth: lambda * BITS_ONE,
-        };
+        let rule = self.rule(tx, lambda);
         let used = used.min(coefficients.len()).min(levels.len());
         if let (Some(from), Some(into)) = (coefficients.get(..used), levels.get_mut(..used)) {
             simd::quant::levels(simd::level(), from, &rule, into);
