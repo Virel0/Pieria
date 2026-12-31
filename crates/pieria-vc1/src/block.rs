@@ -2,7 +2,7 @@
 //! differential of an intra block, and the run-level coded coefficients of any block.
 
 use crate::bits::Bits;
-use crate::tables::CodingSet;
+use crate::tables::{CodingSet, SHORT};
 use crate::vlc::Vlc;
 
 /// Data that can't be what the standard codes: the rest of the slice is lost.
@@ -88,7 +88,7 @@ pub(crate) fn dc_differential(
 
 /// Reads one coefficient (figure 41): its run, its level with its sign, and whether it is
 /// the block's last.
-#[inline(always)]
+#[inline(never)]
 fn symbol(
     bits: &mut Bits<'_>,
     set: &CodingSet,
@@ -150,15 +150,34 @@ pub(crate) fn coefficients(
     mut place: impl FnMut(usize, i32),
 ) -> Result<(), Damaged> {
     let mut position = first;
+    let mut window = bits.window();
     loop {
-        let (run, level, last) = symbol(bits, set, escape)?;
+        let short = set.short.get((window.word >> (64 - SHORT)) as usize);
+        let (run, level, last) = match short {
+            Some(s) if s.bits() != 0 => {
+                window.skip(s.bits());
+                if window.left < SHORT {
+                    bits.move_to(&window);
+                    window = bits.window();
+                }
+                (s.run(), s.level(), s.last())
+            }
+            _ => {
+                bits.move_to(&window);
+                let symbol = symbol(bits, set, escape)?;
+                window = bits.window();
+                symbol
+            }
+        };
         position += run;
         if position >= size {
+            bits.move_to(&window);
             return Err(Damaged);
         }
         place(position, level);
         position += 1;
         if last {
+            bits.move_to(&window);
             return Ok(());
         }
     }

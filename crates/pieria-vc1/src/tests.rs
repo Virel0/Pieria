@@ -11,6 +11,7 @@ use crate::{Stats, decode_threaded};
 use PictureType::{B, Bi, I, P};
 
 mod fields;
+mod luma;
 
 /// FNV-1a over a picture's planes, line by line.
 fn checksum(hash: &mut u64, p: &crate::Picture<'_>) {
@@ -347,6 +348,30 @@ fn limits_bound_the_frames() {
 }
 
 #[test]
+fn a_refused_unit_loses_no_picture_before_it_on_any_threads() {
+    let limits = Limits {
+        max_allocation: 1 << 16,
+        ..Limits::default()
+    };
+    let mut units = mixed();
+    // A frame past the limits, after a B picture a worker may still be decoding.
+    units.push([&[0x0D][..], &[0xFF; 1 << 17]].concat());
+    let pictures = |threads| {
+        decode_threaded(Threads::new(threads), limits, |d| {
+            let mut kinds = Vec::new();
+            let mut sink = |p: &crate::Picture<'_>| kinds.push(p.kind);
+            let refused = units.iter().any(|u| d.push(u, &mut sink).is_err());
+            assert!(refused, "the last unit is refused");
+            (kinds, d.stats())
+        })
+        .unwrap()
+    };
+    let one = pictures(1);
+    assert_eq!(one.0, [I, B, B, P, Bi, P, B]);
+    assert_eq!(pictures(3), one);
+}
+
+#[test]
 fn seed_files_are_the_written_streams() {
     let files = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files");
     let mut all = streams();
@@ -364,8 +389,8 @@ fn seed_files_are_the_written_streams() {
 }
 
 /// Writes larger streams for timing the decoder, into the folder `VC1_BENCH_DIR` names:
-/// 1280 × 720, 150 pictures with two B pictures between anchors, progressive and as
-/// interlaced frames, with the loop filter and every transform.
+/// 1280 × 720, 148 pictures with two B pictures between anchors but in the Simple profile, of each
+/// profile and way of coding a frame, with the loop filter where there is one and every transform.
 #[test]
 #[ignore = "writes files for benchmarks"]
 fn writes_benchmark_streams() {
@@ -380,21 +405,42 @@ fn writes_benchmark_streams() {
             [P, B, B]
         });
     }
-    for (name, interlace) in [("progressive", false), ("interlaced", true)] {
-        let config = Config {
-            loop_filter: true,
-            vstransform: true,
-            interlace,
-            fcm: if interlace {
-                FrameCoding::FrameInterlace
-            } else {
-                FrameCoding::Progressive
-            },
-            pqindex: 6,
-            ..Config::new(Profile::Advanced, (1280, 720), 2026)
-        };
+    let of = |profile| Config {
+        loop_filter: profile != Profile::Simple,
+        fast_uv_mc: profile == Profile::Simple,
+        vstransform: true,
+        pqindex: 6,
+        ..Config::new(profile, (1280, 720), 2026)
+    };
+    let interlaced = |fcm| Config {
+        interlace: true,
+        fcm,
+        ..of(Profile::Advanced)
+    };
+    let main = Config {
+        max_b_frames: 2,
+        ..of(Profile::Main)
+    };
+    for (name, config) in [
+        ("progressive-720.vc1", of(Profile::Advanced)),
+        (
+            "interlaced-720.vc1",
+            interlaced(FrameCoding::FrameInterlace),
+        ),
+        ("fields-720.vc1", interlaced(FrameCoding::FieldInterlace)),
+        ("main-720.rcv", main),
+        ("simple-720.rcv", of(Profile::Simple)),
+    ] {
+        let mut pictures = pictures.clone();
+        if config.profile == Profile::Simple {
+            // The Simple profile has no B pictures.
+            pictures
+                .iter_mut()
+                .filter(|k| **k == B)
+                .for_each(|k| *k = P);
+        }
         let units = synth::stream(&config, &pictures);
-        let path = std::path::Path::new(&dir).join(format!("vc1-{name}-720.vc1"));
+        let path = std::path::Path::new(&dir).join(format!("vc1-{name}"));
         std::fs::write(path, synth::file(&config, &units)).unwrap();
     }
 }

@@ -51,6 +51,8 @@ pub(crate) struct Work {
     pub(crate) cur: Frame,
     /// What a frame coded as two fields needs besides.
     pub(crate) pair: Option<fields::Pair>,
+    /// Whether only its luma is.
+    pub(crate) luma_only: bool,
 }
 
 /// What decoding a picture uses besides, kept from one to the next.
@@ -80,6 +82,7 @@ pub(crate) fn run(work: Work, scratch: &mut Scratch) -> Done {
         colocated,
         mut cur,
         pair: _,
+        luma_only,
     } = work;
     let (mb_w, mb_h) = coding.macroblocks();
     let (mb_w, mb_h) = (mb_w as usize, mb_h as usize);
@@ -112,6 +115,7 @@ pub(crate) fn run(work: Work, scratch: &mut Scratch) -> Done {
         st: &mut scratch.state,
         cur: &mut cur,
         lines: Lines::FRAME,
+        luma_only,
         fwd: fwd.as_deref(),
         bwd: bwd.as_deref(),
         rows: &mut scratch.rows,
@@ -249,6 +253,8 @@ impl Decoder {
             }
             return self.drain(out, false);
         }
+        // The anchor put out may change once nothing else holds it.
+        self.drain(out, false)?;
         let fwd = self.prepared(&header, fwd, b, meta.range_reduced);
         let cur = self.order.frame(mb_w, mb_h, &self.limits)?;
         let work = Work {
@@ -261,6 +267,7 @@ impl Decoder {
             colocated: Arc::clone(&self.order.colocated),
             cur,
             pair: None,
+            luma_only: self.luma_only,
         };
         self.stats.pictures += 1;
         if b {
@@ -341,6 +348,8 @@ impl Decoder {
         if fwd.reduced == reduced && intensity.is_none() {
             return Some(fwd);
         }
+        // Held no longer: a frame nobody else holds is changed in place, not copied.
+        drop(fwd);
         let slot = if b {
             &mut self.order.previous
         } else {

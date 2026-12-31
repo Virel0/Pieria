@@ -22,6 +22,8 @@ pub(crate) struct Vc1<'a> {
 /// The frames on their way out.
 #[derive(Default)]
 struct Out {
+    /// Asked before each frame whether its samples are wanted; without it all are.
+    wanted: Option<Box<dyn FnMut() -> bool>>,
     /// The last frame, as NV12.
     nv12: Vec<u8>,
     /// The frames handed on, which numbers them.
@@ -39,6 +41,16 @@ impl<'a> Vc1<'a> {
             decoder,
             out: Out::default(),
         }
+    }
+
+    /// Asks `wanted` before each frame whether its samples are.
+    pub(super) fn set_wanted(&mut self, wanted: Box<dyn FnMut() -> bool>) {
+        self.out.wanted = Some(wanted);
+    }
+
+    /// Decodes the luma plane alone, from the stream's start.
+    pub(super) fn set_luma_only(&mut self) {
+        self.decoder.set_luma_only(true);
     }
 
     /// Takes the stream's next unit: an Advanced profile BDU after its start code, or annex
@@ -102,17 +114,20 @@ impl Out {
         if self.stopped.is_some() {
             return;
         }
-        let ((w, h), (cw, ch)) = (p.plane_size(0), p.plane_size(1));
-        let bytes = w.saturating_mul(h) + 2 * cw.saturating_mul(ch);
         self.nv12.clear();
-        match limits.allocation(bytes as u64, 0) {
-            Ok(bytes) => self.nv12.reserve(bytes),
-            Err(e) => {
-                self.stopped = Some(stopped(e));
-                return;
+        // A frame no one wants goes on without its samples.
+        if self.wanted.as_mut().is_none_or(|wanted| wanted()) {
+            let ((w, h), (cw, ch)) = (p.plane_size(0), p.plane_size(1));
+            let bytes = w.saturating_mul(h) + 2 * cw.saturating_mul(ch);
+            match limits.allocation(bytes as u64, 0) {
+                Ok(bytes) => self.nv12.reserve(bytes),
+                Err(e) => {
+                    self.stopped = Some(stopped(e));
+                    return;
+                }
             }
+            interleave(&mut self.nv12, p.lines(0), p.lines(1).zip(p.lines(2)));
         }
-        interleave(&mut self.nv12, p.lines(0), p.lines(1).zip(p.lines(2)));
         self.format.get_or_insert_with(|| format(p));
         let size = [p.size.0, p.size.1];
         let handed = sink(&frame(size, &self.nv12, self.shown, p.tag));

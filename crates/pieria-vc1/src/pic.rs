@@ -21,6 +21,9 @@ pub(crate) struct Pic<'a> {
     /// The frame being filled, and which of its lines the picture covers.
     pub(crate) cur: &'a mut Frame,
     pub(crate) lines: Lines,
+    /// Whether only luma is decoded: blocks 4 and 5 are read and left there, and the colour
+    /// difference planes stay the mid-grey they start as.
+    pub(crate) luma_only: bool,
     /// The anchor before the picture, and for a B picture the one after.
     pub(crate) fwd: Option<&'a Frame>,
     pub(crate) bwd: Option<&'a Frame>,
@@ -147,6 +150,13 @@ impl Pic<'_> {
     #[inline]
     pub(crate) fn mb_mut(&mut self, mbx: usize, mby: usize) -> Option<&mut Mb> {
         self.st.mbs.get_mut(mby * self.mb_w + mbx)
+    }
+
+    /// Whether block `blk`'s samples are left out: a colour difference block's where only luma is
+    /// decoded.
+    #[inline]
+    pub(crate) fn left_out(&self, blk: usize) -> bool {
+        self.luma_only && blk > 3
     }
 
     /// Whether the picture is an I or BI picture.

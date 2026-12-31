@@ -100,7 +100,7 @@ pub(crate) fn inverse(block: &mut Block, x: usize, y: usize, width: usize, heigh
 }
 
 /// The inverse 8 × 8 transform of `block`, in place.
-#[inline]
+#[cfg(test)]
 pub(crate) fn inverse_8x8(block: &mut Block) {
     inverse(block, 0, 0, 8, 8);
 }

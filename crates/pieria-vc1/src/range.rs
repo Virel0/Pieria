@@ -32,41 +32,43 @@ pub(crate) fn match_range(frame: &mut Frame, reduce: bool) {
 
 /// Remaps a reference frame's samples for intensity compensation (figure 67).
 pub(crate) fn intensity(frame: &mut Frame, lumscale: u8, lumshift: u8) {
-    let (luma, chroma) = intensity_tables(lumscale, lumshift);
-    for (plane, data) in frame.data.iter_mut().enumerate() {
-        let table = if plane == 0 { &luma } else { &chroma };
-        for v in data {
-            *v = table.get(usize::from(*v)).copied().unwrap_or(*v);
-        }
-    }
+    let [luma, chroma] = Remap::pair(lumscale, lumshift);
+    let [y, cb, cr] = &mut frame.data;
+    luma.apply(y);
+    chroma.apply(cb);
+    chroma.apply(cr);
 }
 
-/// `LUTY` and `LUTUV` of figure 67.
-pub(crate) fn intensity_tables(lumscale: u8, lumshift: u8) -> ([u8; 256], [u8; 256]) {
-    let (scale, shift) = (i32::from(lumscale), i32::from(lumshift));
-    let (i_scale, i_shift) = if scale == 0 {
-        (
-            -64,
-            255 * 64 - shift * 2 * 64 + if shift > 31 { 128 * 64 } else { 0 },
-        )
-    } else {
-        (
-            scale + 32,
-            if shift > 31 {
-                shift * 64 - 64 * 64
-            } else {
-                shift * 64
-            },
-        )
-    };
-    let mut luma = [0u8; 256];
-    let mut chroma = [0u8; 256];
-    for (i, (y, c)) in luma.iter_mut().zip(&mut chroma).enumerate() {
-        let i = i as i32;
-        *y = ((i_scale * i + i_shift + 32) >> 6).clamp(0, 255) as u8;
-        *c = ((i_scale * (i - 128) + 128 * 64 + 32) >> 6).clamp(0, 255) as u8;
+/// What intensity compensation makes of a plane's samples: each times `scale`, plus `offset`,
+/// over 64, clamped.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Remap {
+    scale: i16,
+    offset: i16,
+}
+
+impl Remap {
+    /// Figure 67's for luma and for colour difference samples, of `LUMSCALE` and `LUMSHIFT`: six
+    /// bits each, so that every value on the way fits 16 bits.
+    pub(crate) fn pair(lumscale: u8, lumshift: u8) -> [Self; 2] {
+        let (scale, shift) = (i16::from(lumscale & 63), i16::from(lumshift & 63));
+        let (scale, offset) = if scale == 0 {
+            let more = if shift > 31 { 128 * 64 } else { 0 };
+            (-64, 255 * 64 - shift * 2 * 64 + more)
+        } else {
+            let shift = if shift > 31 { shift - 64 } else { shift };
+            (scale + 32, shift * 64)
+        };
+        [offset + 32, 128 * 64 + 32 - scale * 128].map(|offset| Self { scale, offset })
     }
-    (luma, chroma)
+
+    /// Remaps `samples`.
+    pub(crate) fn apply(self, samples: &mut [u8]) {
+        for v in samples {
+            let scaled = i16::from(*v).wrapping_mul(self.scale);
+            *v = (scaled.wrapping_add(self.offset) >> 6).clamp(0, 255) as u8;
+        }
+    }
 }
 
 /// Writes `frame` as it goes out into `scratch`, where its samples change on the way: doubled
@@ -96,4 +98,39 @@ pub(crate) fn on_the_way_out(frame: &Frame, meta: &Meta, scratch: &mut Frame) ->
         map(cr, r);
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Remap;
+
+    /// Figure 67 as the standard words it: `LUTY` and `LUTUV` at `i`.
+    fn figure_67(lumscale: u8, lumshift: u8, i: i32) -> [u8; 2] {
+        let (scale, shift) = (i32::from(lumscale), i32::from(lumshift));
+        let (scale, shift) = if scale == 0 {
+            let more = if shift > 31 { 128 * 64 } else { 0 };
+            (-64, 255 * 64 - shift * 2 * 64 + more)
+        } else if shift > 31 {
+            (scale + 32, shift * 64 - 64 * 64)
+        } else {
+            (scale + 32, shift * 64)
+        };
+        let luma = (scale * i + shift + 32) >> 6;
+        let chroma = (scale * (i - 128) + 128 * 64 + 32) >> 6;
+        [luma, chroma].map(|v| v.clamp(0, 255) as u8)
+    }
+
+    #[test]
+    fn remaps_every_sample_as_figure_67_at_every_scale_and_shift() {
+        for (scale, shift) in (0..64).flat_map(|a| (0..64).map(move |b| (a, b))) {
+            for (plane, remap) in Remap::pair(scale, shift).into_iter().enumerate() {
+                let mut samples: Vec<u8> = (0..=255).collect();
+                remap.apply(&mut samples);
+                let right: Vec<u8> = (0..256)
+                    .map(|i| figure_67(scale, shift, i)[plane])
+                    .collect();
+                assert_eq!(samples, right, "{scale} {shift}");
+            }
+        }
+    }
 }

@@ -102,6 +102,36 @@ pub(crate) struct Mb {
 }
 
 impl Mb {
+    /// Whether it is its prediction alone: no block is intra or has coefficients.
+    #[inline]
+    pub(crate) fn is_plain(&self) -> bool {
+        self.intra == 0 && self.coded == [0; 6]
+    }
+
+    /// The inter blocks (bit `i` block `i`) whose transform splits them across (8 × 4 and 4 × 4),
+    /// and those it splits down (4 × 8 and 4 × 4). One without coefficients counts as 8 × 8.
+    #[inline]
+    pub(crate) fn splits(&self) -> (u8, u8) {
+        if self.is_plain() {
+            return (0, 0);
+        }
+        let (mut across, mut down) = (0, 0);
+        for (blk, (transform, &coded)) in self.transform.iter().zip(&self.coded).enumerate() {
+            if coded == 0 {
+                continue;
+            }
+            let (a, d) = match transform {
+                Transform::T4x4 => (1, 1),
+                Transform::T8x4 => (1, 0),
+                Transform::T4x8 => (0, 1),
+                Transform::T8x8 => (0, 0),
+            };
+            across |= a << blk;
+            down |= d << blk;
+        }
+        (across & !self.intra, down & !self.intra)
+    }
+
     /// Notes block `blk`'s transform and which of its quarters have coefficients.
     #[inline]
     pub(crate) fn set_block(&mut self, blk: usize, transform: Transform, quarters: u8) {
@@ -126,13 +156,16 @@ pub(crate) fn of_mut<T>(pair: &mut [T; 2], second: bool) -> &mut T {
     if second { b } else { a }
 }
 
+/// How many macroblock rows of predictors are kept: a row's and those of the row above it.
+const PRED_ROWS: usize = 2;
+
 /// The arrays a picture's decoding fills, kept between pictures to save allocating.
 #[derive(Debug, Default)]
 pub(crate) struct State {
     /// Macroblocks across and down.
     pub(crate) mb_w: usize,
     pub(crate) mb_h: usize,
-    /// Luma blocks' predictors, two to a macroblock each way.
+    /// Luma blocks' predictors, two to a macroblock each way, of the last [`PRED_ROWS`] rows.
     pub(crate) pred_y: Vec<Pred>,
     /// The colour difference blocks' predictors, one to a macroblock.
     pub(crate) pred_c: [Vec<Pred>; 2],
@@ -144,6 +177,12 @@ pub(crate) struct State {
     pub(crate) mbs: Vec<Mb>,
     /// I pictures: whether each luma block is coded, for predicting `CBPCY`.
     pub(crate) coded_y: Vec<u8>,
+    /// How many macroblock rows are decoded, counted from the first with none missing, and how
+    /// many of them the loop filter is done with.
+    pub(crate) ready: usize,
+    pub(crate) filtered: usize,
+    /// The loop filter's masks.
+    pub(crate) masks: Vec<u8>,
 }
 
 impl State {
@@ -151,14 +190,14 @@ impl State {
     pub(crate) fn reset(&mut self, mb_w: usize, mb_h: usize) {
         self.mb_w = mb_w;
         self.mb_h = mb_h;
+        (self.ready, self.filtered) = (0, 0);
         let mbs = mb_w * mb_h;
-        let fill = |v: &mut Vec<Pred>, n: usize| {
-            v.clear();
-            v.resize(n, Pred::default());
-        };
-        fill(&mut self.pred_y, mbs * 4);
-        fill(&mut self.pred_c[0], mbs);
-        fill(&mut self.pred_c[1], mbs);
+        // A slice's rows never predict from what an earlier picture left: `start_row`.
+        self.pred_y
+            .resize(mb_w * 2 * PRED_ROWS * 2, Pred::default());
+        for grid in &mut self.pred_c {
+            grid.resize(mb_w * PRED_ROWS, Pred::default());
+        }
         self.mv.clear();
         self.mv.resize(mbs * 4, Mv::default());
         self.mv_back.clear();
@@ -167,6 +206,23 @@ impl State {
         self.mbs.resize(mbs, Mb::default());
         self.coded_y.clear();
         self.coded_y.resize(mbs * 4, 0);
+    }
+
+    /// Readies macroblock row `mby` of the predictor grids: no block of it is intra yet.
+    pub(crate) fn start_row(&mut self, mby: usize) {
+        let (w, row) = (self.mb_w, mby % PRED_ROWS);
+        let [cb, cr] = &mut self.pred_c;
+        for (grid, blocks) in [(&mut self.pred_y, w * 4), (cb, w), (cr, w)] {
+            let row = grid.iter_mut().skip(row * blocks).take(blocks);
+            row.for_each(|p| p.intra = false);
+        }
+    }
+
+    /// Where the block at (`bx`, `by`) of block `blk`'s grid, `w` wide, is kept.
+    #[inline]
+    pub(crate) fn pred_at(blk: usize, w: usize, bx: usize, by: usize) -> usize {
+        let rows = if blk < 4 { PRED_ROWS * 2 } else { PRED_ROWS };
+        by % rows * w + bx
     }
 
     /// The predictor grid of block `blk` of a macroblock (0 to 3 luma, 4 Cb, 5 Cr), with the

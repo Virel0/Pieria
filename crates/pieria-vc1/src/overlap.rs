@@ -4,7 +4,8 @@
 //! filtered, then its horizontal ones and the one it shares with the row above, which is then
 //! written to the frame.
 
-use crate::frame::{Frame, Lines, put_block};
+use crate::frame::{Frame, Lines};
+use crate::simd;
 use crate::state::Mb;
 use crate::transform::Block;
 
@@ -218,7 +219,7 @@ impl Rows {
                 let (data, stride) = frame.plane_mut(plane);
                 let top = if plane == 0 { mby * 16 } else { mby * 8 };
                 let start = lines.at(top + y, stride) + x;
-                put_block(data, start, stride * lines.step, &block, 128);
+                simd::put(data, start, stride * lines.step, &block, 128);
             }
         }
     }

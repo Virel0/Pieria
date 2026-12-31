@@ -101,6 +101,11 @@ Where ffmpeg decodes field pictures otherwise, Pieria follows the standard:
   the vector range. ffmpeg leaves one it didn't scale (larger than 63 down or 255 across) as
   it is, which shows only after a direct mode vector outside the range, as nothing else
   stores one. With the limit left out there, Pieria's pictures of such a stream were ffmpeg's.
+  In a longer stream of random vectors (1280 × 720, 148 pictures, written for benchmarks) 127
+  pictures are ffmpeg's. With the limit left out 14 of the other 21 are too, and 16 that agreed
+  no longer do, so ffmpeg keeps the limit in some cases; which wasn't found. Leaving it out
+  for one direction or one parity alone, and moving a bottom field's limit by a line in twelve
+  other ways, gave no more of its pictures than the figures' limit does.
 - **A slice that repeats the picture header.** Clause 9.1.2 has it repeat the frame's fields
   and then its field's. ffmpeg reads a second field's slice as if only the field's own header
   were repeated (streams written so gave it no errors; streams written as the clause says did),

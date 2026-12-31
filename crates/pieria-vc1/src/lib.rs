@@ -14,7 +14,7 @@
 //! Everything a stream can make large is bounded by [`Limits`](pieria_core::Limits): a
 //! frame's planes and a picture's units are each within one allocation.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod advanced;
 mod b_mb;
@@ -45,10 +45,15 @@ mod p_mb;
 mod pic;
 mod predict;
 mod range;
+#[allow(unsafe_code)]
+mod simd;
 mod state;
 mod tables;
 mod threaded;
 mod transform;
+#[cfg(any(test, feature = "twins"))]
+#[doc(hidden)]
+pub mod twins;
 mod vlc;
 
 pub use decoder::{Decoder, Sink};

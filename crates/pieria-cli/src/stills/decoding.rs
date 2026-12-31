@@ -26,9 +26,11 @@ use crate::gpu_decode::cpu::{deep, free_threads};
 mod av1;
 mod engines;
 mod tail;
+mod vc1;
 
 use av1::Av1;
 use engines::{gpu, mpeg2};
+use vc1::Vc1;
 
 /// How far past a window's end frames are still read, for pictures shown before its end that
 /// are decoded later.
@@ -283,7 +285,7 @@ pub(crate) fn decode(
 /// sub-layer non-reference pictures (`TRAIL_N`, `TSA_N`, `STSA_N`, `RADL_N` and `RASL_N`) of
 /// the highest sub-layer, where a Matroska or MP4 configuration says which that is (ITU-T
 /// H.265, 7.4.2.2); MPEG-2 B-pictures (ITU-T H.262, 6.3.9), and MPEG-4 Part 2's. AV1's are told by the
-/// stream so far ([`Skipping`]); VP8's and VP9's frames all may leave something to the next one.
+/// stream so far ([`Skipping`]), and VC-1's; VP8's and VP9's frames all may leave something to the next one.
 pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
     let units = || match &opened.elementary {
         Some(e) => e.units(data).unwrap_or_default(),
@@ -334,11 +336,15 @@ pub(crate) fn disposable(opened: &Opened, data: &[u8]) -> bool {
 /// picture of the old highest sub-layer may be referred to by one above it: from the first
 /// frame that shows that, a sequence parameter set allowing more sub-layers, one that doesn't
 /// read, or a picture above the configuration's highest, nothing more is left out. AV1's frame
-/// headers read only with those before them, so every one is followed here ([`Av1`]).
+/// headers read only with those before them, so every one is followed here ([`Av1`]), as are
+/// VC-1's sequence and entry point headers ([`Vc1`]).
 pub(crate) struct Skipping {
     limits: Limits,
     stopped: Cell<bool>,
     av1: RefCell<Option<Av1>>,
+    vc1: RefCell<Option<Vc1>>,
+    /// The latest time of a VC-1 frame that may not be left out.
+    latest: Cell<Option<i64>>,
 }
 
 impl Skipping {
@@ -349,6 +355,8 @@ impl Skipping {
             limits: *limits,
             stopped: Cell::new(false),
             av1: RefCell::new(None),
+            vc1: RefCell::new(None),
+            latest: Cell::new(None),
         }
     }
 
@@ -366,7 +374,29 @@ impl Skipping {
             self.stopped.set(read.is_none());
             return read.unwrap_or(false);
         }
+        if opened.codec == Codec::Vc1 {
+            let mut vc1 = self.vc1.borrow_mut();
+            let vc1 = vc1.get_or_insert_with(|| Vc1::new(opened));
+            return vc1.unreferenced(opened, data, &self.limits);
+        }
         !self.stopped.get() && disposable(opened, data)
+    }
+
+    /// Whether frame `data`, the next in decoding order, may be left out as
+    /// [`may_leave_out`](Self::may_leave_out) says, its time `t` with it. Some files give VC-1's
+    /// frames their times in decoding order (Matroska's `V_MS/VFW/FOURCC` tracks from some
+    /// writers): a B picture, shown before the anchor decoded before it, then has a later time than
+    /// that one's, which another picture takes when it is shown, and stays.
+    pub(crate) fn may_leave_out_at(&self, opened: &Opened, data: &[u8], t: i64) -> bool {
+        let may = self.may_leave_out(opened, data);
+        if opened.codec != Codec::Vc1 {
+            return may;
+        }
+        let latest = self.latest.get();
+        if !may {
+            self.latest.set(latest.max(Some(t)));
+        }
+        may && latest.is_some_and(|latest| t < latest)
     }
 }
 

@@ -6,9 +6,8 @@ use crate::b_mb::{Mode, fraction};
 use crate::block::Damaged;
 use crate::field::FieldMode;
 use crate::field_mv::{Diff, Scale};
-use crate::mc;
 use crate::pic::Pic;
-use crate::predict::Prediction;
+use crate::predict::{Planes, Prediction};
 use crate::state::Mv;
 
 impl Pic<'_> {
@@ -158,25 +157,23 @@ impl Pic<'_> {
             FieldMode::OneMv { mv, .. } => self.field_b_one(at, predict, mv)?,
             _ => self.field_b_four(at, predict == Mode::Backward)?,
         }
-        let mut prediction = Prediction::default();
         let (forward, backward) = (self.mb_mvs(at, false), self.mb_mvs(at, true));
+        let motion = self.field_motion();
+        let mut out = Planes::of(self.cur, self.lines, at);
         match predict {
             Mode::Forward => {
-                self.predict_field_mb(at, &forward, four, false, &mut prediction);
+                motion.macroblock(at, &forward, four, false, &mut out);
             }
             Mode::Backward => {
-                self.predict_field_mb(at, &backward, four, true, &mut prediction);
+                motion.macroblock(at, &backward, four, true, &mut out);
             }
             Mode::Interpolated | Mode::Direct => {
-                self.predict_field_mb(at, &forward, false, false, &mut prediction);
+                motion.macroblock(at, &forward, false, false, &mut out);
                 let mut other = Prediction::default();
-                self.predict_field_mb(at, &backward, false, true, &mut other);
-                mc::average(&mut prediction.y, &other.y);
-                for (a, b) in prediction.c.iter_mut().zip(&other.c) {
-                    mc::average(a, b);
-                }
+                motion.macroblock(at, &backward, false, true, &mut other.planes());
+                other.average_into(&mut out, 0, 1, self.luma_only);
             }
         }
-        self.field_residual(at, cbp, &prediction)
+        self.field_residual(at, cbp)
     }
 }

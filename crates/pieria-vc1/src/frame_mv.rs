@@ -5,7 +5,7 @@
 use crate::bits::Bits;
 use crate::block::Damaged;
 use crate::pic::Pic;
-use crate::state::{Mv, MvType};
+use crate::state::Mv;
 use crate::vlc::Vlc;
 
 /// Which of a macroblock's vectors is predicted.
@@ -52,31 +52,31 @@ pub(crate) fn read_differential(
 
 /// The average of two field vectors (clause 10.7.3.5.5).
 #[inline]
-fn average(a: Mv, b: Mv) -> (i32, i32) {
-    (
-        (i32::from(a.x) + i32::from(b.x) + 1) >> 1,
-        (i32::from(a.y) + i32::from(b.y) + 1) >> 1,
-    )
+fn average(a: (i32, i32), b: (i32, i32)) -> (i32, i32) {
+    ((a.0 + b.0 + 1) >> 1, (a.1 + b.1 + 1) >> 1)
+}
+
+/// A macroblock whose vectors are candidates: its first one's place in the grid of vectors, and
+/// whether they are field vectors.
+#[derive(Debug, Clone, Copy)]
+struct Near {
+    first: usize,
+    field: bool,
 }
 
 impl Pic<'_> {
-    /// The four vectors of the macroblock at (`mbx`, `mby`) in `grid` with its type, if it
-    /// lies in the picture and the slice and isn't intra.
-    fn neighbour_mvs(&self, grid: &[Mv], mbx: isize, mby: isize) -> Option<([Mv; 4], MvType)> {
+    /// The macroblock at (`mbx`, `mby`), if it lies in the picture and the slice and isn't intra.
+    #[inline]
+    fn near(&self, mbx: isize, mby: isize) -> Option<Near> {
         if mbx < 0 || mby < self.slice_top as isize || mbx as usize >= self.mb_w {
             return None;
         }
         let (mbx, mby) = (mbx as usize, mby as usize);
         let mb = self.st.mbs.get(mby * self.mb_w + mbx)?;
-        if mb.intra != 0 {
-            return None;
-        }
-        let w = self.mb_w * 2;
-        let get = |b: usize| {
-            let at = (mby * 2 + (b >> 1)) * w + mbx * 2 + (b & 1);
-            grid.get(at).copied().unwrap_or_default()
-        };
-        Some(([get(0), get(1), get(2), get(3)], mb.mv_type))
+        (mb.intra == 0).then_some(Near {
+            first: mby * self.mb_w * 4 + mbx * 2,
+            field: mb.mv_type.field(),
+        })
     }
 
     /// The candidate vectors for `target` of the macroblock at (`mbx`, `mby`), in the order
@@ -89,66 +89,65 @@ impl Pic<'_> {
     ) -> ([(i32, i32); 3], usize) {
         let (x, y) = (mbx as isize, mby as isize);
         let last = mbx + 1 == self.mb_w;
-        let left = self.neighbour_mvs(grid, x - 1, y);
-        let top = self.neighbour_mvs(grid, x, y - 1);
-        // C is the macroblock above to the right, or in a row's last column above to the left.
-        let corner = self.neighbour_mvs(grid, if last { x - 1 } else { x + 1 }, y - 1);
-        let own = |b: usize| -> Option<(i32, i32)> {
-            let w = self.mb_w * 2;
-            let m = grid.get((mby * 2 + (b >> 1)) * w + mbx * 2 + (b & 1))?;
-            Some((i32::from(m.x), i32::from(m.y)))
+        // Vector `b` of the macroblock whose first is `first`.
+        let vector = |first: usize, b: usize| {
+            let m = grid.get(first + (b >> 1) * self.mb_w * 2 + (b & 1));
+            m.map_or((0, 0), |m| (i32::from(m.x), i32::from(m.y)))
         };
-        let v = |m: Mv| (i32::from(m.x), i32::from(m.y));
+        let left = || self.near(x - 1, y);
+        let top = || self.near(x, y - 1);
+        // C is the macroblock above to the right, or in a row's last column above to the left.
+        let corner = || self.near(if last { x - 1 } else { x + 1 }, y - 1);
+        let own = |b: usize| Some(vector(mby * self.mb_w * 4 + mbx * 2, b));
         // For a frame vector: a field macroblock's two vectors on one side, averaged, or the
         // block `frame` of the others. For a field vector: the vector `field` of a field
         // macroblock, or the block `frame` of the others.
-        let at = |m: &[Mv; 4], i: usize| m.get(i).copied().unwrap_or_default();
-        let frame_from = |n: Option<([Mv; 4], MvType)>, frame: usize, side: usize| {
-            n.map(|(m, t)| {
-                if t.field() {
-                    average(at(&m, side), at(&m, side + 2))
+        let frame_from = |n: Option<Near>, frame: usize, side: usize| {
+            n.map(|n| {
+                if n.field {
+                    average(vector(n.first, side), vector(n.first, side + 2))
                 } else {
-                    v(at(&m, frame))
+                    vector(n.first, frame)
                 }
             })
         };
-        let field_from = |n: Option<([Mv; 4], MvType)>, frame: usize, field: usize| {
-            n.map(|(m, t)| v(at(&m, if t.field() { field } else { frame })))
+        let field_from = |n: Option<Near>, frame: usize, field: usize| {
+            n.map(|n| vector(n.first, if n.field { field } else { frame }))
         };
         let corner_block = if last { 3 } else { 2 };
         let corner_side = usize::from(last);
         let list: [Option<(i32, i32)>; 3] = match target {
             Target::Frame | Target::FrameBlock(0) => [
-                frame_from(left, 1, 1),
-                frame_from(top, 2, 0),
-                frame_from(corner, corner_block, corner_side),
+                frame_from(left(), 1, 1),
+                frame_from(top(), 2, 0),
+                frame_from(corner(), corner_block, corner_side),
             ],
             Target::FrameBlock(1) => [
                 own(0),
-                frame_from(top, 3, 1),
-                frame_from(corner, corner_block, corner_side),
+                frame_from(top(), 3, 1),
+                frame_from(corner(), corner_block, corner_side),
             ],
-            Target::FrameBlock(2) => [frame_from(left, 3, 1), own(0), own(1)],
+            Target::FrameBlock(2) => [frame_from(left(), 3, 1), own(0), own(1)],
             Target::FrameBlock(_) => [own(2), own(0), own(1)],
             Target::Field(false) | Target::FieldBlock(0) => [
-                field_from(left, 1, 1),
-                field_from(top, 2, 0),
-                field_from(corner, corner_block, corner_side),
+                field_from(left(), 1, 1),
+                field_from(top(), 2, 0),
+                field_from(corner(), corner_block, corner_side),
             ],
             Target::FieldBlock(1) => [
                 own(0),
-                field_from(top, 3, 1),
-                field_from(corner, corner_block, corner_side),
+                field_from(top(), 3, 1),
+                field_from(corner(), corner_block, corner_side),
             ],
             Target::Field(true) | Target::FieldBlock(2) => [
-                field_from(left, 3, 3),
-                field_from(top, 2, 2),
-                field_from(corner, corner_block, corner_block),
+                field_from(left(), 3, 3),
+                field_from(top(), 2, 2),
+                field_from(corner(), corner_block, corner_block),
             ],
             Target::FieldBlock(_) => [
                 own(2),
-                field_from(top, 3, 3),
-                field_from(corner, corner_block, corner_block),
+                field_from(top(), 3, 3),
+                field_from(corner(), corner_block, corner_block),
             ],
         };
         let mut valid = [(0, 0); 3];

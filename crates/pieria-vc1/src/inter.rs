@@ -5,37 +5,44 @@ use std::sync::LazyLock;
 
 use crate::block::{Damaged, coefficients};
 use crate::pic::Pic;
+use crate::simd;
 use crate::state::Quant;
 use crate::tables::scan;
 use crate::tables::small::{TTMB_ROWS, Transform, TransformCode};
-use crate::transform::{Block, inverse};
+use crate::transform::Block;
 
 /// Where each coefficient of each subblock goes in the 8 × 8 block, by coded order: the scan
 /// tables of clause 11.9.2 laid over the block.
 #[derive(Debug)]
 pub(crate) struct Scans {
     pub(crate) t8x8: [u8; 64],
-    /// Top and bottom.
-    t8x4: [[u8; 32]; 2],
+    /// Top and bottom. A subblock smaller than 64 has zeros after its places.
+    t8x4: [[u8; 64]; 2],
     /// Left and right.
-    t4x8: [[u8; 32]; 2],
+    t4x8: [[u8; 64]; 2],
     /// Top left, top right, bottom left, bottom right.
-    t4x4: [[u8; 16]; 4],
+    t4x4: [[u8; 64]; 4],
 }
 
 impl Scans {
     fn new(t8x8: &[u8; 64], t8x4: &[u8; 32], t4x8: &[u8; 32], t4x4: &[u8; 16]) -> Self {
         // A scan's index is row × width + column within its subblock.
-        let narrow = |i: u8, x: u8, y: u8| (i / 4 + y) * 8 + i % 4 + x;
+        let place = |order: &[u8], width: u8, x: u8, y: u8| {
+            let mut places = [0; 64];
+            for (to, &i) in places.iter_mut().zip(order) {
+                *to = (i / width + y) * 8 + i % width + x;
+            }
+            places
+        };
         Self {
             t8x8: *t8x8,
-            t8x4: [t8x4.map(|i| i), t8x4.map(|i| i + 32)],
-            t4x8: [t4x8.map(|i| narrow(i, 0, 0)), t4x8.map(|i| narrow(i, 4, 0))],
+            t8x4: [place(t8x4, 8, 0, 0), place(t8x4, 8, 0, 4)],
+            t4x8: [place(t4x8, 4, 0, 0), place(t4x8, 4, 4, 0)],
             t4x4: [
-                t4x4.map(|i| narrow(i, 0, 0)),
-                t4x4.map(|i| narrow(i, 4, 0)),
-                t4x4.map(|i| narrow(i, 0, 4)),
-                t4x4.map(|i| narrow(i, 4, 4)),
+                place(t4x4, 4, 0, 0),
+                place(t4x4, 4, 4, 0),
+                place(t4x4, 4, 0, 4),
+                place(t4x4, 4, 4, 4),
             ],
         }
     }
@@ -80,10 +87,9 @@ pub(crate) struct Transforms {
     started: bool,
 }
 
-/// A decoded inter block's residual, its transform, and which of its four 4 × 4 quarters
-/// belong to a subblock with coefficients (bit 0 top left, 1 top right, 2 bottom left, 3
-/// bottom right).
-pub(crate) type InterBlock = (Block, Transform, u8);
+/// A decoded inter block's transform, and which of its four 4 × 4 quarters belong to a subblock
+/// with coefficients (bit 0 top left, 1 top right, 2 bottom left, 3 bottom right).
+pub(crate) type Coded = (Transform, u8);
 
 impl Pic<'_> {
     /// The index of the rate tables for the picture's `PQUANT`: below 5, 5 to 12, above.
@@ -111,13 +117,15 @@ impl Pic<'_> {
         Ok(t)
     }
 
-    /// Decodes a coded inter block quantized with `q`, whose scans are `scans`.
+    /// Decodes a coded inter block quantized with `q`, whose scans are `scans`: its residual
+    /// into `block`, which is all zeros.
     pub(crate) fn inter_block(
         &mut self,
         t: &mut Transforms,
         q: Quant,
         scans: &Scans,
-    ) -> Result<InterBlock, Damaged> {
+        block: &mut Block,
+    ) -> Result<Coded, Damaged> {
         let first = !std::mem::replace(&mut t.started, true);
         // The transform, and its halves' pattern where a code gave it.
         let (transform, pattern) = match t.ttmb {
@@ -162,20 +170,21 @@ impl Pic<'_> {
             (_, None) if self.bits.bit() => (2, 2),
             (_, None) => (2, 1),
         };
-        let (block, quarters) = self.inter_residual(transform, count, coded, q, scans)?;
-        Ok((block, transform, quarters))
+        let quarters = self.inter_residual(transform, (count, coded), q, scans, block)?;
+        Ok((transform, quarters))
     }
 
     /// Decodes the subblocks `coded` (of `count`, the first in the highest bit) of a block of
     /// `transform`.
-    pub(crate) fn inter_residual(
+    #[inline(always)]
+    fn inter_residual(
         &mut self,
         transform: Transform,
-        count: usize,
-        coded: u32,
+        (count, coded): (usize, u32),
         q: Quant,
         scans: &Scans,
-    ) -> Result<(Block, u8), Damaged> {
+        block: &mut Block,
+    ) -> Result<u8, Damaged> {
         let set = self.t.coding_set(false, self.h.transacfrm, self.h.pqindex);
         let (double, add) = (
             i32::from(q.double),
@@ -185,13 +194,12 @@ impl Pic<'_> {
                 i32::from(q.mquant)
             },
         );
-        let mut block = [0i16; 64];
         let mut quarters = 0u8;
         for sub in 0..count {
             if coded >> (count - 1 - sub) & 1 == 0 {
                 continue;
             }
-            let (order, x, y, w, h, mask): (&[u8], _, _, _, _, u8) = match transform {
+            let (order, x, y, w, h, mask): (&[u8; 64], _, _, _, _, u8) = match transform {
                 Transform::T8x8 => (&scans.t8x8, 0, 0, 8, 8, 15),
                 Transform::T8x4 => {
                     let order = scans.t8x4.get(sub).ok_or(Damaged)?;
@@ -208,14 +216,14 @@ impl Pic<'_> {
             };
             quarters |= mask;
             coefficients(&mut self.bits, set, &mut self.esc, 0, w * h, |i, level| {
-                let at = order.get(i).copied().map_or(0, usize::from);
-                if let Some(v) = block.get_mut(at) {
+                let at = order.get(i & 63).copied().map_or(0, usize::from);
+                if let Some(v) = block.get_mut(at & 63) {
                     *v = (level * double + level.signum() * add) as i16;
                 }
             })?;
 
-            inverse(&mut block, x, y, w, h);
+            simd::inverse(block, x, y, w, h);
         }
-        Ok((block, quarters))
+        Ok(quarters)
     }
 }
