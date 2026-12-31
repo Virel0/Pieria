@@ -51,6 +51,9 @@ mod state;
 mod tables;
 mod threaded;
 mod transform;
+#[cfg(any(test, feature = "twins"))]
+#[doc(hidden)]
+pub mod twins;
 mod vlc;
 
 pub use decoder::{Decoder, Sink};
