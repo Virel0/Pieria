@@ -253,6 +253,33 @@ pub fn cdef(
     Some((each, twin))
 }
 
+/// [`cdef`] for a block of 8 × 8 samples held in bytes, whose window `window` holds from
+/// two rows above and two columns left of it, `stride` to a row: with each instruction set
+/// and then with the twin; none if the window doesn't hold the rows the taps read.
+pub fn cdef_bytes(
+    window: &[u8],
+    stride: usize,
+    taps: &[(usize, i16, i16, u32)],
+) -> Option<(Vec<Vec<u8>>, Vec<u8>)> {
+    use simd::cdef::bytes;
+    let block = bytes::Block {
+        window,
+        stride,
+        own: 2 * stride + 2,
+    };
+    let mut each = Vec::new();
+    for at in simd::levels() {
+        let mut out = [[0u8; 8]; 8];
+        if !bytes::filter_block(at, &block, taps, &mut out) {
+            return None;
+        }
+        each.push(out.as_flattened().to_vec());
+    }
+    let mut twin = [[0u8; 8]; 8];
+    bytes::filter_block_twin(&block, taps, &mut twin);
+    Some((each, twin.as_flattened().to_vec()))
+}
+
 /// [`cdef`] for a block at a frame's edge: `window` with each sample `gone` marks, counted
 /// from the window's first and outside the block, standing for a neighbour outside the
 /// frame, which the filter leaves out.

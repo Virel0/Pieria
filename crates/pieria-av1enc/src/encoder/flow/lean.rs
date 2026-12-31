@@ -32,6 +32,7 @@ use crate::plane::Plane;
 use crate::preset::Effort;
 use crate::search::REACH;
 use bridge::Filtering;
+pub(crate) use bridge::Window;
 pub(crate) use kept::Kept;
 
 /// A superblock row of the reconstruction: its band of every plane.
@@ -64,7 +65,7 @@ pub(super) struct Lean<'a, T> {
     /// Buffers for the threads.
     pub(super) works: &'a Mutex<Vec<Work<T>>>,
     /// Windows for the filters.
-    pub(super) windows: &'a Mutex<Vec<[Plane; 2]>>,
+    pub(super) windows: &'a Mutex<Vec<Window<T>>>,
 }
 
 /// A frame in hand: what its jobs leave for each other.
@@ -83,7 +84,7 @@ struct Hand<'a, T> {
     /// Each tile's rows, tried again.
     passed: Vec<Vec<Passed>>,
     /// The in-loop filters, if the frame has any.
-    filters: Option<Filtering<'a>>,
+    filters: Option<Filtering<'a, T>>,
     places: Cdfs,
 }
 

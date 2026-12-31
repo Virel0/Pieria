@@ -88,12 +88,8 @@ pub(crate) fn error<T: Sample>(
     let rows = recon.chunks(w.max(1)).zip(source.0.chunks(source.1.max(1)));
     let mut total = 0u64;
     for (a, b) in rows.take(shown.1) {
-        let mut sum = 0u32;
-        for (&x, &y) in a.iter().zip(b).take(shown.0) {
-            let d = Into::<i32>::into(x) - Into::<i32>::into(y);
-            sum += (d * d) as u32;
-        }
-        total += u64::from(sum);
+        let (a, b) = (a.get(..shown.0).unwrap_or(a), b.get(..shown.0).unwrap_or(b));
+        total += u64::from(T::squares(a, b));
     }
     total
 }

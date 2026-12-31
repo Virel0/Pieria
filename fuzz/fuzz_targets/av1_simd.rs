@@ -129,6 +129,28 @@ fuzz_target!(|data: &[u8]| {
                     assert_eq!(out, twin);
                 }
             }
+            // Samples of 8 bits also as bytes, with strengths a byte's filter has and any:
+            // the block of 8 × 8 as the 16-bit twin makes it.
+            if n == 8 && max == 255 {
+                let bytes: Vec<u8> = window.iter().map(|&s| s as u8).collect();
+                let small: Vec<(usize, i16, i16, u32)> = taps
+                    .iter()
+                    .map(|&(at, weight, strength, shift)| match extra & 1 {
+                        0 => (at, weight, 1 + strength % 15, shift),
+                        _ => (at, weight + (strength & 2), strength * 3, shift),
+                    })
+                    .collect();
+                if let Some((each, twin)) = twins::cdef_bytes(&bytes, stride, &small) {
+                    for out in each {
+                        assert_eq!(out, twin);
+                    }
+                    let block = (stride, 2 * stride + 2, 8);
+                    if let Some((_, wide)) = twins::cdef(&window, block, &small) {
+                        let wide: Vec<u8> = wide.as_flattened().iter().map(|&s| s as u8).collect();
+                        assert_eq!(wide, twin);
+                    }
+                }
+            }
             // The same block at a frame's edge: some samples around it stand for neighbours
             // outside the frame.
             let gone: Vec<usize> = (0..usize::from(extra % 40))

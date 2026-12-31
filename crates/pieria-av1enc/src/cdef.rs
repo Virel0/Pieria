@@ -7,6 +7,7 @@ mod bands;
 pub(crate) mod choose;
 mod gather;
 mod inside;
+pub(crate) use inside::taps;
 
 pub(crate) use bands::{filter_band, filter_on};
 #[cfg(test)]
@@ -68,7 +69,7 @@ impl Choices {
 }
 
 /// Whether the 8 × 8 block at 4 × 4 block `r`, `c` is skipped whole: CDEF leaves it as it is.
-fn skipped(grid: &Grid, r: usize, c: usize) -> bool {
+pub(crate) fn skipped(grid: &Grid, r: usize, c: usize) -> bool {
     grid.skip(r, c) && grid.skip(r + 1, c) && grid.skip(r, c + 1) && grid.skip(r + 1, c + 1)
 }
 
@@ -183,7 +184,7 @@ pub(crate) fn chroma_strengths(s: Strength, dir: usize, damping: u8, bit_depth: 
 }
 
 /// `FloorLog2( x )` of a positive `x`.
-fn floor_log2(x: i32) -> i32 {
+pub(crate) fn floor_log2(x: i32) -> i32 {
     31 - x.leading_zeros() as i32
 }
 
@@ -201,13 +202,22 @@ fn add_from<const N: usize>(sums: &mut [i16; 16], at: usize, values: [i16; N]) {
 /// A row of the block is added to each direction's sums at once, at the place the row and
 /// the direction give its first sample: a sum takes at most 8 samples of 8 bits.
 pub(crate) fn direction(p: &Plane, x0: usize, y0: usize, bit_depth: u8) -> Block {
-    let mut partial = [[0i16; 16]; 8];
-    let [d0, d1, d2, d3, d4, d5, d6, d7] = &mut partial;
-    for i in 0..8 {
+    direction_of(|i| {
         let mut x = [0i16; 8];
         for (x, &s) in x.iter_mut().zip(p.row(x0, y0 + i, 8)) {
             *x = ((s >> (bit_depth - 8)) as i16) - 128;
         }
+        x
+    })
+}
+
+/// [`direction`] for the block whose row `i` is `row(i)`: each sample at 8 bits, less 128.
+#[inline]
+pub(crate) fn direction_of(row: impl Fn(usize) -> [i16; 8]) -> Block {
+    let mut partial = [[0i16; 16]; 8];
+    let [d0, d1, d2, d3, d4, d5, d6, d7] = &mut partial;
+    for i in 0..8 {
+        let x = row(i);
         let [a, b, c, d, e, f, g, h] = x;
         let pairs = [a + b, c + d, e + f, g + h];
         add_from(d0, i, x);

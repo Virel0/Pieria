@@ -5,6 +5,7 @@
 //! `crate::search` gives with the same choices, which a test holds it to
 //! (`docs/decisions/av1-encoder.md`).
 
+pub(crate) mod cdef;
 pub(crate) mod cell;
 pub(crate) mod motion;
 pub(crate) mod planes;

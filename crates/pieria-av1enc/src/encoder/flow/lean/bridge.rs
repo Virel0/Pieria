@@ -6,13 +6,14 @@ use std::ops::Range;
 use std::sync::Mutex;
 
 use super::{Hand, Strip};
-use crate::cdef::{Cdef, Choices, filter_band};
+use crate::cdef::{Cdef, Choices};
 use crate::deblock::{Area, LoopFilter, filter_part};
 use crate::encoder::flow::again::{Passed, Passing, keep, wait};
 use crate::frame::{Grid, ROWS_ABOVE, SB4, TileRect};
 use crate::lean::Sample;
+use crate::lean::cdef::{Deblocked, filter_row};
 use crate::lean::planes::Band;
-use crate::plane::Plane;
+use crate::plane::{Plane, Rows};
 use crate::search::Search;
 use crate::tools::Filters;
 
@@ -167,22 +168,26 @@ const PAST: usize = 2;
 
 /// The filters of a frame, by superblock rows filtered in any order: `super::super::filter`'s,
 /// from and into planes of the samples' own size.
-pub(super) struct Filtering<'a> {
+/// A window a row is deblocked in, and room for its samples in their own size.
+pub(crate) type Window<T> = (Plane, Vec<T>);
+
+pub(super) struct Filtering<'a, T> {
     area: Area,
     lf: LoopFilter,
     /// CDEF's strengths and the blocks' sets, if the frame uses it: luma's alone.
     cdef: Option<&'a (Cdef, Choices)>,
-    /// Windows no thread is using: one a row is deblocked in, one CDEF makes it in.
-    windows: &'a Mutex<Vec<[Plane; 2]>>,
+    /// Windows no thread is using: one a row is deblocked in, and room for its samples in
+    /// their own size, which CDEF reads.
+    windows: &'a Mutex<Vec<Window<T>>>,
 }
 
-impl<'a> Filtering<'a> {
+impl<'a, T: Sample> Filtering<'a, T> {
     /// The deblocking filter and CDEF of `filters` for a frame of `area`, working in
     /// `windows`; none if it has neither.
     pub(super) fn new(
         area: Area,
         filters: &'a Filters,
-        windows: &'a Mutex<Vec<[Plane; 2]>>,
+        windows: &'a Mutex<Vec<Window<T>>>,
     ) -> Option<Self> {
         filters.any().then_some(Self {
             area,
@@ -204,12 +209,7 @@ impl<'a> Filtering<'a> {
 
     /// Filters row `k` of `frame` once: it and the rows beside it hold their last samples
     /// before the filters, and `grid` their blocks ([`Self::reads`]).
-    pub(super) fn filter<T: Sample>(
-        &self,
-        k: usize,
-        grid: &Grid,
-        frame: &[Strip<'_, T>],
-    ) -> Option<()> {
+    pub(super) fn filter(&self, k: usize, grid: &Grid, frame: &[Strip<'_, T>]) -> Option<()> {
         let mut windows = self.windows.lock().ok()?.pop().unwrap_or_default();
         for plane in 0..3 {
             self.plane((plane, k), grid, frame, &mut windows)?;
@@ -220,7 +220,7 @@ impl<'a> Filtering<'a> {
 
     /// The samples of `rows` of `plane` that `strip` holds, from before the filters, into
     /// `window`.
-    fn unfiltered<T: Sample>(
+    fn unfiltered(
         strip: &Strip<'_, T>,
         plane: usize,
         window: &mut Plane,
@@ -247,12 +247,12 @@ impl<'a> Filtering<'a> {
     }
 
     /// Filters superblock row `k` of `plane`, working in `windows`.
-    fn plane<T: Sample>(
+    fn plane(
         &self,
         (plane, k): (usize, usize),
         grid: &Grid,
         frame: &[Strip<'_, T>],
-        [window, out]: &mut [Plane; 2],
+        (window, room): &mut Window<T>,
     ) -> Option<()> {
         let (area, lf) = (self.area, self.lf);
         let (first, sub) = (k * SB4, plane.min(1));
@@ -285,20 +285,25 @@ impl<'a> Filtering<'a> {
             filter_part(window, plane, 1, grid, area, lf, (rows, all));
         }
         let own = samples(first..end);
-        let from = match (plane, self.cdef) {
-            (0, Some((cdef, choices))) => {
-                out.start(own.start, own.len() * across);
-                out.append(&*window, own.clone());
-                let mut bands = out.bands_mut(own.len(), own.len().max(1));
-                let band = bands.first_mut()?;
-                let with = (cdef, choices);
-                filter_band((&*window, &*window), band, 0, first, grid, area, with);
-                &*out
-            }
-            _ => &*window,
-        };
         let mut bands = strip.bands.write().ok()?;
-        narrow(from, bands.get_mut(plane)?, (0, across), own);
+        let band = bands.get_mut(plane)?;
+        let (Some((cdef, choices)), 0) = (self.cdef, plane) else {
+            narrow(window, band, (0, across), own);
+            return Some(());
+        };
+        // The row's samples as they are deblocked, then its blocks as CDEF makes them.
+        let (wide, stride, top) = window.rows_from();
+        let input = Deblocked {
+            rows: (T::held(wide, room), stride),
+            top,
+        };
+        for y in own {
+            let line = input.from(0, y).get(..across)?;
+            band.rest_mut(0, y as i64)
+                .get_mut(..across)?
+                .copy_from_slice(line);
+        }
+        filter_row(&input, band, first, grid, area, (cdef, choices));
         Some(())
     }
 }

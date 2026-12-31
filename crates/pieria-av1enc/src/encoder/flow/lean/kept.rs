@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use pieria_core::Error;
 
-use super::Lean;
+use super::{Lean, Window};
 use crate::cdf::Cdfs;
 use crate::coarse::Coarse;
 use crate::encoder::tiled::Coding;
@@ -29,7 +29,7 @@ pub(crate) struct Kept<T> {
     rows: Mutex<Vec<source::Row<T>>>,
     works: Mutex<Vec<Work<T>>>,
     /// The filters' windows.
-    windows: Mutex<Vec<[Plane; 2]>>,
+    windows: Mutex<Vec<Window<T>>>,
 }
 
 impl<T: Sample> Clone for Kept<T> {

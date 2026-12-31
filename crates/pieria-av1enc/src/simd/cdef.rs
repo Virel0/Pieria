@@ -6,6 +6,8 @@
 
 use super::Level;
 
+pub(crate) mod bytes;
+
 /// A neighbour a block's samples are filtered with: how far after a sample of the block the
 /// neighbour lies in the window, counted from the window's first sample (so never before
 /// it), its tap's weight, its strength (not zero) and how far a difference is shifted

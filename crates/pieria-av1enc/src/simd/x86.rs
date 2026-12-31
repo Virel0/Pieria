@@ -23,6 +23,7 @@ macro_rules! checked {
 mod blocks;
 mod bytes;
 mod cdef;
+mod cdef_bytes;
 pub(super) use blocks::{sad_block_narrow_sse41, sad_block_sse41};
 pub(super) use bytes::sad_bytes;
 mod quant;
@@ -190,4 +191,13 @@ pub(super) fn cdef_block_edged_sse41(
     out: &mut [[u16; 8]; 8],
 ) {
     checked!(cdef::block::<true>(block, taps, out));
+}
+
+/// [`super::cdef::bytes::filter_block`] with SSE4.1, for taps its vector code takes.
+pub(super) fn cdef_bytes_sse41(
+    block: &super::cdef::bytes::Block<'_>,
+    taps: &[super::cdef::Tap],
+    out: &mut [[u8; 8]; 8],
+) {
+    checked!(cdef_bytes::block(block, taps, out));
 }

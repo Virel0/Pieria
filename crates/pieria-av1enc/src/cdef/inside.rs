@@ -16,7 +16,7 @@ use crate::simd::{self, cdef::Tap};
 /// The neighbours `f` reads with a strength that isn't zero, in a plane of `stride` samples
 /// a row, each placed from the sample two rows above and two columns left of the one it is
 /// a neighbour of; and how many there are.
-fn taps(f: Filter, stride: usize) -> ([Tap; 12], usize) {
+pub(crate) fn taps(f: Filter, stride: usize) -> ([Tap; 12], usize) {
     let set = usize::from((f.pri >> f.shift) & 1 == 1) * 2;
     let offset = |dir: usize, k: usize, i: usize| {
         isize::from(

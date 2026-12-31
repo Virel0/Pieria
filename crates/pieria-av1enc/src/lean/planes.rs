@@ -139,6 +139,21 @@ impl<T: Sample> Band<'_, T> {
         }
     }
 
+    /// Copies the 8 × 8 block `block` to column `x` of row `y`, which the band holds.
+    #[inline]
+    pub(crate) fn put_eight(&mut self, (x, y): (usize, usize), block: &[[T; 8]; 8]) {
+        let stride = self.stride;
+        let Some(first) = self.index(x as i64, y as i64) else {
+            return;
+        };
+        for (i, line) in block.iter().enumerate() {
+            let into = self.samples.get_mut(first + i * stride..);
+            if let Some(into) = into.and_then(|into| into.first_chunk_mut::<8>()) {
+                *into = *line;
+            }
+        }
+    }
+
     /// Fills the borders beside and, for the first and the last band, above and below a
     /// frame of which `width` × `height` samples show: every sample of the band past those
     /// becomes the nearest that shows.

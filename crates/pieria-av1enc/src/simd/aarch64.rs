@@ -16,6 +16,7 @@ macro_rules! neon {
 mod bytes;
 pub(super) use bytes::sad_bytes;
 mod cdef;
+mod cdef_bytes;
 mod rows;
 pub(super) use rows::{sad_block, sad_block_narrow};
 mod taps;
@@ -41,4 +42,13 @@ pub(super) fn cdef_block_edged(
     out: &mut [[u16; 8]; 8],
 ) {
     neon!(cdef::block::<true>(block, taps, out));
+}
+
+/// [`super::cdef::bytes::filter_block`] on aarch64, for taps its vector code takes.
+pub(super) fn cdef_bytes(
+    block: &super::cdef::bytes::Block<'_>,
+    taps: &[super::cdef::Tap],
+    out: &mut [[u8; 8]; 8],
+) {
+    neon!(cdef_bytes::block(block, taps, out));
 }
