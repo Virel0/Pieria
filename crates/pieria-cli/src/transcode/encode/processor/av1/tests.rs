@@ -1,3 +1,4 @@
+use std::iter;
 use std::sync::Arc;
 
 use pieria_h264enc::Shared;
@@ -98,12 +99,17 @@ fn coded(size: [u32; 2], depth: u8, lies: Lies, threads: usize) -> Vec<Vec<u8>> 
         let back = encoder.push(picture(n, size, depth, lies), key).unwrap();
         // A lent picture's buffer isn't the pool's.
         assert_eq!(back.is_some(), lies != Lies::Shared);
-        let coded = encoder.take().unwrap();
-        assert_eq!((coded.number, coded.key), (n as u64, key));
-        assert!(encoder.take().is_none());
-        out.push(coded.data);
+        out.extend(iter::from_fn(|| encoder.take()));
     }
-    out
+    // Pictures of a group come out after it, the last ones once the encoder is told to end.
+    encoder.finish().unwrap();
+    out.extend(iter::from_fn(|| encoder.take()));
+    assert_eq!(out.len(), 8);
+    let coded = out.into_iter().enumerate().map(|(n, coded)| {
+        assert_eq!((coded.number, coded.key), (n as u64, n % 4 == 0));
+        coded.data
+    });
+    coded.collect()
 }
 
 #[test]
