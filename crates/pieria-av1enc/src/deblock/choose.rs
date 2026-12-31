@@ -137,3 +137,16 @@ pub(crate) fn by_quantizer(qindex: u8) -> LoopFilter {
         sharpness: 0,
     }
 }
+
+/// The levels a frame at `qindex` takes without a search: [`by_quantizer`]'s, or for
+/// [`crate::Preset::LIVE`] (`live`) those with chroma's half as strong again
+/// (`docs/decisions/av1-encoder.md`).
+pub(crate) fn levels_for(qindex: u8, live: bool) -> LoopFilter {
+    let mut lf = by_quantizer(qindex);
+    if let (true, [_, _, chroma @ ..]) = (live, &mut lf.level) {
+        for level in chroma {
+            *level = (*level + *level / 2).min(MAX_LEVEL);
+        }
+    }
+    lf
+}

@@ -8,6 +8,7 @@
 pub(crate) mod cdef;
 pub(crate) mod cell;
 pub(crate) mod field;
+pub(crate) mod left;
 pub(crate) mod motion;
 pub(crate) mod planes;
 pub(crate) mod predict;

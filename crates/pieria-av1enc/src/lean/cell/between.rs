@@ -366,8 +366,7 @@ impl<T: Sample> Search<'_, '_, T> {
             mv: if refs == Refs::Both { p1 } else { [0, 0] },
             skip_mode: false,
         };
-        let well = sad * limits.well <= area * step;
-        let choice = self.evaluate(&chosen, second, (x, y, bsl), (!well, luma));
+        let choice = self.evaluate(&chosen, second, (x, y, bsl), luma);
         if bsl < 4 && !choice.skip && sad > area * step * limits.retry {
             let cost = choice.cost;
             self.retries.push(Retry { r, c, cost });

@@ -33,11 +33,12 @@ use pieria_core::Error;
 
 use crate::cdef::{Choices, set_for};
 use crate::cdf::Cdfs;
-use crate::deblock::{Area, LoopFilter, by_quantizer};
+use crate::deblock::{Area, LoopFilter, levels_for};
 use crate::ec::tokens::Tokens;
 use crate::frame::{FrameState, Grid, Mv, Node, ROWS_ABOVE, SB4, TileRect};
 use crate::inter::Reference;
 use crate::plane::Plane;
+use crate::quant::chroma_delta;
 use crate::search::retry::Retry;
 use crate::tools::Filters;
 
@@ -314,6 +315,7 @@ impl Encoder {
                 filters: &filters,
                 cdfs,
                 bound: self.bound(),
+                chroma_delta: chroma_delta(qindex, effort.live),
                 inter: true,
                 carried,
                 threads,
@@ -341,10 +343,10 @@ impl Encoder {
             cols,
             idx: vec![0; cols * frame.mi_rows.div_ceil(SB4)],
         };
-        let set = || (set_for(frame.qindex, self.preset.effort().live), choices());
+        let set = || (set_for(frame.qindex, self.live()), choices());
         Filters {
             lf: match self.tools.deblock {
-                true => by_quantizer(frame.qindex),
+                true => levels_for(frame.qindex, self.live()),
                 false => LoopFilter::default(),
             },
             cdef: self.tools.cdef.then(set),

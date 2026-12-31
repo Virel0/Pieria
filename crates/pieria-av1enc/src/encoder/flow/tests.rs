@@ -48,6 +48,7 @@ fn a_row_whose_blocks_cannot_be_gathered_lets_the_row_after_go() {
             filters: &filters,
             cdfs: &cdfs,
             bound: encoder.bound(),
+            chroma_delta: 0,
             inter: true,
             carried: false,
             threads: 2,

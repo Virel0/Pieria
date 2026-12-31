@@ -3,11 +3,13 @@
 
 use super::Search;
 use crate::frame::{Block, Inter, Node, Refs, Second};
+use crate::lean::left::{self, Left};
 use crate::lean::predict::{average, predict, predict_wide};
 use crate::lean::sample::Sample;
 use crate::lean::trial::{Tried, error, trial};
-use crate::search::INTER_BITS;
+use crate::quant::estimate_bits;
 use crate::search::inter::Candidate;
+use crate::search::{INTER_BITS, LIVE_SKIP};
 use crate::tables::tx_type;
 
 /// An inter block, coded one way: its samples are the work's predictions if it is
@@ -36,17 +38,17 @@ impl<T: Sample> Search<'_, '_, T> {
     }
 
     /// Predicts the block at luma sample `x`, `y` moved by `inter`'s vector into the
-    /// work's predictions, the luma one being the one a refinement kept if `luma`; and the
-    /// squared error of the three.
+    /// work's predictions, the luma one being the one a refinement kept if `luma`; and
+    /// what it leaves of each.
     fn predicted(
         &mut self,
         (inter, second): (&Inter, Second),
         (x, y, bsl): (usize, usize, u32),
         luma: bool,
-    ) -> f64 {
+    ) -> [Left; 3] {
         let n = 4usize << bsl;
-        let mut error_of = 0.0;
-        for plane in 0..3 {
+        let mut leaves = [Left::default(); 3];
+        for (plane, leaves) in leaves.iter_mut().enumerate() {
             let sub = plane.min(1);
             let (side, at) = (n >> sub, (x >> sub, y >> sub));
             let shown = self.shown(plane, at, side);
@@ -89,24 +91,27 @@ impl<T: Sample> Search<'_, '_, T> {
             }
             let pred = pred.get(..side * side).unwrap_or(&[]);
             let source = cell.source.from(plane, at.0, at.1);
-            error_of += error(pred, side, source, shown) as f64;
+            let error = error(pred, side, source, shown) as f64;
+            *leaves = Left::of((pred, side), source, error);
         }
-        error_of
+        leaves
     }
 
     /// Codes the luma block at sample `x`, `y`, and its chroma, predicted as `candidate`
-    /// says: without residual, or if `coded` the cheaper of that and with it. If `luma`,
-    /// the luma prediction is the one a refinement kept.
+    /// says: without residual, or if that leaves enough ([`left::tried`]) the cheaper of
+    /// that and with it. If `luma`, the luma prediction is the one a refinement kept.
     pub(super) fn evaluate(
         &mut self,
         candidate: &Candidate,
         second: Second,
         (x, y, bsl): (usize, usize, u32),
-        (coded, luma): (bool, bool),
+        luma: bool,
     ) -> Choice {
-        let mode_cost = self.cell.tools.lambda * (INTER_BITS + candidate.bits);
-        let with = (&candidate.inter, second);
-        let skip_cost = self.predicted(with, (x, y, bsl), luma) + mode_cost;
+        let lambda = self.cell.tools.lambda;
+        let mode_cost = lambda * (INTER_BITS + candidate.bits);
+        let leaves = self.predicted((&candidate.inter, second), (x, y, bsl), luma);
+        let [y_error, u_error, v_error] = leaves.map(|left| left.error);
+        let skip_cost = y_error + u_error + v_error + mode_cost - lambda * LIVE_SKIP;
         let skipped = Choice {
             inter: candidate.inter,
             second,
@@ -114,21 +119,25 @@ impl<T: Sample> Search<'_, '_, T> {
             skip: true,
             cost: skip_cost,
         };
-        if bsl == 4 || !self.cell.coefficients || !coded {
+        if bsl == 4 || !self.cell.coefficients {
             return skipped;
         }
+        let quantizers = [&self.cell.tools.luma.0, &self.cell.tools.chroma.0];
+        let Some([try_y, try_u, try_v]) = left::tried(&leaves, quantizers, self.cell.bounds.spare) else {
+            return skipped;
+        };
         // No trial costs less than nothing, so once those made cost what going without
         // residual does, the rest can't change that it wins.
         let mut trials = [Tried::default(); 3];
         let [a, b, c] = &mut trials;
-        *a = self.trial(0, (x, y, bsl));
+        *a = self.coded(0, (x, y, bsl), (try_y, y_error));
         let mut kept = a.cost + mode_cost < skip_cost;
         if kept {
-            *b = self.trial(1, (x, y, bsl));
+            *b = self.coded(1, (x, y, bsl), (try_u, u_error));
             kept = a.cost + b.cost + mode_cost < skip_cost;
         }
         if kept {
-            *c = self.trial(2, (x, y, bsl));
+            *c = self.coded(2, (x, y, bsl), (try_v, v_error));
         }
         let cost = a.cost + b.cost + c.cost + mode_cost;
         if !kept || cost >= skip_cost {
@@ -141,6 +150,32 @@ impl<T: Sample> Search<'_, '_, T> {
             skipped: false,
             skip: trials.iter().all(|t| t.end == 0),
             cost,
+        }
+    }
+
+    /// `plane`'s transform block of the block at luma sample `x`, `y`: its trial if `tried`,
+    /// else its prediction, whose squared error is `error`, without a level.
+    fn coded(
+        &mut self,
+        plane: usize,
+        at: (usize, usize, u32),
+        (tried, error): (bool, f64),
+    ) -> Tried {
+        if tried {
+            return self.trial(plane, at);
+        }
+        let side = (4usize << at.2) >> plane.min(1);
+        let work = &mut *self.cell.work;
+        if let (Some(pred), Some(coded)) = (work.preds.get(plane), work.coded.get_mut(plane)) {
+            let pred = pred.get(..side * side).unwrap_or(&[]);
+            if let Some(coded) = coded.get_mut(..pred.len()) {
+                coded.copy_from_slice(pred);
+            }
+        }
+        Tried {
+            cost: error + self.cell.tools.lambda * estimate_bits(&[], 0, 0),
+            end: 0,
+            rows: 0,
         }
     }
 
@@ -168,7 +203,7 @@ impl<T: Sample> Search<'_, '_, T> {
         trial(
             &cell.tools,
             block,
-            (tx, shown),
+            (plane, tx, shown),
             (levels, recon),
             &mut work.room,
         )

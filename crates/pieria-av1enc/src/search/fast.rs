@@ -118,12 +118,10 @@ impl Search<'_> {
             (mv, false)
         };
         let candidate = candidate(&stack, origin, mv);
-        // Without a transform type to try, the block is coded without residual.
+        // Without a transform type to try, the block is coded without residual; the live
+        // preset tells from its prediction which planes to try.
         let live = self.effort.live;
-        let well = match live {
-            true => sad * LIVE_WELL <= area * step,
-            false => predicted_well(sad, area, step),
-        };
+        let well = !live && predicted_well(sad, area, step);
         let kinds: &[u8] = if well { &[] } else { &[tx_type::DCT_DCT] };
         let at = (x, y, bsl);
         let choice: Choice = self.evaluate(&candidate, at, reference, &sources, (kinds, luma));
@@ -216,17 +214,10 @@ impl Search<'_> {
 }
 
 /// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
-/// absolute difference a sample must stay within to go without residual, its transform not
-/// tried: past it the block is coded both ways and the cheaper kept. Its blocks are tried
-/// again as intra blocks past one step a sample. A thirty-second of the step at first; a
-/// twenty-fourth measured as many bytes at the same VMAF and 0.3 points more at the same
-/// SSIM for 1.8 % fewer instructions (`docs/decisions/av1-encoder.md`).
-pub(crate) const LIVE_WELL: u64 = 24;
-
-/// For [`crate::Preset::LIVE`], the divisor of the quantizer's step that a block's mean
 /// absolute difference a sample must pass for its vector to be refined to quarter samples:
-/// a twelfth, where the search stops at a sixteenth.
-pub(crate) const LIVE_REFINE: u64 = 12;
+/// a sixth, where the search stops at a sixteenth. Its blocks are tried again as intra
+/// blocks past one step a sample.
+pub(crate) const LIVE_REFINE: u64 = 6;
 
 /// The vector of the first inter block of `node`, if it has one.
 pub(crate) fn vector(node: &Node) -> Option<Mv> {

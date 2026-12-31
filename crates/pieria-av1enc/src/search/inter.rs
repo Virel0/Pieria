@@ -6,12 +6,14 @@
 //! plus the multiplier times a guess at the bits. The cheapest wins, against the best intra block where
 //! one is allowed; a 64 × 64 square is only ever an inter block without residual.
 
-use super::{Search, Trial, block};
+use super::{LIVE_SKIP, Search, Trial, block};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Block, Inter, Node, inter_mode};
 use crate::inter::{Reference, predict_in};
+use crate::lean::left::{self, Left};
 use crate::motion::{self, Target};
 use crate::mvcode;
 use crate::mvstack::{self, Stack};
+use crate::quant::estimate_bits;
 use crate::tables::{inter_chroma_tx_type, tx_type};
 
 /// A guess at the bits of `is_inter` and the reference frame of an inter block.
@@ -234,14 +236,16 @@ impl Search<'_> {
             predict_in(reference, at, (side, side), mv, bit_depth, out, room);
         }
         let mode_cost = self.lambda * (INTER_BITS + candidate.bits);
-        let skip_cost = (0..3)
-            .zip(preds.iter().zip(sources))
-            .map(|(p, (pred, source))| {
-                let sub = usize::from(p > 0);
-                self.distortion(p, x >> sub, y >> sub, pred, source)
-            })
-            .sum::<f64>()
-            + mode_cost;
+        let mut errors = [0.0; 3];
+        for (p, (error, (pred, source))) in
+            errors.iter_mut().zip(preds.iter().zip(sources)).enumerate()
+        {
+            let sub = usize::from(p > 0);
+            *error = self.distortion(p, x >> sub, y >> sub, pred, source);
+        }
+        let live = self.effort.live;
+        let favour = if live { self.lambda * LIVE_SKIP } else { 0.0 };
+        let skip_cost = errors.iter().sum::<f64>() + mode_cost - favour;
         // Without residual the block is its prediction, and holds no levels: none is read
         // of a block that is skipped.
         let skipped = |preds| Choice {
@@ -255,10 +259,18 @@ impl Search<'_> {
         if bsl == 4 || !self.coefficients {
             return skipped(preds);
         }
+        let tried = match live {
+            true => self.tried_planes(&preds, sources, errors),
+            false => Some([true; 3]),
+        };
+        let Some([try_y, try_u, try_v]) = tried else {
+            return skipped(preds);
+        };
         let tx = bsl as usize;
         let mut luma: Option<(u8, Trial)> = None;
         for &kind in kinds {
-            let trial = self.trial(0, x, y, tx, kind, &preds[0], &sources[0]);
+            let how = (kind, (!try_y).then_some(errors[0]));
+            let trial = self.coded(0, (x, y, tx), how, &preds[0], &sources[0]);
             if luma.as_ref().is_none_or(|(_, b)| trial.cost < b.cost) {
                 luma = Some((kind, trial));
             }
@@ -273,11 +285,14 @@ impl Search<'_> {
         }
         let coded = luma.levels.iter().any(|&l| l != 0);
         let chroma_kind = inter_chroma_tx_type(kind, tx - 1, coded);
-        let u = self.trial(1, x / 2, y / 2, tx - 1, chroma_kind, &preds[1], &sources[1]);
+        let at = (x / 2, y / 2, tx - 1);
+        let how = (chroma_kind, (!try_u).then_some(errors[1]));
+        let u = self.coded(1, at, how, &preds[1], &sources[1]);
         if luma.cost + u.cost + mode_cost >= skip_cost {
             return skipped(preds);
         }
-        let v = self.trial(2, x / 2, y / 2, tx - 1, chroma_kind, &preds[2], &sources[2]);
+        let how = (chroma_kind, (!try_v).then_some(errors[2]));
+        let v = self.coded(2, at, how, &preds[2], &sources[2]);
         let cost = luma.cost + u.cost + v.cost + mode_cost;
         if cost >= skip_cost {
             return skipped(preds);
@@ -292,6 +307,44 @@ impl Search<'_> {
             levels: [luma.levels, u.levels, v.levels],
             recon: [luma.recon, u.recon, v.recon],
             cost,
+        }
+    }
+
+    /// The planes of the block predicted as `preds`, with the squared errors `errors`, that
+    /// [`left::tried`] says to try a transform of; none if it goes without residual.
+    fn tried_planes(
+        &self,
+        preds: &[Vec<u16>; 3],
+        sources: &[Vec<u16>; 3],
+        errors: [f64; 3],
+    ) -> Option<[bool; 3]> {
+        let mut leaves = [Left::default(); 3];
+        let planes = preds.iter().zip(sources).zip(errors);
+        for (left, ((pred, source), error)) in leaves.iter_mut().zip(planes) {
+            let side = pred.len().isqrt();
+            *left = Left::of((pred, side), (source, side), error);
+        }
+        left::tried(&leaves, [&self.quantizer, &self.chroma.0])
+    }
+
+    /// The trial of `plane`'s transform block at `x`, `y`, `4 << tx` wide, with the
+    /// transform `kind`; or if the prediction's squared error `without` is given, the block
+    /// as its prediction, without a level.
+    fn coded(
+        &mut self,
+        plane: usize,
+        (x, y, tx): (usize, usize, usize),
+        (kind, without): (u8, Option<f64>),
+        pred: &[u16],
+        source: &[u16],
+    ) -> Trial {
+        match without {
+            None => self.trial(plane, x, y, tx, kind, pred, source),
+            Some(error) => Trial {
+                levels: vec![0; pred.len()],
+                recon: pred.to_vec(),
+                cost: error + self.lambda * estimate_bits(&[], tx, 0),
+            },
         }
     }
 

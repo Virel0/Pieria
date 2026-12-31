@@ -17,10 +17,12 @@ mod fast;
 pub(crate) mod inter;
 mod intra;
 mod key;
+mod live;
 pub(crate) mod retry;
 pub(crate) use coarse::REACH;
-pub(crate) use fast::{LIVE_REFINE, LIVE_WELL, candidate, vector};
+pub(crate) use fast::{LIVE_REFINE, candidate, vector};
 pub(crate) use inter::INTER_BITS;
+pub(crate) use live::{LIVE_LAMBDA, LIVE_SKIP};
 
 use crate::forward::Forward;
 use crate::frame::{Decoded, Entry, Node, SB4, TileState};
@@ -37,11 +39,6 @@ use crate::transform::{inverse_2d_alone, inverse_2d_first};
 /// (an AC step over 8, for every square transform size), a bit is worth `LAMBDA · Δ²` of
 /// squared error.
 const LAMBDA: f64 = 0.13;
-/// What [`crate::Preset::LIVE`] multiplies the multiplier by: measured on film against
-/// another encoder, by bytes at equal VMAF and SSIM, where the multiplier above was
-/// measured on synthetic clips by bytes at equal PSNR.
-pub(crate) const LIVE_LAMBDA: f64 = 0.5;
-
 /// The Lagrange multiplier of a frame at `quantizer`: what a bit is worth in squared error.
 pub(crate) fn lambda(quantizer: &Quantizer) -> f64 {
     let step = f64::from(quantizer.ac()) / 8.0;
@@ -95,6 +92,8 @@ pub(crate) struct Search<'a> {
     frame: TileState<'a>,
     forward: &'a Forward,
     quantizer: Quantizer,
+    /// Chroma's quantizer, and how the quick DCT's coefficients become levels with it.
+    chroma: (Quantizer, crate::forward::Steps),
     lambda: f64,
     /// Whether blocks may have coefficients; without, every block is its prediction.
     coefficients: bool,
@@ -122,6 +121,7 @@ impl<'a> Search<'a> {
             frame,
             forward,
             quantizer,
+            chroma: (quantizer, Default::default()),
             lambda: lambda(&quantizer),
             coefficients,
             reference,
@@ -135,8 +135,10 @@ impl<'a> Search<'a> {
     pub(crate) fn with_effort(mut self, effort: Effort) -> Self {
         if effort.live && !self.effort.live {
             self.lambda *= LIVE_LAMBDA;
-            let rules = |tx| self.quantizer.rules(tx, self.lambda);
-            self.steps = crate::forward::Steps::new(rules);
+            let [luma, chroma] = Quantizer::live(self.frame.bit_depth, self.frame.qindex);
+            let steps = |q: Quantizer| crate::forward::Steps::new(|tx| q.rules(tx, self.lambda));
+            (self.steps, self.chroma) = (steps(luma), (chroma, steps(chroma)));
+            self.quantizer = luma;
         }
         self.effort = effort;
         self
@@ -243,7 +245,7 @@ impl<'a> Search<'a> {
         self.forward
             .transform_in(residual, tx, kind, coefficients, &mut room.forward);
         let mut levels = vec![0; n];
-        let quantizer = &self.quantizer;
+        let (quantizer, _) = self.levels_in(plane);
         let mut eob = match self.effort.live {
             true => match quantizer.extent(coefficients, tx) {
                 0 => 0,
@@ -262,22 +264,6 @@ impl<'a> Search<'a> {
         self.tried((plane, x, y, tx), kind, (pred, source), (levels, eob, rows))
     }
 
-    /// [`Search::trial`] with the DCT both ways, the levels made by `quick` straight from
-    /// the samples.
-    fn quick_trial(
-        &mut self,
-        quick: &crate::forward::Quick,
-        (plane, x, y, tx): (usize, usize, usize, usize),
-        pred: &[u16],
-        source: &[u16],
-    ) -> Trial {
-        let mut levels = vec![0; pred.len()];
-        let room = &mut self.scratch.forward;
-        let made = quick.levels((source, pred), tx, &self.steps, &mut levels, room);
-        let levels = (levels, made.end, made.rows);
-        self.tried((plane, x, y, tx), DCT_DCT, (pred, source), levels)
-    }
-
     /// The trial of the transform block at `x`, `y` of `plane` whose levels are `levels`,
     /// ending at `eob` and all zero past their first `rows` rows: reconstructed as the
     /// decoder will, and its cost.
@@ -292,6 +278,7 @@ impl<'a> Search<'a> {
         let whole = tx < 4 && n == (4usize << tx) * (4usize << tx);
         let mut recon = pred.to_vec();
         if eob > 0 {
+            let (quantizer, _) = self.levels_in(plane);
             let room = &mut self.scratch;
             held(&mut room.dequant, n, whole);
             held(&mut room.inverse, n, whole);
@@ -300,7 +287,7 @@ impl<'a> Search<'a> {
             // Only the rows that hold levels are read, in eights.
             let used = (rows.next_multiple_of(8) * (4 << tx)).min(n);
             if let (Some(some), Some(into)) = (levels.get(..used), dequant.get_mut(..used)) {
-                self.quantizer.dequantize(some, tx, into);
+                quantizer.dequantize(some, tx, into);
             }
             let depth = self.frame.bit_depth;
             // A block of one level, the first, takes two transforms of one row.

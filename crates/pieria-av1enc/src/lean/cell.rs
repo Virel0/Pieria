@@ -21,7 +21,7 @@ use crate::motion::{APART_LIMIT, Spot};
 use crate::mvstack;
 use crate::preset::Bounds;
 use crate::search::retry::Retry;
-use crate::search::{LIVE_REFINE, LIVE_WELL, candidate, vector};
+use crate::search::{LIVE_REFINE, candidate, vector};
 
 /// A frame's sizes.
 #[derive(Debug, Clone, Copy)]
@@ -227,7 +227,7 @@ impl<T: Sample> Search<'_, '_, T> {
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
         // The quantizer's step in samples.
-        let step = (self.cell.tools.quantizer.ac() as u64 / 8).max(1);
+        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
         let spot = Spot {
             x,
             y,
@@ -266,9 +266,7 @@ impl<T: Sample> Search<'_, '_, T> {
             (mv, false)
         };
         let candidate = candidate(&stack, origin, mv);
-        // Predicted well enough, the block goes without residual, its transform not tried.
-        let well = sad * LIVE_WELL <= area * step;
-        let choice = self.evaluate(&candidate, Second::default(), (x, y, bsl), (!well, luma));
+        let choice = self.evaluate(&candidate, Second::default(), (x, y, bsl), luma);
         if bsl < 4 && !choice.skip && sad > area * step {
             let cost = choice.cost;
             self.retries.push(Retry { r, c, cost });

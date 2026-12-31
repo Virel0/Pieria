@@ -15,10 +15,12 @@ mod pass;
 
 pub(crate) use bands::apply_on;
 #[cfg(test)]
+pub(crate) use choose::by_quantizer;
+#[cfg(test)]
 pub(crate) use choose::choose;
 #[cfg(test)]
 pub(crate) use choose::error;
-pub(crate) use choose::{by_quantizer, choose_to};
+pub(crate) use choose::{choose_to, levels_for};
 
 use std::ops::Range;
 

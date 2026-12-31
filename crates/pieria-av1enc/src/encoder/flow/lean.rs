@@ -23,7 +23,7 @@ use crate::ec::tokens::Tokens;
 use crate::encoder::apart::beside;
 use crate::encoder::symbols;
 use crate::encoder::tiled::{Coding, Written};
-use crate::forward::Forward;
+use crate::forward::{Forward, Steps};
 use crate::frame::{FrameState, Grid, Mv, ROWS_ABOVE, SB4, TileRect};
 use crate::lean::cell::{self, Back, Dims, Moves, Work};
 use crate::lean::field::Field;
@@ -31,6 +31,7 @@ use crate::lean::planes::Band;
 use crate::lean::trial::Tools;
 use crate::lean::{Frame, Sample, source};
 use crate::preset::Effort;
+use crate::quant::Quantizer;
 use crate::search::REACH;
 pub(crate) use bridge::Window;
 use bridge::{Filtering, Unfiltered};
@@ -125,8 +126,9 @@ impl<T: Sample> Lean<'_, T> {
         // Every row is finished by a job, whether the frame has filters or not.
         let parts = filters.as_ref().map_or(1, Filtering::parts);
         let plan = Plan::new(&rects, lanes, size.0).parts(parts);
-        let quantizer = crate::quant::Quantizer::new(frame.bit_depth, frame.qindex);
-        let lambda = crate::search::lambda(&quantizer) * crate::search::LIVE_LAMBDA;
+        let [luma, chroma] = Quantizer::live(frame.bit_depth, frame.qindex);
+        let lambda = crate::search::lambda(&luma) * crate::search::LIVE_LAMBDA;
+        let made = |q: Quantizer| (q, Steps::new(|tx| q.rules(tx, lambda)));
         let Some(quick) = self.forward.quicker() else {
             return Ok(None);
         };
@@ -141,8 +143,8 @@ impl<T: Sample> Lean<'_, T> {
             lean: self,
             tools: Tools {
                 quick,
-                quantizer,
-                steps: crate::forward::Steps::new(|tx| quantizer.rules(tx, lambda)),
+                luma: made(luma),
+                chroma: made(chroma),
                 lambda,
             },
             size,

@@ -16,6 +16,7 @@ use crate::lean::{Frame, Sample, source};
 use crate::obu::{self, kind};
 use crate::order::Order;
 use crate::plane::Plane;
+use crate::quant::chroma_delta;
 
 /// A frame kept to predict from: its reconstruction, its borders filled, and the small
 /// copies of its luma plane.
@@ -295,6 +296,7 @@ impl Encoder {
                 filters: &filters,
                 cdfs: &cdfs,
                 bound: self.bound(),
+                chroma_delta: chroma_delta(frame.qindex, true),
                 inter: true,
                 carried: saved.is_some(),
                 threads: places.threads.max(1),

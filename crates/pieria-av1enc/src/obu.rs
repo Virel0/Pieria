@@ -221,6 +221,7 @@ pub(crate) fn frame(stream: &Stream, base_q_idx: u8, filters: &Filters, tile: &[
     };
     let header = Header {
         base_q_idx,
+        chroma_delta: 0,
         inter: false,
         filters,
         layout: &layout,
@@ -245,6 +246,8 @@ const REFS_PER_FRAME: usize = 7;
 pub(crate) struct Header<'a> {
     /// `base_q_idx`.
     pub(crate) base_q_idx: u8,
+    /// `DeltaQUDc` and `DeltaQUAc`.
+    pub(crate) chroma_delta: i32,
     /// An inter frame, not a key frame.
     pub(crate) inter: bool,
     /// The in-loop filters' parameters.
@@ -304,8 +307,13 @@ pub(crate) fn frame_header(h: &Header<'_>) -> BitWriter {
     // quantization_params( ) (5.9.12).
     w.f(8, u32::from(h.base_q_idx));
     w.flag(false); // DeltaQYDc: delta_coded
-    w.flag(false); // DeltaQUDc: delta_coded
-    w.flag(false); // DeltaQUAc: delta_coded
+    // DeltaQUDc, then DeltaQUAc; V takes U's without separate_uv_delta_q.
+    for _ in 0..2 {
+        w.flag(h.chroma_delta != 0); // delta_coded
+        if h.chroma_delta != 0 {
+            w.su(7, h.chroma_delta); // delta_q
+        }
+    }
     w.flag(false); // using_qmatrix
     w.flag(false); // segmentation_enabled
     if h.base_q_idx > 0 {

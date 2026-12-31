@@ -19,6 +19,7 @@ use crate::inter::Reference;
 use crate::obu::{self, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::preset::Preset;
+use crate::quant::chroma_delta;
 use crate::restore;
 use crate::signal::Signal;
 use crate::tiles::{Layout, Tiling};
@@ -243,6 +244,11 @@ impl Encoder {
         self.threads.get()
     }
 
+    /// Whether the encoder searches with [`Preset::LIVE`].
+    pub(crate) fn live(&self) -> bool {
+        self.preset.effort().live
+    }
+
     /// Whether each frame's CDFs carry to the next.
     pub(crate) fn carries_cdfs(&self) -> bool {
         self.layout.carry
@@ -376,6 +382,7 @@ impl Encoder {
             filters: &filters,
             cdfs: &cdfs,
             bound: self.bound(),
+            chroma_delta: chroma_delta(qindex, self.live()),
             inter: reference.is_some(),
             carried,
             threads,
@@ -413,24 +420,6 @@ impl Encoder {
         (encoded, saved, planes)
     }
 
-    /// Keeps the buffers of `frame`, which is coded or given up, for a later frame.
-    fn keep_frame(&self, frame: FrameState) {
-        let FrameState {
-            source,
-            recon,
-            grid,
-            ..
-        } = frame;
-        for planes in [source, recon] {
-            if planes.iter().any(|p| p.width() > 0) {
-                self.spare.keep(planes);
-            }
-        }
-        if grid.dims() != (0, 0) {
-            self.spare.keep_grid(grid);
-        }
-    }
-
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
     /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
     /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
@@ -438,7 +427,7 @@ impl Encoder {
     /// part of the way.
     fn filter(&self, frame: &mut FrameState) -> Result<Filters, Error> {
         let lf = if self.tools.deblock && self.preset.effort().fast {
-            deblock::by_quantizer(frame.qindex)
+            deblock::levels_for(frame.qindex, self.live())
         } else if self.tools.deblock {
             deblock::choose_to(frame, self.preset.effort().deblock_step)
         } else {
