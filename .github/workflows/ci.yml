@@ -58,6 +58,10 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Tests
+        env:
+          # This runner's kernel has every part of the command's lock (docs/decisions/locked-in.md):
+          # the tests that need it fail here if it isn't on, where elsewhere they're skipped.
+          PIERIA_TESTS_NEED_THE_LOCK: "1"
         run: cargo test --locked
 
       # Dolby Vision profile 5 is off by default (docs/decisions/dolby-vision-profile-5.md), so
@@ -72,6 +76,8 @@ jobs:
         run: cargo clippy --locked --all-targets --features pieria-cli/dolby-vision-5 -- -D warnings
 
       - name: Tests, Dolby Vision profile 5 on the GPU
+        env:
+          PIERIA_TESTS_NEED_THE_LOCK: "1"
         run: cargo test --locked -p pieria-gpu -p pieria-cli --features pieria-cli/dolby-vision-5
 
   deny:
