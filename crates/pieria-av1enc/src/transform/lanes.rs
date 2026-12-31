@@ -327,15 +327,23 @@ fn wide_columns(residual: &mut [i32], j: usize, (n, adst, bits): (u32, bool, u32
 fn narrow_columns(residual: &mut [i32], j: usize, (n, adst): (u32, bool)) -> bool {
     let w = 1usize << n;
     let mut wide = Narrow::new();
+    // Eight values of a known place a row, which the compiler narrows and widens together.
+    let eight = |row: &[i32]| {
+        row.get(j..)
+            .and_then(|row| row.first_chunk::<{ narrow::LANES }>().copied())
+    };
     for (t, row) in wide.t.iter_mut().zip(residual.chunks(w)) {
-        for (t, &v) in t.iter_mut().zip(row.iter().skip(j)) {
-            *t = v as i16;
+        if let Some(from) = eight(row) {
+            *t = from.map(|v| v as i16);
         }
     }
     let ok = wide.inverse(n, adst);
     for (t, row) in wide.rows().zip(residual.chunks_mut(w)) {
-        for (o, v) in row.iter_mut().skip(j).zip(t) {
-            *o = round2(v, 4);
+        let into = row
+            .get_mut(j..)
+            .and_then(|row| row.first_chunk_mut::<{ narrow::LANES }>());
+        if let Some(into) = into {
+            *into = t.map(|v| round2(v, 4));
         }
     }
     ok
