@@ -108,6 +108,22 @@ impl Stored {
         }
     }
 
+    /// Whether a picture it holds is the one at `place` of decoding order.
+    pub(crate) fn holds(&self, place: u64) -> bool {
+        match &self.samples {
+            Samples::Frame(f) => f.is_at(place),
+            Samples::Fields(fields) => fields.iter().flatten().any(|f| f.is_at(place)),
+        }
+    }
+
+    /// Whether every picture it holds is begun ([`Frame::begun`]).
+    pub(crate) fn begun(&self) -> bool {
+        match &self.samples {
+            Samples::Frame(f) => f.begun(),
+            Samples::Fields(fields) => fields.iter().flatten().all(|f| f.begun()),
+        }
+    }
+
     /// Whether every picture it holds is published.
     pub(crate) fn finished(&self) -> bool {
         match &self.samples {

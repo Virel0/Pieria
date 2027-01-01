@@ -87,6 +87,8 @@ pub(crate) struct Frame {
     pub(crate) ten: OnceLock<Shared<Ten>>,
     whole: OnceLock<Whole>,
     keep: Keep,
+    /// Its place in decoding order, where the decoder gave it one.
+    place: Option<u64>,
     /// Rows published, from the top: read without the lock when enough are.
     published: AtomicUsize,
     lock: Mutex<usize>,
@@ -139,6 +141,7 @@ impl Frame {
             ten: OnceLock::new(),
             whole: OnceLock::new(),
             keep: Keep::All,
+            place: None,
             published: AtomicUsize::new(0),
             lock: Mutex::new(0),
             more: Condvar::new(),
@@ -150,6 +153,17 @@ impl Frame {
     pub(crate) fn keeping(mut self, keep: Keep) -> Self {
         self.keep = keep;
         self
+    }
+
+    /// The frame, at `place` of decoding order.
+    pub(crate) fn placed(mut self, place: u64) -> Self {
+        self.place = Some(place);
+        self
+    }
+
+    /// Whether it is the picture at `place` of decoding order.
+    pub(crate) fn is_at(&self, place: u64) -> bool {
+        self.place == Some(place)
     }
 
     /// The luma width in samples.
@@ -277,6 +291,16 @@ impl Frame {
         while *done < n {
             done = self.more.wait(done).unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Whether a worker has taken the picture, which holds its samples from then on, or it is
+    /// finished without one.
+    pub(crate) fn begun(&self) -> bool {
+        self.shared.get().is_some()
+            || self.nine.get().is_some()
+            || self.ten.get().is_some()
+            || self.whole.get().is_some()
+            || self.finished()
     }
 
     /// Whether the whole picture is published.

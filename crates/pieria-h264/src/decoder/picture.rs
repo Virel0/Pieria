@@ -197,7 +197,10 @@ impl Decoder {
                 .and_then(|s| self.stores.get(s))
                 .and_then(Option::as_ref)
                 .or(self.grey.as_ref());
-            let Some(source) = source else { continue };
+            let Some(source) = source.cloned() else {
+                continue;
+            };
+            self.wait_for(&source)?;
             let view = source.view(Structure::Frame);
             let frame = at_depth!(view.bits(), S => copy_of::<S>(view, &self.limits)?);
             let own = r.order.picture();
@@ -288,7 +291,9 @@ impl Decoder {
         } else {
             Keep::All
         };
-        let frame = Arc::new(Frame::of(bits, (mbs_x, mbs_y), &self.limits, pool)?.keeping(keep));
+        let index = self.ledger.next();
+        let frame = Frame::of(bits, (mbs_x, mbs_y), &self.limits, pool)?;
+        let frame = Arc::new(frame.keeping(keep).placed(index));
         let conceal_from = self
             .last_reference
             .and_then(|s| self.stores.get(s))
@@ -296,6 +301,10 @@ impl Decoder {
             .map(|s| (s.clone(), p.structure));
         self.store(&p, Arc::clone(&frame));
         let (slot, reference) = (p.slot, p.reference);
+        let alone = p
+            .slices
+            .iter()
+            .all(|s| s.header.kind() == HeaderKind::I && s.refs.iter().all(Vec::is_empty));
         let job = Job {
             sps: p.sps,
             pps: p.pps,
@@ -308,10 +317,13 @@ impl Decoder {
             conceal_from,
             shared,
             limits: self.limits,
-            index: self.ledger.open(),
+            index,
+            alone,
             #[cfg(test)]
             panic: self.panic_jobs,
         };
+        let opened = self.ledger.open();
+        debug_assert_eq!(opened, index);
         let found = match self.workers.as_mut() {
             Some(w) => w.send(job)?,
             None => Some(self.worker.run(&job, &self.pool)?),
@@ -402,6 +414,7 @@ impl Decoder {
             shared: true,
             limits: self.limits,
             index: 0,
+            alone: false,
             panic: false,
         };
         drop(job);

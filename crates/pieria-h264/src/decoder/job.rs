@@ -50,6 +50,8 @@ pub(crate) struct Job {
     pub(crate) limits: Limits,
     /// Its place in decoding order.
     pub(crate) index: u64,
+    /// Whether it predicts from no other picture: every slice of it is an I slice.
+    pub(crate) alone: bool,
     /// For tests: its worker panics.
     #[cfg(test)]
     pub(crate) panic: bool,
