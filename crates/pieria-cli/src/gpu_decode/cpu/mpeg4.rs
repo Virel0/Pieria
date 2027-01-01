@@ -9,6 +9,7 @@ use pieria_gpu::decode::{Codec, Format, Stats};
 use pieria_h264enc::Chroma;
 use pieria_mpeg4::{Decoder, Picture, Sequence};
 
+use super::fields::{Fields, first};
 use super::mpeg2::interleave;
 use super::{CpuDecoder, Engine, frame, stopped, unwritten};
 use crate::gpu_decode::Sink;
@@ -32,6 +33,8 @@ struct Out {
     format: Option<Format>,
     /// Why no more frames are handed on.
     stopped: Option<Stopped>,
+    /// Where the field of a frame shown first is said.
+    fields: Fields,
     /// Asked before each frame whether its samples are wanted.
     wanted: Option<Box<dyn FnMut() -> bool>>,
     /// Where `nv12` itself is handed over, if frames aren't to be copied from it.
@@ -105,6 +108,11 @@ impl<'a> Mpeg4<'a> {
         }
     }
 
+    /// Says in `fields`, before each frame, which of its fields is shown first.
+    pub(super) fn set_fields(&mut self, fields: Fields) {
+        self.out.fields = fields;
+    }
+
     /// Tags the bytes that follow.
     pub(super) fn set_tag(&mut self, tag: Option<u64>) {
         self.decoder.set_tag(tag);
@@ -135,6 +143,8 @@ impl Out {
         }
         let size = [p.sequence.width, p.sequence.height];
         self.format.get_or_insert_with(|| format(p.sequence));
+        self.fields
+            .set(first(p.sequence.interlaced, p.top_field_first));
         let handed = hand_on(
             &frame(size, &[], self.shown, p.tag),
             (&mut self.nv12, Chroma::Pairs),

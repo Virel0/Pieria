@@ -103,8 +103,8 @@ Pieria already has, with no codec of its own:
   encoded once, at its own time in the file: `repeat_first_field`, which `pieria decode` follows,
   adds none. A frame coded as two fields is one picture at its first field's time, whether the file
   holds both in one packet or each in its own.
-  Interlaced frames go out with their two fields woven, as they are stored; nothing here
-  deinterlaces.
+  Interlaced frames go out with their two fields woven, as they are stored, unless
+  `--deinterlace marked` has them made whole (Decided 2027-01-01, `deinterlacing.md`).
 - **MPEG-2 stays on a VA-API encoder's GPU** (Decided 2026-12-25). Where the encoder is VA-API's, its
   render node's driver is one MPEG-2 was tried on, and it decodes a Simple or Main profile stream of
   that size and does the scaling and change of depth asked for, then it decodes, and the pictures stay

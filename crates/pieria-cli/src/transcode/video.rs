@@ -247,6 +247,11 @@ pub(crate) fn decode_to<'f>(
     let tick = elementary.tick();
     let (times, undecided) = times(decoder, tick, &|| super::vc1::delayed(input, &limits))?;
     let presented = Rc::new(RefCell::new(times));
+    let shown_at = Rc::clone(&presented);
+    decoder.set_times(Box::new(move |tag| {
+        let pts = shown_at.borrow().pts(tag?)?;
+        Some(nanoseconds(pts, tick))
+    }));
     let by_container = super::aspect::by_container(input.file, input.stream.id);
     let mut shapes = Shapes::new(input.codec, !by_container);
     shapes.read(0, elementary.config());

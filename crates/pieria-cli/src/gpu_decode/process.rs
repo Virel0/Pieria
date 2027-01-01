@@ -27,6 +27,9 @@ pub(crate) struct Wanted {
     pub(crate) matrix: Option<Matrix>,
     /// The SDR white to tone-map to, in cd/m2.
     pub(crate) tonemap: Option<u32>,
+    /// Whether pictures the stream marks as interlaced are made whole first
+    /// (`--deinterlace marked`).
+    pub(crate) deinterlace: bool,
     /// Whether subtitles are burned in (`--subtitles`).
     pub(crate) burn: bool,
     /// Whether the stream is Dolby Vision profile 5, to turn into HDR10 first
@@ -39,6 +42,19 @@ impl Wanted {
     /// Whether anything was asked for.
     pub(crate) fn any(&self) -> bool {
         *self != Self::default()
+    }
+
+    /// The same of a stream of `codec`: nothing is to be made whole where no picture is marked as
+    /// interlaced. H.265 has fields too, but each is a picture of its own, and the others have none.
+    pub(crate) fn of(self, codec: Codec) -> Self {
+        let interlaces = matches!(
+            codec,
+            Codec::H264 | Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vc1
+        );
+        Self {
+            deinterlace: self.deinterlace && interlaces,
+            ..self
+        }
     }
 
     /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
@@ -109,6 +125,8 @@ impl Wanted {
                 };
                 self.tonemap = Some(white);
             }
+            "--deinterlace" if value == "marked" => self.deinterlace = true,
+            "--deinterlace" => return None,
             #[cfg(feature = "dolby-vision-5")]
             "--dolby-vision" if value == "5" => self.dolby_vision = true,
             _ => return Some(false),

@@ -88,6 +88,10 @@ pub(crate) fn options(args: &[OsString]) -> Option<Options> {
     if wanted.any() && matches!(api, Api::Vaapi | Api::Nvdec | Api::Cpu) {
         return None;
     }
+    // Nor do those make interlaced pictures whole.
+    if wanted.deinterlace {
+        return None;
+    }
     Some(Options {
         input: input.clone(),
         output: output?,
