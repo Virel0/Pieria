@@ -1,7 +1,7 @@
-//! `transcode --dolby-vision 5` with everything on the processor.
+//! `transcode --dolby-vision 5`: with everything on the processor, and each other route against that.
 
 use pieria_core::Threads;
-use pieria_dolby_vision::{Quick, Rpus};
+use pieria_dolby_vision::{Picture, Quick, Rpus, compose, to_hdr10};
 use pieria_headers::nal;
 
 use super::super::gpu_tests::file;
@@ -20,10 +20,20 @@ fn run(
     name: &str,
     extra: &str,
 ) -> (std::path::PathBuf, Result<Summary, Failure>) {
+    run_to("h264", input, name, extra)
+}
+
+/// [`run`] to `codec`.
+fn run_to(
+    codec: &str,
+    input: &OsString,
+    name: &str,
+    extra: &str,
+) -> (std::path::PathBuf, Result<Summary, Failure>) {
     let out = format!("pieria-reshaped-{name}-{}.mp4", std::process::id());
     let out = std::env::temp_dir().join(out);
     let _ = std::fs::remove_file(&out);
-    let flags = "--video 0 --codec h264 --format mp4 --qp 4 --dolby-vision 5";
+    let flags = format!("--video 0 --codec {codec} --format mp4 --qp 4 --dolby-vision 5");
     let mut args = vec![input.clone(), out.clone().into_os_string()];
     args.extend(
         flags
@@ -187,4 +197,211 @@ fn a_gpu_makes_the_processors_pictures_of_profile_5() {
         let error = error(here, there);
         assert!(error < 4.0, "{ns}: {error}");
     }
+}
+
+/// The samples of P010 pictures, each of 10 bits.
+fn ten_bits(picture: &[u8]) -> Vec<u16> {
+    let (samples, _) = picture.as_chunks::<2>();
+    samples
+        .iter()
+        .map(|s| u16::from_le_bytes(*s) >> 6)
+        .collect()
+}
+
+/// What the reference makes of `base`, a base layer's picture as P010 of `size`, by `rpu`: HDR10's
+/// samples, chroma in pairs.
+fn reference(base: &[u8], size: [u32; 2], rpu: &[u8]) -> Vec<u16> {
+    let limits = Limits::default();
+    let step = Rpus::new().next(&nal::rbsp(&rpu[2..])).unwrap();
+    let base = ten_bits(base);
+    let (luma, chroma) = base.split_at((size[0] * size[1]) as usize);
+    let of = |first| chroma.iter().skip(first).step_by(2).copied().collect();
+    let planes = [luma.to_vec(), of(0), of(1)];
+    let composed = compose(&step.composer, &Picture { size, planes }, &limits).unwrap();
+    let hdr10 = to_hdr10(&step.conversion, &composed, &limits).unwrap();
+    let [y, cb, cr] = hdr10.planes;
+    let pairs = cb.into_iter().zip(cr).flat_map(|(cb, cr)| [cb, cr]);
+    y.into_iter().chain(pairs).collect()
+}
+
+/// HDR10 `samples` of `size` tone-mapped as the picture shader does, mastered at `rpu_unit`'s 1,000
+/// cd/m2.
+fn toned(samples: &[u16], size: [u32; 2]) -> Vec<u16> {
+    let settings = pieria_scale::Settings {
+        input: size,
+        output: size,
+        depth: 10,
+        full_range: false,
+        siting: [[0.0, 0.5]; 2],
+        filter: pieria_scale::Filter::Bicubic,
+        colour: pieria_scale::Colour::ToneMap {
+            transfer: pieria_scale::Transfer::Pq,
+            range: [0.0, 1000.0],
+            target: 203.0,
+        },
+    };
+    let picture: Vec<u8> = samples
+        .iter()
+        .flat_map(|s| (s << 6).to_le_bytes())
+        .collect();
+    let mut scaler = pieria_scale::Scaler::new(&settings, &Limits::default()).unwrap();
+    let mut out = Vec::new();
+    scaler.picture(&picture, &mut out).unwrap();
+    out.into_iter().map(u16::from).collect()
+}
+
+/// The mean of how far apart the samples of two pictures are, and the furthest.
+fn apart(a: &[u16], b: &[u16]) -> (f64, u16) {
+    assert_eq!(a.len(), b.len());
+    let apart = || a.iter().zip(b).map(|(a, b)| a.abs_diff(*b));
+    let sum: u64 = apart().map(u64::from).sum();
+    (sum as f64 / a.len() as f64, apart().max().unwrap_or(0))
+}
+
+/// What the file at `path` says of its video: its colours, and the mastering display of its stream.
+fn says(path: &std::path::Path) -> (Option<pieria_probe::Colour>, Option<[u64; 2]>) {
+    let limits = Limits::default();
+    let source = crate::open(&path.as_os_str().to_owned()).unwrap();
+    let report = pieria_probe::probe(&source, &limits).unwrap();
+    let read = Read::open(&source, &report.container, &limits).unwrap();
+    let (stream, _) = video_stream(&report, 0).unwrap();
+    let Details::Video(details) = &stream.details else {
+        panic!("no video");
+    };
+    let file = read.file();
+    let elementary = pieria_remux::Elementary::read(&source, &file, stream, &limits).unwrap();
+    let tracks = Tracks {
+        video: stream.id,
+        audio: None,
+        reorder_frames: 0,
+        frame_rate: (25, 1),
+        audio_samples: None,
+    };
+    let mut units = elementary.config().to_vec();
+    pieria_remux::each_packet(&source, &file, &tracks, None, &limits, |packet| {
+        units.extend(
+            elementary
+                .units(&packet.data)
+                .unwrap()
+                .iter()
+                .map(|u| u.to_vec()),
+        );
+        Ok(std::ops::ControlFlow::Break(()))
+    })
+    .unwrap();
+    let display = units
+        .iter()
+        .filter(|u| u[0] >> 1 == 39)
+        .find_map(|u| pieria_headers::hdr::sei_light(&u[2..]).mastering);
+    let light = display.map(|m| [m.max_luminance, m.min_luminance]);
+    (details.colour, light)
+}
+
+/// HDR10 on the processor is what the reference makes of each picture, but for what coding it costs,
+/// and the stream says it is HDR10 whatever its base layer said.
+#[test]
+fn profile_5_becomes_hdr10_on_the_processor() {
+    let source = file("hevc-main10-176x144.mkv");
+    let (input, units, times) = with_rpus("hevc-main10-176x144.mkv");
+    let (out, done) = run_to("h265", &input, "hdr10", HERE);
+    let summary = done.unwrap();
+    assert_eq!(
+        (summary.decode_api, summary.encode_api, summary.bit_depth),
+        ("cpu", "cpu", 10)
+    );
+    let (colour, display) = says(&out);
+    let codes = colour.map(|c| [c.primaries, c.transfer, c.matrix]);
+    assert_eq!(codes, Some([9, 16, 9]));
+    assert_eq!(colour.and_then(|c| c.full_range), Some(false));
+    // The RPUs' 3079 of 4095 in PQ is 1,000 cd/m2, and 0 is black.
+    let [peak, black] = display.unwrap();
+    assert!(peak.abs_diff(10_000_000) < 30_000, "{peak}");
+    assert_eq!(black, 0);
+
+    let mut order: Vec<usize> = (0..times.len()).collect();
+    order.sort_by_key(|&n| times[n]);
+    let (made, base) = (pictures(&out), pictures(std::path::Path::new(&source)));
+    assert_eq!((made.len(), base.len()), (times.len(), times.len()));
+    for (((_, made), (_, base)), n) in made.iter().zip(&base).zip(order) {
+        let exact = reference(base, [176, 144], &units[n]);
+        let (mean, _) = apart(&ten_bits(made), &exact);
+        // Another picture's RPU would put them tens of steps off.
+        assert!(mean < 1.5, "{n}: {mean}");
+    }
+    let _ = std::fs::remove_file(out);
+}
+
+/// Each of `routes`, whose pass is a GPU's, makes the reference's pictures of profile 5, as SDR in
+/// H.264 and as HDR10 in H.265, decoded through the interface named beside it. The processor's own
+/// pass isn't what they are held to: it goes from the scaled samples to light without HDR10's 10 bits
+/// in between, which is far off beside sharp edges of colours BT.709 doesn't have.
+fn make_the_references_pictures(routes: &[(&str, &str)]) {
+    let (name, size) = ("hevc-main10-176x144.mkv", [176, 144]);
+    let (input, units, times) = with_rpus(name);
+    let mut order: Vec<usize> = (0..times.len()).collect();
+    order.sort_by_key(|&n| times[n]);
+    let base = pictures(std::path::Path::new(&file(name)));
+    let hdr10 = base.iter().zip(order);
+    let hdr10: Vec<_> = hdr10
+        .map(|((_, base), n)| reference(base, size, &units[n]))
+        .collect();
+    for (codec, extra, transfer) in [("h264", "--tonemap sdr", 1), ("h265", "", 16)] {
+        for (flags, api) in routes {
+            let (out, done) = run_to(codec, &input, "route", &format!("{flags} {extra}"));
+            let summary = done.unwrap_or_else(|f| panic!("{flags} {codec}: {}", f.message));
+            assert_eq!(summary.decode_api, *api, "{flags} {codec}");
+            let made = pictures(&out);
+            assert_eq!(made.len(), hdr10.len());
+            let colour = says(&out).0.map(|c| c.transfer);
+            let _ = std::fs::remove_file(out);
+            assert_eq!(colour, Some(transfer), "{flags} {codec}");
+            for (n, ((_, made), hdr10)) in made.iter().zip(&hdr10).enumerate() {
+                let (made, exact) = match codec {
+                    "h264" => (
+                        made.iter().map(|&s| u16::from(s)).collect(),
+                        toned(hdr10, size),
+                    ),
+                    _ => (ten_bits(made), hdr10.clone()),
+                };
+                let (mean, furthest) = apart(&made, &exact);
+                eprintln!("{flags} {codec}, {n}: {mean}, {furthest}");
+                assert!(mean < 1.5, "{flags} {codec}, {n}: {mean}, {furthest}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU that decodes H.265 Main 10 through Vulkan Video and encodes H.264 and H.265"]
+fn vulkan_video_makes_the_references_pictures_of_profile_5() {
+    make_the_references_pictures(&[
+        ("--api vulkan --encoder auto", "vulkan"),
+        ("--api vulkan --encoder cpu", "vulkan"),
+        ("--api auto --encoder auto", "vulkan"),
+    ]);
+}
+
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes H.265 Main 10 and encodes H.264 and H.265, whose \
+            Vulkan driver runs compute shaders and doesn't decode H.265"]
+fn vaapi_and_a_vulkan_device_make_the_references_pictures_of_profile_5() {
+    make_the_references_pictures(&[
+        ("--api vaapi --encoder vaapi", "vaapi"),
+        ("--api vaapi --encoder auto", "vaapi"),
+        ("--api vaapi --encoder cpu", "vaapi"),
+        ("--api cpu --encoder vaapi", "cpu"),
+        ("--api auto --encoder auto", "vaapi"),
+    ]);
+}
+
+#[test]
+#[ignore = "needs an NVIDIA GPU with NVDEC, NVENC and a Vulkan driver that decodes H.265 Main 10"]
+fn nvdec_and_a_vulkan_device_make_the_references_pictures_of_profile_5() {
+    make_the_references_pictures(&[
+        ("--api nvdec --encoder nvenc", "nvdec"),
+        ("--api nvdec --encoder cpu", "nvdec"),
+        ("--api cpu --encoder nvenc", "cpu"),
+        ("--api vulkan --encoder nvenc", "vulkan"),
+        ("--api auto --encoder nvenc", "vulkan"),
+    ]);
 }

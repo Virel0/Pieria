@@ -47,6 +47,8 @@ fn host(vulkan: &OnceCell<Gpu>) -> Host<'_> {
         buffers: None,
         processes: Processes::default(),
         overlays: None,
+        #[cfg(feature = "dolby-vision-5")]
+        reshaping: None,
         shader: None,
         shown: 0,
     }

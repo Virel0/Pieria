@@ -253,8 +253,13 @@ pub(crate) const NO_SHADER: &str =
 
 /// Why it stops before processing on a GPU for the processor's encoder, which only pictures that the
 /// processor can't process itself need.
+#[cfg(not(feature = "dolby-vision-5"))]
 pub(crate) const ONLY_SCALES: &str = "no Vulkan device found for processing that is done on a GPU \
      alone: Dolby Vision profile 5 without tone mapping, or --matrix or --tonemap at 10 bits";
+/// The same where the processor does Dolby Vision profile 5 too.
+#[cfg(feature = "dolby-vision-5")]
+pub(crate) const ONLY_SCALES: &str = "no Vulkan device found for processing that is done on a GPU \
+     alone: --tonemap at 10 bits, or --matrix at 10 bits or on Dolby Vision profile 5";
 
 #[cfg(test)]
 mod tests;

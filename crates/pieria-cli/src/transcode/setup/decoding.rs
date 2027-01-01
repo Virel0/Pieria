@@ -1,15 +1,20 @@
 //! What decodes a run's pictures, what processes them and what encodes them, settled before
 //! decoding starts.
 
+use std::cell::OnceCell;
+
 use pieria_core::Limits;
+use pieria_gpu::Gpu;
 use pieria_gpu::decode::Codec;
 use pieria_probe::Chroma;
 use pieria_scale::MAX_SHRINK;
 
 use crate::Failure;
 use crate::gpu_decode::cpu;
+use crate::gpu_decode::decoder::Decoder;
 use crate::gpu_decode::nvdec::Api;
 use crate::gpu_decode::process::Wanted;
+use crate::gpu_decode::run::Stopped;
 use crate::gpu_decode::vaapi;
 use crate::gpu_decode::vp9_choice::{self, Route};
 use crate::transcode::encode;
@@ -74,6 +79,8 @@ pub(crate) fn decoding(
             let present = pieria_nvenc::nvdec::present;
             crate::transcode::vc1::auto(o.encoder.device, details.profile, &present)?
         }
+        #[cfg(feature = "dolby-vision-5")]
+        (Api::Auto, Codec::H265) if processing.dolby_vision => super::profile_5::api(o),
         (Api::Auto, _) if processed_by_vaapi(o, processing, codec) => Api::Vaapi,
         (Api::Auto, _) if processing.any() => Api::Vulkan,
         (api, _) => api,
@@ -228,9 +235,13 @@ pub(crate) fn place(
     if let Some(node) = node.filter(does) {
         return Ok(Some(cpu::Place::Vaapi(node)));
     }
-    let here = settled == (Api::Cpu, Some(Placement::Processor))
-        || undecoded && processing.depth != Some(10);
-    let place = match here && processing.stays() {
+    let all_here = settled == (Api::Cpu, Some(Placement::Processor));
+    let here = all_here || undecoded && processing.depth != Some(10);
+    let stays = processing.stays();
+    // Its pass takes a GPU less than the processor, where one encodes.
+    #[cfg(feature = "dolby-vision-5")]
+    let stays = stays && (all_here || !processing.dolby_vision);
+    let place = match here && stays {
         true => Some(cpu::Place::Here),
         false => match processed_on(o, processing, settled) {
             Err(f) if f.code == 4 && here && processing.on_processor() => Some(cpu::Place::Here),
@@ -264,14 +275,37 @@ pub(crate) fn undecoded(
 /// For video decoded through `api` as [`decoding`] settled, the Vulkan device that processes the
 /// processor's pictures, where `processing` asks for any: beside the encoder
 /// ([`encode::processed_beside`]). Settled before anything is written, so none is refused there.
-/// A GPU's decoder processes its own pictures.
+/// A GPU's decoder processes its own pictures, but VA-API's those of Dolby Vision profile 5, which
+/// a Vulkan device on its GPU does.
 pub(crate) fn processed_on(
     o: &Options,
     processing: &Wanted,
     (api, settled): (Api, Option<Placement>),
 ) -> Result<Option<usize>, Failure> {
+    #[cfg(feature = "dolby-vision-5")]
+    if processing.dolby_vision && api == Api::Vaapi {
+        return super::profile_5::beside_node(o).map(Some);
+    }
     if api != Api::Cpu || !processing.any() {
         return Ok(None);
     }
     encode::processed_beside(settled, &o.encoder).map(Some)
+}
+
+/// Runs `body` with the decoder of a stream decoded through `api` whose pictures `host` processes, if
+/// one does: the processor's, or VA-API's for Dolby Vision profile 5. A GPU's other pictures are
+/// processed where they are.
+pub(crate) fn with_host<R>(
+    o: &Options,
+    (api, codec): (Api, Codec),
+    host: Option<(&OnceCell<Gpu>, cpu::Place)>,
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    let limits = Limits::default();
+    #[cfg(feature = "dolby-vision-5")]
+    if let (Api::Vaapi, Some(host)) = (api, host) {
+        return vaapi::with_decoder_at((codec, super::profile_5::node(o)), host, &limits, body);
+    }
+    let _ = (o, api);
+    cpu::with_decoder_at(codec, (None, &limits), host, body)
 }

@@ -26,8 +26,8 @@ use crate::Failure;
 const MAX_WAITING: usize = 64;
 
 /// Why a decoder doesn't take profile 5.
-pub(crate) const NO_PASS: &str = "Dolby Vision profile 5 needs H.265 through Vulkan Video, or \
-     decoding, tone mapping and encoding on the processor";
+pub(crate) const NO_PASS: &str = "Dolby Vision profile 5 needs H.265, its pictures processed on a \
+     Vulkan device or on the processor";
 
 /// The RPUs read and not yet asked for, by tag, and the tags of pictures the decoder let go
 /// before their RPUs came (an access unit's RPU is its last unit, and the decoder may know at

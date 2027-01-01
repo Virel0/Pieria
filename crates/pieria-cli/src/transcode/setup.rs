@@ -25,10 +25,12 @@ use crate::{Failure, failure};
 
 mod decoding;
 mod described;
+#[cfg(feature = "dolby-vision-5")]
+pub(crate) mod profile_5;
 
 #[cfg(test)]
 pub(crate) use decoding::{decoding, no_gpu_decodes, processed_on, undecoded, vp9_api};
-pub(crate) use decoding::{decoding_anywhere, node_beside, place};
+pub(crate) use decoding::{decoding_anywhere, node_beside, place, with_host};
 pub(crate) use described::{Described, said};
 
 /// The most packets [`source_depth`] reads for a VP9 frame header, as `pieria-probe` looks at
@@ -300,7 +302,8 @@ pub(crate) fn tagged(
 }
 
 /// The colour of the pictures encoded, as the container describes it: BT.709 where tone-mapped,
-/// else the source's with the matrix `--matrix` names; none where the source says nothing.
+/// else the source's, or HDR10's where that is made of Dolby Vision profile 5, with the matrix
+/// `--matrix` names; none where the source says nothing.
 pub(crate) fn colour(
     source: Option<&pieria_probe::Colour>,
     processing: &crate::gpu_decode::process::Wanted,
@@ -308,6 +311,10 @@ pub(crate) fn colour(
     if processing.tonemap.is_some() {
         return Some(([1, 1, 1], false));
     }
+    #[cfg(feature = "dolby-vision-5")]
+    let made = profile_5::hdr10();
+    #[cfg(feature = "dolby-vision-5")]
+    let source = processing.dolby_vision.then_some(&made).or(source);
     let c = source?;
     let matrix = match processing.matrix {
         Some(pieria_gpu::picture::Matrix::Bt709) => 1,

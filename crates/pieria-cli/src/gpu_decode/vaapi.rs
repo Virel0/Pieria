@@ -49,16 +49,22 @@ pub(crate) fn chosen(
 /// Whether a Vulkan device lists `codec`'s decoding with its extension and some profile, as it
 /// does where its driver offers it by default.
 pub(crate) fn vulkan_offers(codec: Codec, limits: &Limits) -> bool {
+    vulkan_device_offers(None, codec, limits)
+}
+
+/// [`vulkan_offers`] of the Vulkan device numbered `device` alone, if one is.
+pub(crate) fn vulkan_device_offers(device: Option<usize>, codec: Codec, limits: &Limits) -> bool {
     let operation = match codec {
         Codec::H264 => "decode-h264",
         Codec::H265 => "decode-h265",
         Codec::Av1 => "decode-av1",
         Codec::Vc1 | Codec::Vp8 | Codec::Vp9 | Codec::Mpeg2 | Codec::Mpeg4 => return false,
     };
-    pieria_gpu::capabilities(limits).devices.iter().any(|d| {
-        d.video
-            .iter()
-            .any(|o| o.operation == operation && o.extension && !o.profiles.is_empty())
+    let devices = pieria_gpu::capabilities(limits).devices;
+    devices.iter().enumerate().any(|(i, d)| {
+        let named = device.is_none_or(|device| device == i);
+        let mut video = d.video.iter();
+        named && video.any(|o| o.operation == operation && o.extension && !o.profiles.is_empty())
     })
 }
 
@@ -241,6 +247,20 @@ pub(crate) fn with_decoder<R>(
 ) -> Result<R, Stopped> {
     let mut vaapi = None;
     body(&mut decoder(&mut vaapi, codec, device, limits)?)
+}
+
+/// [`with_decoder`], the pictures processed on a Vulkan device, for Dolby Vision profile 5's pass.
+#[cfg(feature = "dolby-vision-5")]
+pub(crate) fn with_decoder_at<R>(
+    (codec, device): (Codec, Option<usize>),
+    (vulkan, place): (&std::cell::OnceCell<pieria_gpu::Gpu>, super::cpu::Place),
+    limits: &Limits,
+    body: impl FnOnce(&mut Decoder<'_>) -> Result<R, Stopped>,
+) -> Result<R, Stopped> {
+    let mut vaapi = None;
+    let decoder = decoder(&mut vaapi, codec, device, limits)?;
+    let hosted = super::hosted::Hosted::placed(decoder, vulkan, place, limits);
+    body(&mut Decoder::Hosted(Box::new(hosted)))
 }
 
 /// The exit status and message for a decoding error through VA-API: a stream error's own; 4 where libva or the

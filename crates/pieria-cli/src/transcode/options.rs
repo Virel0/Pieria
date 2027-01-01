@@ -391,6 +391,11 @@ pub(crate) fn check_starts(o: &Options) -> Result<(), crate::Failure> {
 /// The named decoder that cannot apply the requested picture changes.
 /// Keep VA-API processing on the existing plain size and depth path.
 fn unprocessed(o: &Options, wanted: &Processing) -> Option<&'static str> {
+    // Its pictures go through the pass, and whatever else is asked for, on a Vulkan device.
+    #[cfg(feature = "dolby-vision-5")]
+    if wanted.dolby_vision {
+        return None;
+    }
     match o.api {
         Api::Vaapi
             if o.encoder.choice == Choice::Vaapi
@@ -405,12 +410,21 @@ fn unprocessed(o: &Options, wanted: &Processing) -> Option<&'static str> {
     }
 }
 
+/// Why Dolby Vision profile 5 isn't put out with 8 bits but as SDR.
+#[cfg(feature = "dolby-vision-5")]
+const EIGHT_BIT_HDR10: &str = "Dolby Vision profile 5 becomes HDR10 only with 10 bits a sample: \
+     --tonemap makes SDR of it for --codec h264 or --depth 8";
+
 /// Refuses processing that doesn't go together ([`Processing::check`]), and `--api vaapi` or `cpu`
 /// ([`unprocessed`], status 2) where the run processes pictures: a depth the source doesn't have
 /// needs them as scaling does. Known only once the source's depth is, so checked before anything
 /// starts rather than with the other flags.
 pub(crate) fn check_api(o: &Options, processing: &Processing) -> Result<(), crate::Failure> {
     processing.check()?;
+    #[cfg(feature = "dolby-vision-5")]
+    if processing.dolby_vision && processing.tonemap.is_none() && processing.depth == Some(8) {
+        return Err(crate::Failure::new(4, EIGHT_BIT_HDR10));
+    }
     let Some(name) = unprocessed(o, processing) else {
         return Ok(());
     };

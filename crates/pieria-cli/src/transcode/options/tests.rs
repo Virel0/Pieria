@@ -354,6 +354,32 @@ fn the_processors_pictures_are_processed_for_its_own_encoder() {
     }
 }
 
+/// Dolby Vision profile 5's pictures go through a Vulkan device or the processor whatever decodes
+/// them, so every interface takes it with every encoder; a host's command takes it too.
+#[cfg(feature = "dolby-vision-5")]
+#[test]
+fn profile_5_goes_with_every_decoder_and_encoder() {
+    for api in ["auto", "vulkan", "vaapi", "nvdec", "cpu"] {
+        for encoder in ["auto", "vulkan", "vaapi", "nvenc", "cpu"] {
+            let asked = format!("--api {api} --encoder {encoder} --dolby-vision 5 --height 720");
+            let o = options(&args(&format!("{BASE} --tonemap sdr {asked}"))).unwrap();
+            assert!(check_api(&o, &o.processing).is_ok(), "{asked}");
+            let source = format!("--video 0 --codec h264 --starts 0 --tonemap sdr {asked}");
+            let (_, hosted) = crate::transcode::host_options(&args(&source)).unwrap();
+            assert_eq!(hosted.processing, o.processing);
+        }
+    }
+    // HDR10 has 10 bits.
+    let o = options(&args(&format!("{BASE} --dolby-vision 5"))).unwrap();
+    for (depth, code) in [(8, Some(4)), (10, None)] {
+        let processing = Processing {
+            depth: Some(depth),
+            ..o.processing
+        };
+        assert_eq!(check_api(&o, &processing).err().map(|f| f.code), code);
+    }
+}
+
 #[test]
 fn an_explicit_vaapi_pair_can_resize_and_change_depth_only() {
     let line = format!("{BASE} --api vaapi --encoder vaapi");
