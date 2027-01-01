@@ -74,6 +74,16 @@ type Run = ((usize, usize), u8, (u8, Rate), usize, u32);
 /// `frames` pictures coded as `run` says, a key frame every 13 (every 48 for 60 pictures or
 /// more) and at each of `keys`, checked against the decoder.
 fn check(run: Run, frames: usize, keys: &[usize]) -> Vec<Encoded> {
+    check_of(run, frames, keys, |frame| frame)
+}
+
+/// [`check`] for pictures that show the moments `moment` gives.
+fn check_of(
+    run: Run,
+    frames: usize,
+    keys: &[usize],
+    moment: impl Fn(usize) -> usize,
+) -> Vec<Encoded> {
     let ((w, h), depth, (quantizer, rate), threads, between) = run;
     let settings = Settings {
         width: w as u32,
@@ -102,9 +112,10 @@ fn check(run: Run, frames: usize, keys: &[usize]) -> Vec<Encoded> {
     let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
     let mut units = Vec::new();
     for frame in 0..frames {
-        let y = plane(w, h, depth, frame, 1);
-        let u = plane(cw, ch, depth, frame / 2, 2);
-        let v = plane(cw, ch, depth, frame / 2, 3);
+        let now = moment(frame);
+        let y = plane(w, h, depth, now, 1);
+        let u = plane(cw, ch, depth, now / 2, 2);
+        let v = plane(cw, ch, depth, now / 2, 3);
         let picture = Picture {
             y: &y,
             u: &u,
@@ -203,6 +214,40 @@ fn the_reconstruction_shown_is_near_the_picture() {
             own < error(frame + 1) && (frame == 0 || own < error(frame - 1)),
             "frame {frame}"
         );
+    }
+}
+
+#[test]
+fn pictures_stay_in_order_where_groups_shrink_to_one_and_grow_again() {
+    // Pictures that leap from one to the next end up in groups of their own, whose units
+    // must wait for those of the groups before them, still in other threads' hands.
+    let (w, h) = (264, 200);
+    let moment = |frame: usize| match frame / 6 % 2 {
+        0 => 1000 * (frame / 6) + frame,
+        _ => 1000 * (frame / 6) + 37 * frame,
+    };
+    for threads in [1, 4] {
+        let run = ((w, h), 8, (60, QUALITY), threads, 2);
+        let units = check_of(run, 60, &[], moment);
+        assert!(units.iter().any(|unit| frames_in(unit) == 2), "no group");
+        let alone = units
+            .windows(2)
+            .filter(|two| two.iter().all(|unit| frames_in(unit) == 1));
+        assert!(alone.count() > 4, "no pictures alone");
+        for (frame, unit) in units.iter().enumerate() {
+            let error = |of: usize| -> u64 {
+                let y = plane(w, h, 8, moment(of), 1);
+                let [luma, ..] = &unit.reconstruction;
+                let pairs = luma.iter().zip(&y);
+                pairs.map(|(&a, &b)| u64::from(a.abs_diff(b))).sum()
+            };
+            let own = error(frame);
+            let near = (frame.saturating_sub(3)..frame + 4).filter(|&of| of != frame);
+            assert!(
+                near.min_by_key(|&of| error(of))
+                    .is_none_or(|of| own < error(of))
+            );
+        }
     }
 }
 

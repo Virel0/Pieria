@@ -155,12 +155,12 @@ impl Effort {
 
     /// [`Effort::bounds`] for a frame between two others that nothing predicts from: what
     /// it leaves out goes no further, so a 64 × 64 square is coded whole within a twelfth
-    /// of the step a sample, a plane goes without its transform tried within three times
-    /// as much, and a block is tried again as an intra block past three steps.
+    /// of the step a sample, a plane goes without its transform tried within half as
+    /// much again, and a block is tried again as an intra block past three steps.
     pub(crate) fn bounds_between(&self) -> Bounds {
         Bounds {
             whole_64: 12,
-            spare: 3.0,
+            spare: 1.5,
             retry: 3,
             ..self.bounds()
         }

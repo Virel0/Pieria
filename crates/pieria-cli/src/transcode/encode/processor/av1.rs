@@ -4,11 +4,12 @@
 //! may then come out some pictures after its own went in.
 
 use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
 
-use pieria_av1enc::{Gop, Picture, Preset, Rate, Signal, Tiling, Tools};
+use pieria_av1enc::{Gop, Planes, Preset, Rate, Signal, Tiling, Tools};
 use pieria_core::{Error, Limits, Threads};
 use pieria_gpu::encode::av1;
-use pieria_h264enc::Chroma;
+use pieria_h264enc::{Chroma, Shared};
 use pieria_headers::hdr::{ContentLight, HdrLight, Mastering, av1_light_obus};
 use pieria_hevcenc::Described;
 
@@ -26,11 +27,11 @@ const FIRST_QUANTIZER: u8 = 110;
 /// same bytes on any number of threads.
 const TILED: u64 = 500_000;
 
-/// The most pictures coded as one group, the last first and the rest between two others. One:
-/// each picture is coded as it comes. The encoder is ready for 2
-/// (`docs/benchmarks/2026-12-31-av1-between.md`), which gives a unit some pictures after its own
+/// The most pictures coded as one group, the last first and the rest between two others: every
+/// second picture lies between two, coded beside the pictures after it
+/// (`docs/benchmarks/2026-12-31-av1-between.md`), so a unit comes some pictures after its own
 /// went in.
-const BETWEEN: u32 = 1;
+const BETWEEN: u32 = 2;
 
 /// `seq_level_idx` 31, which claims no level's limits.
 const NO_LEVEL: u8 = 31;
@@ -127,7 +128,8 @@ impl Settings {
             light: av1_light_obus(&light(&self.described)),
             gop,
             size: [width as usize, height as usize],
-            planes: Default::default(),
+            planes: Planes::new(self.encoder.bit_depth),
+            rooms: Rooms::default(),
             coded: VecDeque::new(),
             pushed: 0,
         })
@@ -158,6 +160,39 @@ fn refused(why: &str) -> Failure {
     Failure::new(4, format!("AV1 on the processor: {why}"))
 }
 
+/// Buffers for pictures.
+type Rooms = Arc<Mutex<Vec<Vec<u8>>>>;
+
+/// A picture of 8 bits in a buffer of its own, plane after plane, which goes to `rooms` once
+/// the encoder has let go of the picture.
+#[derive(Debug)]
+struct Lying {
+    samples: Vec<u8>,
+    size: [usize; 2],
+    rooms: Rooms,
+}
+
+impl Shared for Lying {
+    fn plane(&self, plane: usize) -> (&[u8], usize) {
+        let [width, height] = self.size;
+        let (luma, half) = (width * height, width.div_ceil(2));
+        let chroma = half * height.div_ceil(2);
+        let (at, len, stride) = match plane {
+            0 => (0, luma, width),
+            _ => (luma + (plane - 1) * chroma, chroma, half),
+        };
+        (self.samples.get(at..at + len).unwrap_or(&[]), stride)
+    }
+}
+
+impl Drop for Lying {
+    fn drop(&mut self) {
+        if let Ok(mut rooms) = self.rooms.lock() {
+            rooms.push(std::mem::take(&mut self.samples));
+        }
+    }
+}
+
 /// The encoder at work.
 pub(super) struct Encoder {
     gop: Gop,
@@ -166,63 +201,45 @@ pub(super) struct Encoder {
     header: Vec<u8>,
     /// The metadata a key picture has before its frame.
     light: Vec<u8>,
-    /// The picture being coded.
-    planes: [Vec<u16>; 3],
+    /// The picture being coded, where its samples don't lie as the encoder reads them.
+    planes: Planes,
+    /// The buffers of pictures the encoder has let go of.
+    rooms: Rooms,
     coded: VecDeque<Coded>,
     pushed: u64,
 }
 
 impl Encoder {
     /// Reads `picture` into the planes, whatever way its samples lie.
-    fn read(&mut self, picture: &Decoded) -> Result<(), Error> {
+    fn read(&mut self, picture: &Decoded) {
         let [width, height] = self.size;
-        let half = [width.div_ceil(2), height.div_ceil(2)];
-        let [y, u, v] = &mut self.planes;
-        if let Some(shared) = &picture.shared {
-            for (n, (plane, [w, h])) in [(y, self.size), (u, half), (v, half)]
-                .into_iter()
-                .enumerate()
-            {
-                let (samples, stride) = shared.plane(n);
-                plane.clear();
-                for line in samples.chunks(stride.max(1)).take(h) {
-                    let line = line.get(..w).ok_or(OTHER_SIZE)?;
-                    plane.extend(line.iter().map(|&s| u16::from(s)));
-                }
-            }
-            return Ok(());
-        }
         let luma = width * height;
-        let chroma = picture.chroma;
-        if picture.depth == 8 {
-            split(&picture.data, luma, chroma, [y, u, v], |&s| u16::from(s));
-        } else {
+        match &mut self.planes {
+            Planes::Eight(planes) => {
+                split(&picture.data, luma, picture.chroma, planes, |&s| s);
+            }
             // P010's samples are the upper bits of theirs.
-            let (samples, _) = picture.data.as_chunks::<2>();
-            split(samples, luma, chroma, [y, u, v], |&s| {
-                u16::from_le_bytes(s) >> 6
-            });
+            Planes::Ten(planes) => {
+                let (samples, _) = picture.data.as_chunks::<2>();
+                split(samples, luma, picture.chroma, planes, |&s| {
+                    u16::from_le_bytes(s) >> 6
+                });
+            }
         }
-        Ok(())
     }
 }
 
-const OTHER_SIZE: Error = Error::Invalid {
-    at: 0,
-    what: "a picture of another size than the encoder's",
-};
-
 /// Splits `samples`, `luma` of them luma's and the rest as `chroma` says, into planes. What isn't
 /// there is left out, and the encoder refuses planes of another size than its own.
-fn split<T>(
+fn split<T, S>(
     samples: &[T],
     luma: usize,
     chroma: Chroma,
-    [y, u, v]: [&mut Vec<u16>; 3],
-    value: impl Fn(&T) -> u16,
+    [y, u, v]: &mut [Vec<S>; 3],
+    value: impl Fn(&T) -> S,
 ) {
     let (luma, rest) = samples.split_at(luma.min(samples.len()));
-    [&mut *y, u, v].into_iter().for_each(Vec::clear);
+    [&mut *y, &mut *u, &mut *v].into_iter().for_each(Vec::clear);
     y.extend(luma.iter().map(&value));
     match chroma {
         Chroma::Pairs => {
@@ -240,12 +257,30 @@ fn split<T>(
 
 impl Codes for Encoder {
     fn push(&mut self, picture: Decoded, key: bool) -> Result<Option<Vec<u8>>, Error> {
-        self.read(&picture)?;
         if key {
             self.gop.start_group();
         }
-        let [y, u, v] = &self.planes;
-        let units = self.gop.push(&Picture { y, u, v })?;
+        let mut room = None;
+        let units = match picture.shared {
+            Some(shared) => self.gop.push_shared(shared)?,
+            // Read where it lies too, its buffer given back once the encoder has let it go:
+            // now goes one of a picture before it, or an empty one.
+            None if picture.depth == 8 && picture.chroma == Chroma::Planes => {
+                let mut rooms = self.rooms.lock().map_err(|_| Error::Thread)?;
+                room = Some(rooms.pop().unwrap_or_default());
+                drop(rooms);
+                self.gop.push_shared(Arc::new(Lying {
+                    samples: picture.data,
+                    size: self.size,
+                    rooms: Arc::clone(&self.rooms),
+                }))?
+            }
+            None => {
+                self.read(&picture);
+                room = Some(picture.data);
+                self.gop.push_planes(&mut self.planes)?
+            }
+        };
         // A key picture's unit is the last of those its push gives: the ones before it show
         // the pictures that were held back.
         let last = units.len().saturating_sub(1);
@@ -253,7 +288,7 @@ impl Codes for Encoder {
             self.unit(unit.data, key && n == last)?;
         }
         // A shared picture has no buffer to give back.
-        Ok(picture.shared.is_none().then_some(picture.data))
+        Ok(room)
     }
 
     fn take(&mut self) -> Option<Coded> {

@@ -79,6 +79,7 @@ impl<T: Sample> Differences for Block<'_, T> {
 
 /// The squared error of the block `recon`, `w` wide by rows, against `source`, over its
 /// first `shown.0` columns and `shown.1` rows.
+#[inline(always)]
 pub(crate) fn error<T: Sample>(
     recon: &[T],
     w: usize,
@@ -98,6 +99,7 @@ pub(crate) fn error<T: Sample>(
 /// levels are `levels`, ending at `end` and all zero past their first `rows` rows, the
 /// last block the room's forward transform made, into `recon`; false, with `recon` of no
 /// use, if the inverse transform leaves the ranges 7.13.2 requires.
+#[inline(always)]
 fn inverse<T: Sample>(
     quantizer: &Quantizer,
     (tx, end, rows): (usize, usize, usize),
@@ -143,6 +145,21 @@ fn inverse<T: Sample>(
 /// prediction is `pred`, of which `shown` columns and rows lie in the frame: its levels
 /// into `levels`, which must hold zeros, and its reconstruction into `recon`, both by rows.
 pub(crate) fn trial<T: Sample>(
+    tools: &Tools<'_>,
+    block: (Rows<'_, T>, &[T]),
+    what: (usize, usize, (usize, usize)),
+    made: (&mut [i32], &mut [T]),
+    room: &mut Room,
+) -> Tried {
+    crate::simd::wider(
+        #[inline(always)]
+        || trial_plain(tools, block, what, made, room),
+    )
+}
+
+/// [`trial`], to be compiled for the instructions of its caller.
+#[inline(always)]
+fn trial_plain<T: Sample>(
     tools: &Tools<'_>,
     (source, pred): (Rows<'_, T>, &[T]),
     (plane, tx, shown): (usize, usize, (usize, usize)),

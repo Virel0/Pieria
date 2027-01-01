@@ -28,8 +28,9 @@ pub fn matmul(a: &[f64], b: &[f64], n: usize) -> (Vec<Vec<u64>>, Vec<u64>) {
 
 /// The filters' two passes on samples of 16 bits: `h` rows of `w` outputs from `samples`,
 /// `stride` to a row, along the rows with the first of `taps` and down the columns with the
-/// second, clipped to `max`, no sample over which `samples` may hold; with each instruction
-/// set and then with the twins, both passes' outputs one after the other.
+/// second, clipped to `max`, no sample over which `samples` may hold, and the second pass as a
+/// part of a prediction from two frames; with each instruction set and then with the twins,
+/// the passes' outputs one after the other.
 pub fn taps(
     samples: &[u16],
     stride: usize,
@@ -38,12 +39,18 @@ pub fn taps(
     max: u16,
 ) -> (Vec<Vec<i32>>, Vec<i32>) {
     let (rows, [across, along]) = (h + 7, taps);
-    let run = |rows_pass: &dyn Fn(&mut [i16]), cols_pass: &dyn Fn(&[i16], &mut [u16])| {
-        let (mut first, mut second) = (vec![0; w * rows], vec![0; w * h]);
+    type Pass<'a, T> = &'a dyn Fn(&[i16], &mut [T]);
+    let run = |rows_pass: &dyn Fn(&mut [i16]), cols_pass: Pass<'_, u16>, part: Pass<'_, i16>| {
+        let (mut first, mut second, mut third) =
+            (vec![0; w * rows], vec![0; w * h], vec![0; w * h]);
         rows_pass(&mut first);
         cols_pass(&first, &mut second);
-        let first = first.into_iter().map(i32::from);
-        first.chain(second.into_iter().map(i32::from)).collect()
+        // Halved, what the first pass makes keeps the part's results in its 16 bits.
+        let half: Vec<i16> = first.iter().map(|&v| v >> 1).collect();
+        part(&half, &mut third);
+        let passes = first.into_iter().map(i32::from);
+        let passes = passes.chain(second.into_iter().map(i32::from));
+        passes.chain(third.into_iter().map(i32::from)).collect()
     };
     let from = (samples, stride);
     let each = simd::levels()
@@ -52,12 +59,14 @@ pub fn taps(
             run(
                 &|o| simd::taps::along(at, from, (w, rows), across, max < 256, o),
                 &|i, o| simd::taps::down(at, i, (w, h), along, max, o),
+                &|i, o| simd::taps::part(at, i, (w, h), along, o),
             )
         })
         .collect();
     let twin = run(
         &|o| simd::taps::along_twin(from, (w, rows), across, o),
         &|i, o| simd::taps::down_twin(i, (w, h), along, max, o),
+        &|i, o| simd::taps::part_twin(i, (w, h), along, o),
     );
     (each, twin)
 }
@@ -306,6 +315,25 @@ pub fn bytes(
     #[cfg(target_arch = "x86_64")]
     let each = each.chain(narrow);
     (each.collect(), both(&|p| sad_twin(p, stop)))
+}
+
+/// Sums of absolute differences over a block of `n` × `n` bytes, rows `stride` apart
+/// (`block` and `against`, each from the block's first byte on): against `against`, against its
+/// means with the bytes `after` on, and against the mean of the two; with each instruction
+/// set that has code for it, then in plain Rust. None where a plane doesn't hold its rows.
+pub fn three(
+    block: &[u8],
+    against: &[u8],
+    (stride, n, after): (usize, usize, usize),
+) -> Option<(Vec<[u64; 3]>, [u64; 3])> {
+    use simd::three::{three, twin};
+    let sides = [(against, stride, 0), (against, stride, after)];
+    let sums = |at| three(at, (block, stride), sides, n);
+    let wide: Vec<_> = simd::levels().into_iter().filter_map(sums).collect();
+    let narrow = simd::levels().into_iter();
+    let narrow = narrow.filter_map(|at| simd::narrowly(|| sums(at)));
+    let each: Vec<_> = wide.into_iter().chain(narrow).collect();
+    (!each.is_empty()).then(|| (each, twin((block, stride), sides, n)))
 }
 
 /// The CDEF filter over the block of `n` × `n` samples (4 or 8, of at most 10 bits) that

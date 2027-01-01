@@ -791,10 +791,11 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
     the step a sample, the transform untried within an eighth, intra blocks tried past
     three steps. The encoder doesn't filter it and makes no small copies or borders of it,
     unless its reconstruction is asked for; the stream says its filters as for any frame.
-  - Such frames wait for the first frame of the next group and are coded beside it, on
-    threads of their own: a third as many more as the sequence was given, which the first
-    frame leaves idle part of the time. Units so come out a group later. One thread codes
-    them in turn. Every thread count codes the same stream.
+  - Such frames are coded behind the others: on half as many threads as the sequence was
+    given, which take a job only while fewer than all of the sequence's threads are at work
+    on the frames others wait for. Up to three groups' are in hand at once, so units come
+    out up to three groups later. One thread codes them in turn. Every thread count codes
+    the same stream.
   - The rate's state picks one quantizer a group, counts the group at once with the
     frames still to code at the share of the first frame's bits such frames last took, and
     settles the difference once they are coded.
@@ -807,19 +808,38 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
     cycles on one thread, 3 to 10 % less wall time on 12, the bytes at the same luma SSIM 18 points nearer SVT-AV1's, at
     the same chroma PSNR 42 points, at the same VMAF 7 points further. Two clips with grain
     stayed within 2 points on VMAF and gained 1 to 16 on the others. Groups of 4 and 8
-    measured no better than 2. `transcode` still codes each picture as it comes: its tests
-    take a unit for every picture pushed, and whether it holds pictures back is the app's
-    to decide.
+    measured no better than 2. `transcode` asks for groups of 2.
+- **What the time went on besides coding** (decided 2026-12-31,
+  `docs/benchmarks/2026-12-31-av1-live-speed.md`). With the kernels in vector code, about
+  half of the rest of the gap to SVT-AV1 lay between the kernels:
+  - **Threads stay** (`src/crew.rs`). A frame takes a millisecond or two on sixteen
+    threads, and starting and ending them for each took a fifteenth of the processor time.
+    The threads of a sequence now wait for the next frame's jobs. What a frame's jobs read
+    lies on the stack of the thread that codes it, which a thread that outlives the frame
+    can't borrow in checked Rust, so the module takes the lifetime off the borrow: one
+    `transmute`, the crate's only `unsafe` outside `simd`, under `#[expect(unsafe_code)]`.
+    It is sound because `Crew::share` neither returns nor unwinds before every thread that
+    began the work has left it, and lets none begin after: a guard's drop sees to both. One
+    thread, or a frame of one job, goes without the crew, and a test and Miri run the crew
+    with work that panics.
+  - **A picture is read where its holder has it.** `Gop::push_planes` takes over planes in
+    samples of their own size, and `Gop::push_shared` a picture of 8 bits that a decoder
+    also holds (`pieria_videnc::picture::Shared`, as the H.264 and H.265 encoders take
+    them), its rows as far apart as they are there; superblocks inside the picture are read
+    from it and only those past its edges copied. Copying each picture on the thread that
+    codes the frames held every frame back by a third of a millisecond.
+  - **Less written and moved**: a grid of 12 bytes for 8 × 8 samples where it was one for
+    each 4 × 4, levels held to the last row that has any, one pass for the sums that say
+    whether a transform is worth trying.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding
   on ffmpeg until this encoder is faster than SVT-AV1 at equal quality and uses no more
   memory. `transcode` offers it since 2026-12-30, for hosts without SVT-AV1; it uses a fifth of
-  the memory. With `Preset::LIVE` its pictures score 0.15 to 1.5 above SVT-AV1's by VMAF
-  at equal bytes in whole jobs, and 0.0003 to 0.003 below by luma SSIM; jobs of 10 bits
-  take SVT-AV1's time on a fast processor and jobs of 8 bits 1.4 to 1.7 times it
-  (`docs/benchmarks/2026-12-31-av1-lean.md`). What is still behind: the time at 8 bits, and
-  low rates, where SVT-AV1's pyramid spends almost nothing on most pictures.
+  the memory. Decided 2026-12-31: whole jobs now take SVT-AV1's time or less, at 8 and 10
+  bits, with AVX2 and without (`docs/benchmarks/2026-12-31-av1-live-speed.md`). What is
+  still behind: luma SSIM and chroma at equal bytes, and at 8 bits the processor time on a
+  processor with AVX-512, which SVT-AV1 has code for and this encoder doesn't.
 
 Why: AV1 encoding on the CPU was the job left to ffmpeg without a replacement. The Rust
 encoder that passed vetting, rav1e, was slower than SVT-AV1 at every setting a timing trial

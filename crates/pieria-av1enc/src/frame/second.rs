@@ -51,61 +51,120 @@ pub(crate) struct Second {
     pub(crate) skip_mode: bool,
 }
 
+/// An [`Entry`] and a [`Second`] in twelve bytes, all zero for the default of both: frames
+/// hold them by the hundred thousand, and threads copy them. A vector's components are
+/// below 2^14 either way (5.11.32), which 16 bits hold.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Held {
+    mvs: [[i16; 2]; 2],
+    size: u8,
+    y_mode: u8,
+    /// [`Held::SKIP`] and the others.
+    flags: u8,
+    /// The [`Second::refs`], numbered.
+    refs: u8,
+}
+
+impl Held {
+    const SKIP: u8 = 1;
+    const INTER: u8 = 2;
+    const WRITTEN: u8 = 4;
+    const SKIP_MODE: u8 = 8;
+
+    #[inline]
+    pub(super) fn new(entry: Entry, second: Second) -> Self {
+        let flag = |set: bool, flag: u8| if set { flag } else { 0 };
+        let short = |mv: Mv| mv.map(|v| v as i16);
+        Self {
+            mvs: [short(entry.mv), short(second.mv)],
+            size: entry.size,
+            y_mode: entry.y_mode,
+            flags: flag(entry.skip, Self::SKIP)
+                | flag(entry.inter, Self::INTER)
+                | flag(entry.written, Self::WRITTEN)
+                | flag(second.skip_mode, Self::SKIP_MODE),
+            refs: second.refs as u8,
+        }
+    }
+
+    #[inline]
+    pub(super) fn entry(self) -> Entry {
+        let [mv, _] = self.mvs;
+        Entry {
+            size: self.size,
+            y_mode: self.y_mode,
+            skip: self.flags & Self::SKIP != 0,
+            inter: self.flags & Self::INTER != 0,
+            mv: mv.map(i32::from),
+            written: self.flags & Self::WRITTEN != 0,
+        }
+    }
+
+    #[inline]
+    pub(super) fn second(self) -> Second {
+        let [_, mv] = self.mvs;
+        Second {
+            refs: match self.refs {
+                0 => Refs::Last,
+                1 => Refs::Back,
+                _ => Refs::Both,
+            },
+            mv: mv.map(i32::from),
+            skip_mode: self.flags & Self::SKIP_MODE != 0,
+        }
+    }
+}
+
 impl Grid {
     /// What the block at `r`, `c` adds to its entry.
     pub(crate) fn second(&self, r: usize, c: usize) -> Second {
-        self.index(r, c)
-            .and_then(|i| self.seconds.get(i))
-            .copied()
-            .unwrap_or_default()
+        self.held(r, c).second()
     }
 
     /// `RefFrames[ r ][ c ]`: `INTRA_FRAME` and `NONE` for a block that isn't inter.
     pub(crate) fn frames(&self, r: usize, c: usize) -> [i8; 2] {
-        match self.entry(r, c).inter {
-            true => self.second(r, c).refs.frames(),
+        let held = self.held(r, c);
+        match held.entry().inter {
+            true => held.second().refs.frames(),
             false => [0, NONE],
         }
     }
 
     /// `Mvs[ r ][ c ]`.
     pub(crate) fn mvs(&self, r: usize, c: usize) -> [Mv; 2] {
-        [self.entry(r, c).mv, self.second(r, c).mv]
+        self.held(r, c).mvs.map(|mv| mv.map(i32::from))
     }
+}
 
-    /// Sets the entry at index `i` to `entry`, of a block with nothing to add.
-    pub(super) fn put(&mut self, i: usize, entry: Entry) {
-        if let Some(e) = self.entries.get_mut(i) {
-            *e = entry;
-        }
-        if let Some(s) = self.seconds.get_mut(i) {
-            *s = Second::default();
-        }
-    }
+#[cfg(test)]
+mod tests {
+    use super::{Entry, Held, Refs, Second};
 
-    /// Sets what the blocks of the square of `n` 4 × 4 blocks at `r`, `c` add to `second`.
-    pub(crate) fn fill_second(&mut self, r: usize, c: usize, n: usize, second: Second) {
-        if second == Second::default() {
-            return;
-        }
-        let (rows, cols) = self.square(r, c, n);
-        for r in rows {
-            for c in cols.clone() {
-                if let Some(s) = self.index(r, c).and_then(|i| self.seconds.get_mut(i)) {
-                    *s = second;
-                }
+    #[test]
+    fn what_is_held_comes_back_whole() {
+        assert_eq!(size_of::<Held>(), 12);
+        assert_eq!(
+            Held::new(Entry::default(), Second::default()),
+            Held::default()
+        );
+        for bits in 0..16u8 {
+            for refs in [Refs::Last, Refs::Back, Refs::Both] {
+                let entry = Entry {
+                    size: bits % 5,
+                    y_mode: 25 - bits,
+                    skip: bits & 1 != 0,
+                    inter: bits & 2 != 0,
+                    mv: [-(1 << 14), 1 << 14],
+                    written: bits & 4 != 0,
+                };
+                let second = Second {
+                    refs,
+                    mv: [1 << 14, -3],
+                    skip_mode: bits & 8 != 0,
+                };
+                let held = Held::new(entry, second);
+                assert_eq!((held.entry(), held.second()), (entry, second));
             }
-        }
-    }
-
-    /// Copies what `tile` adds from its index `from` on into this grid, `len` entries from
-    /// index `start`.
-    pub(super) fn merge_seconds(&mut self, tile: &Grid, from: usize, start: usize, len: usize) {
-        if let (Some(dst), Some(src)) = (
-            self.seconds.get_mut(start..start + len),
-            tile.seconds.get(from..from + len),
-        ) {
-            dst.copy_from_slice(src);
         }
     }
 }

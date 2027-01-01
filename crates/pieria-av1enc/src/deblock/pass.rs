@@ -50,6 +50,7 @@ impl<'a> Pass<'a> {
 
     /// Whether there is an edge to filter at 4 × 4 block `row`, `col` of the luma plane
     /// (7.14.2), with its filter size if so (7.14.3), and what [`filter_edge`] gives.
+    #[inline(always)]
     pub(super) fn find(&self, row: usize, col: usize) -> (Option<usize>, usize) {
         let (plane, pass, area) = (self.plane, self.pass, self.area);
         let sub = usize::from(plane > 0);

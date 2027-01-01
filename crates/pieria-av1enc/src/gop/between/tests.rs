@@ -2,6 +2,7 @@ use pieria_core::Limits;
 use pieria_headers::av1::{FrameType, Stream};
 
 use super::plan::{Step, steps};
+use crate::planes_in::{Given, Planes};
 use crate::{Gop, Picture, Preset, Settings};
 
 /// The pictures of a group in the order its steps code them, and in the order they
@@ -108,7 +109,8 @@ fn a_group_that_fails_is_dropped_and_a_key_frame_follows() {
         for value in 0..waiting {
             push(&mut gop, 90 + value);
         }
-        gop.between.held.push(Default::default());
+        let lacking = Given::Own(Planes::new(8));
+        gop.between.held.push(lacking);
         assert!(gop.flush().is_err());
         assert!(gop.flush().unwrap().is_empty());
         let units: Vec<_> = (0..5).flat_map(|n| push(&mut gop, 100 + n)).collect();

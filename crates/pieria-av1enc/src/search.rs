@@ -22,7 +22,7 @@ pub(crate) mod retry;
 pub(crate) use coarse::REACH;
 pub(crate) use fast::{LIVE_REFINE, candidate, vector};
 pub(crate) use inter::INTER_BITS;
-pub(crate) use live::{LIVE_LAMBDA, LIVE_SKIP};
+pub(crate) use live::{LIVE_LAMBDA, LIVE_SKIP, live_step};
 
 use crate::forward::Forward;
 use crate::frame::{Decoded, Entry, Node, SB4, TileState};

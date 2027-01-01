@@ -15,7 +15,7 @@
 
 use super::inter::{Candidate, Choice};
 use super::retry::Retry;
-use super::{Search, block_into};
+use super::{Search, block_into, live_step};
 use crate::frame::{ALLOW_HIGH_PRECISION_MV, Inter, Mv, Node, inter_mode};
 use crate::inter::Reference;
 use crate::motion::{self, APART_LIMIT, Spot};
@@ -64,7 +64,10 @@ impl Search<'_> {
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
         // The quantizer's step in samples: differences well under it leave no coefficients.
-        let step = (self.quantizer.ac() as u64 / 8).max(1);
+        let step = match self.effort.live {
+            true => live_step(&self.quantizer, self.frame.bit_depth),
+            false => (self.quantizer.ac() as u64 / 8).max(1),
+        };
         let spot = Spot {
             x,
             y,

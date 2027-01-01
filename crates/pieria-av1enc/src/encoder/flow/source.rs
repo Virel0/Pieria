@@ -4,6 +4,7 @@
 use pieria_core::Error;
 
 use crate::frame::{SB4, TileRect};
+use crate::lean::Rows;
 use crate::plane::Plane;
 
 /// A picture whose planes aren't what the settings say, or hold samples past the bit depth.
@@ -14,29 +15,30 @@ pub(crate) const INVALID: Error = Error::Invalid {
 
 /// A picture's planes, checked to be of their sizes.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Source<'a> {
-    /// The samples of each plane, by rows.
-    pub(crate) planes: [&'a [u16]; 3],
+pub(crate) struct Source<'a, S = u16> {
+    /// The samples of each plane, by rows, and how far apart rows start.
+    pub(crate) planes: [Rows<'a, S>; 3],
     /// Each plane's width and height.
     pub(crate) sizes: [(usize, usize); 3],
     /// The largest sample the bit depth has.
     pub(crate) max: u16,
 }
 
-impl Source<'_> {
+impl<S: Copy + Into<u16>> Source<'_, S> {
     /// The `w` × `h` samples of `plane` at column `x` of row `y`, inside it: past its right
     /// and bottom edges, its last column and row again.
     fn window(&self, plane: usize, (x, y): (usize, usize), (w, h): (usize, usize)) -> Plane {
-        let (Some(samples), Some(&(pw, ph))) = (self.planes.get(plane), self.sizes.get(plane))
+        let (Some(&(samples, stride)), Some(&(pw, ph))) =
+            (self.planes.get(plane), self.sizes.get(plane))
         else {
             return Plane::window(x, y, w, h);
         };
         Plane::gathered((x, y), (w, h), |row, out| {
-            let start = row.min(ph.saturating_sub(1)) * pw;
+            let start = row.min(ph.saturating_sub(1)) * stride;
             let line = samples.get(start + x..start + pw).unwrap_or(&[]);
             let inside = line.get(..line.len().min(w)).unwrap_or(&[]);
-            out.extend_from_slice(inside);
-            let last = line.last().copied().unwrap_or(0);
+            out.extend(inside.iter().map(|&s| s.into()));
+            let last = line.last().map_or(0, |&s| s.into());
             out.extend(std::iter::repeat_n(last, w - inside.len()));
         })
     }

@@ -386,6 +386,7 @@ version = "0.0.0"
 dependencies = [
  "pieria-av1-tables",
  "pieria-core",
+ "pieria-videnc",
 ]
 
 [[package]]

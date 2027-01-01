@@ -17,4 +17,4 @@ pub(crate) mod source;
 pub(crate) mod trial;
 
 pub(crate) use planes::{Frame, Plane};
-pub(crate) use sample::Sample;
+pub(crate) use sample::{Rows, Sample};

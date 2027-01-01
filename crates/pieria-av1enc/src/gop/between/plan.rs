@@ -1,4 +1,6 @@
-//! The order a group's pictures are coded and shown in.
+//! The order a group's pictures are coded and shown in, and how many a group holds.
+
+use crate::encoder::Settings;
 
 /// One step of a group's coding.
 #[derive(Debug, Clone, Copy)]
@@ -54,4 +56,24 @@ pub(super) fn steps(count: usize) -> Vec<Step> {
         out.push(Step::Show { picture: last });
     }
     out
+}
+
+/// What a sample of a group's last picture may be left with by its search, in hundredths
+/// at 8 bits, for the next group to hold as many pictures; past it the next holds half as
+/// many, and under three fifths of it twice as many.
+const HARD: u64 = 200;
+
+/// How many pictures the group after one of `count` may hold, whose last picture's search
+/// was left with the sum of absolute differences `sad`: half as many where a sample is left
+/// with much, twice as many where with little.
+pub(super) fn bears(shape: Settings, count: usize, sad: u64) -> usize {
+    let samples = u64::from(shape.width) * u64::from(shape.height);
+    let each = (sad * 100 / samples.max(1)) >> shape.bit_depth.saturating_sub(8);
+    if each > HARD {
+        (count / 2).max(1)
+    } else if each * 5 < HARD * 3 {
+        count * 2
+    } else {
+        count
+    }
 }

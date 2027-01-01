@@ -37,6 +37,7 @@ impl<'a, T: Sample> Deblocked<'a, T> {
 /// block columns `columns`, from `input`, which holds them and the two samples around them
 /// that the frame has: each block that is filtered is handed to `put` with the column and
 /// row of its first sample.
+#[inline(always)]
 pub(crate) fn filter_row<T: Sample>(
     input: &Deblocked<'_, T>,
     (first, columns): (usize, std::ops::Range<usize>),

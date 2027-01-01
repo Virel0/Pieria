@@ -29,7 +29,7 @@ thread_local! {
 /// Whether the processor has AVX2, for the functions with code for it, which a level of
 /// SSE4.1 reaches.
 #[inline]
-fn wide() -> bool {
+pub(super) fn wide() -> bool {
     #[cfg(any(test, feature = "twins"))]
     if NARROW.get() {
         return false;
@@ -46,6 +46,16 @@ macro_rules! checked_wide {
         // else.
         unsafe { $call }
     };
+}
+
+/// [`super::wider`] on a processor with AVX2.
+#[inline]
+pub(super) fn wider<R>(f: impl FnOnce() -> R) -> R {
+    #[target_feature(enable = "avx2")]
+    fn run<R>(f: impl FnOnce() -> R) -> R {
+        f()
+    }
+    checked_wide!(run(f))
 }
 
 /// [`super::quick_levels`] on a processor with AVX2; none on one without.
@@ -83,7 +93,9 @@ pub(super) use bytes::sad_bytes;
 mod quant;
 pub(super) use quant::levels_sse41;
 mod taps;
-pub(super) use taps::{along_bytes_sse41, along_sse41, down_bytes_sse41, down_sse41};
+mod three;
+pub(super) use taps::{along_bytes_sse41, along_sse41, down_bytes_sse41, down_sse41, part_sse41};
+pub(super) use three::three;
 
 /// [`super::matmul`] with SSE4.1.
 pub(super) fn matmul_sse41(a: &[f64], b: &[f64], n: usize, out: &mut [f64]) {
@@ -249,6 +261,7 @@ pub(super) fn cdef_block_edged_sse41(
 
 /// [`super::cdef::bytes::filter_block`] with SSE4.1, or with AVX2 where the processor has
 /// it, for taps its vector code takes.
+#[inline]
 pub(super) fn cdef_bytes_sse41(
     block: &super::cdef::bytes::Block<'_>,
     taps: &[super::cdef::Tap],

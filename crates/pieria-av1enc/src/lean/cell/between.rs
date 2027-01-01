@@ -24,15 +24,23 @@ pub(crate) struct Back<'a, T> {
     pub(crate) coarse: &'a Coarse,
 }
 
-/// The `n` × `n` block at `x`, `y` of `plane` moved by `mv`, to whole or half samples as
-/// the motion search reads them, into `out` by rows.
-fn near<T: Sample>(plane: &Plane<T>, (x, y, n): (usize, usize, usize), mv: Mv, out: &mut [T]) {
+/// Where the block at `x`, `y` of `plane` moved by `mv`, to whole or half samples, lies: the
+/// samples from its first on, how far apart its rows are, and how far after each sample the
+/// one it is averaged with is, 0 for a whole vector.
+fn lies<T: Sample>(plane: &Plane<T>, (x, y): (usize, usize), mv: Mv) -> (&[T], usize, usize) {
     let from = plane.from(
         x as i64 + i64::from(mv[1] >> 3),
         y as i64 + i64::from(mv[0] >> 3),
     );
     let stride = plane.stride();
     let other = usize::from(mv[1] & 4 != 0) + usize::from(mv[0] & 4 != 0) * stride;
+    (from, stride, other)
+}
+
+/// The `n` × `n` block at `x`, `y` of `plane` moved by `mv`, to whole or half samples as
+/// the motion search reads them, into `out` by rows.
+fn near<T: Sample>(plane: &Plane<T>, (x, y, n): (usize, usize, usize), mv: Mv, out: &mut [T]) {
+    let (from, stride, other) = lies(plane, (x, y), mv);
     for (i, line) in out.chunks_mut(n).take(n).enumerate() {
         let a = from.get(i * stride..i * stride + n).unwrap_or(&[]);
         if other == 0 {
@@ -118,7 +126,7 @@ impl<T: Sample> Search<'_, '_, T> {
         hints.all().iter().for_each(|&mv| starts.push(mv));
         starts.push([0, 0]);
         let area = (spot.n * spot.n) as u64;
-        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
+        let step = self.step();
         let enough = area * step / self.cell.bounds.enough.max(1);
         let work = (self.cell.tools.lambda.sqrt(), enough);
         let source = self.cell.source.from(0, spot.x, spot.y);
@@ -131,11 +139,17 @@ impl<T: Sample> Search<'_, '_, T> {
     /// half samples.
     fn trio(&mut self, spot: &Spot, pair: [Mv; 2]) -> [u64; 3] {
         let (n, at) = (spot.n, (spot.x, spot.y, spot.n));
+        let [p0, p1] = pair;
+        let block = self.cell.source.from(0, spot.x, spot.y);
+        let sides =
+            [(false, p0), (true, p1)].map(|(back, mv)| lies(self.luma(back), (spot.x, spot.y), mv));
+        if let Some(sads) = T::three(block, sides, n) {
+            return sads;
+        }
         let mut a = std::mem::take(&mut self.cell.work.near);
         let mut b = std::mem::take(&mut self.cell.work.tried.tried);
         let source = self.cell.source.from(0, spot.x, spot.y);
         let mut sads = [u64::MAX; 3];
-        let [p0, p1] = pair;
         if let (Some(first), Some(second)) = (a.get_mut(..n * n), b.get_mut(..n * n)) {
             near(self.luma(false), at, p0, first);
             near(self.luma(true), at, p1, second);
@@ -289,7 +303,7 @@ impl<T: Sample> Search<'_, '_, T> {
         let n = 4usize << bsl;
         let (x, y) = (c * 4, r * 4);
         let area = (n * n) as u64;
-        let step = (self.cell.tools.luma.0.ac() as u64 / 8).max(1);
+        let step = self.step();
         let limits = self.cell.bounds;
         let spot = Spot {
             x,
@@ -326,7 +340,9 @@ impl<T: Sample> Search<'_, '_, T> {
         };
         let [p0, p1] = pair;
         if bsl > 1 && sad * limits.whole > area * step || bsl == 4 {
-            self.nearly(&spot, refs, pair);
+            if bsl < 4 {
+                self.nearly(&spot, refs, pair);
+            }
             if self.splits_two(&spot, sad, step) {
                 let hints = [Hints::of(&[p0]), Hints::of(&[p1])];
                 return self.split_two(r, c, bsl, &hints);

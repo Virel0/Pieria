@@ -10,10 +10,33 @@
 
 #![no_main]
 
+use std::sync::Arc;
+
 use libfuzzer_sys::fuzz_target;
 use pieria_av1dec::{Decoder, Frame};
-use pieria_av1enc::{Encoded, Gop, Picture, Preset, Rate, Settings, Tiling, Tools};
+use pieria_av1enc::{Encoded, Gop, Picture, Preset, Rate, Settings, Shared, Tiling, Tools};
 use pieria_core::{Limits, Threads};
+
+/// A picture of 8 bits read where it lies, its rows further apart than they are long.
+#[derive(Debug)]
+struct Held([(Vec<u8>, usize); 3]);
+
+impl Held {
+    fn of(picture: &Picture<'_>, width: usize) -> Self {
+        let plane = |samples: &[u16], w: usize| {
+            let rows = samples.chunks(w).map(|row| row.iter().map(|&s| s as u8).chain([7; 5]));
+            (rows.flatten().collect(), w + 5)
+        };
+        let half = width.div_ceil(2);
+        Self([plane(picture.y, width), plane(picture.u, half), plane(picture.v, half)])
+    }
+}
+
+impl Shared for Held {
+    fn plane(&self, plane: usize) -> (&[u8], usize) {
+        (&self.0[plane].0, self.0[plane].1)
+    }
+}
 
 /// The frames a decoder shows of `units`, as planes of 16-bit samples.
 fn decode(units: &[Encoded]) -> Vec<[Vec<u16>; 3]> {
@@ -123,12 +146,18 @@ fuzz_target!(|data: &[u8]| {
             v: &v,
         };
         let asked = t & 0x40 != 0 && n == frames / 2;
-        for (gop, out) in [(Some(&mut gop), &mut units), (threaded.as_mut(), &mut again)] {
+        let both = [(Some(&mut gop), &mut units, false), (threaded.as_mut(), &mut again, true)];
+        for (gop, out, lent) in both {
             let Some(gop) = gop else { continue };
             if asked {
                 gop.start_group();
             }
-            out.extend(gop.push(&picture).unwrap());
+            // The second time, pictures of 8 bits are read where they lie.
+            let units = match lent && settings.bit_depth == 8 {
+                true => gop.push_shared(Arc::new(Held::of(&picture, w))),
+                false => gop.push(&picture),
+            };
+            out.extend(units.unwrap());
         }
     }
     units.extend(gop.flush().unwrap());

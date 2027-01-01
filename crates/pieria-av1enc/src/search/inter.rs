@@ -322,9 +322,12 @@ impl Search<'_> {
         let planes = preds.iter().zip(sources).zip(errors);
         for (left, ((pred, source), error)) in leaves.iter_mut().zip(planes) {
             let side = pred.len().isqrt();
-            *left = Left::of((pred, side), (source, side), error);
+            // `error` is over the samples in the frame alone.
+            *left = Left::of((pred, side), (source, side), (side, side));
+            left.error = error;
         }
-        left::tried(&leaves, [&self.quantizer, &self.chroma.0], 1.0)
+        let quantizers = [&self.quantizer, &self.chroma.0];
+        left::tried(&leaves, (quantizers, self.frame.bit_depth), 1.0)
     }
 
     /// The trial of `plane`'s transform block at `x`, `y`, `4 << tx` wide, with the

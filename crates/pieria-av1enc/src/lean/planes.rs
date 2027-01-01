@@ -3,7 +3,7 @@
 //! each the nearest sample of the frame, as 7.11.3.3 clamps a reference's coordinates. So
 //! a block is read where it lies wherever a vector may point.
 
-use super::sample::Sample;
+use super::sample::{Sample, copy_line};
 
 /// How many luma samples past each edge a plane holds: a block of 64 as far out as a
 /// search looks (16 samples past the frame and a quarter sample more), the three samples
@@ -133,9 +133,7 @@ impl<T: Sample> Band<'_, T> {
         let stride = self.stride;
         let into = self.rest_mut(x as i64, y as i64);
         for (line, row) in block.chunks(w.max(1)).take(h).zip(into.chunks_mut(stride)) {
-            if let Some(row) = row.get_mut(..line.len()) {
-                row.copy_from_slice(line);
-            }
+            copy_line(line, row);
         }
     }
 

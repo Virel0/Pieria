@@ -2,12 +2,15 @@
 //! coded with, and the `BlockDecoded` flags of the superblock in hand, kept exactly as a
 //! decoder keeps them, since intra prediction reads all three.
 
+use std::ops::Range;
+
 use crate::plane::Plane;
 
 mod decoded;
 pub(crate) mod second;
 
 pub(crate) use decoded::Decoded;
+use second::Held;
 pub(crate) use second::{Refs, Second};
 
 /// A superblock's side in 4 × 4 blocks (`use_128x128_superblock` is 0).
@@ -81,7 +84,8 @@ pub(crate) struct Block {
     pub(crate) tx_type: u8,
     /// `skip`: no plane has a coefficient.
     pub(crate) skip: bool,
-    /// The quantized coefficients of each plane's one transform block, by rows.
+    /// The quantized coefficients of each plane's one transform block, by rows; those past
+    /// the last one held are zero.
     pub(crate) levels: [Vec<i32>; 3],
     /// The prediction of an inter block; none for an intra block.
     pub(crate) inter: Option<Inter>,
@@ -164,9 +168,11 @@ pub(crate) struct Grid {
     row0: usize,
     width: usize,
     height: usize,
-    entries: Vec<Entry>,
-    /// What each entry's block adds in a frame with two reference frames.
-    seconds: Vec<Second>,
+    /// How many squares of 8 × 8 samples a row of `squares` has.
+    across: usize,
+    /// What each square of 8 × 8 samples was coded with, by rows: no block is smaller, so it
+    /// is that of its four 4 × 4 blocks.
+    squares: Vec<Held>,
 }
 
 impl Grid {
@@ -178,6 +184,8 @@ impl Grid {
     /// An empty grid holding the blocks of `tile` of a frame of `cols` × `rows`.
     pub(crate) fn of_tile(cols: usize, rows: usize, tile: TileRect) -> Self {
         let (width, height) = (tile.col_end - tile.col_start, tile.row_end - tile.row_start);
+        let across = tile.col_end.div_ceil(2) - tile.col_start / 2;
+        let down = tile.row_end.div_ceil(2) - tile.row_start / 2;
         Self {
             cols,
             rows,
@@ -185,8 +193,8 @@ impl Grid {
             row0: tile.row_start,
             width,
             height,
-            entries: vec![Entry::default(); width * height],
-            seconds: vec![Second::default(); width * height],
+            across,
+            squares: vec![Held::default(); across * down],
         }
     }
 
@@ -194,8 +202,7 @@ impl Grid {
     pub(crate) fn emptied(mut self, cols: usize, rows: usize) -> Option<Self> {
         let whole = (self.cols, self.rows, self.col0, self.row0) == (cols, rows, 0, 0)
             && (self.width, self.height) == (cols, rows);
-        self.entries.fill(Entry::default());
-        self.seconds.fill(Second::default());
+        self.squares.fill(Held::default());
         whole.then_some(self)
     }
 
@@ -204,18 +211,24 @@ impl Grid {
         (self.cols, self.rows)
     }
 
-    /// Where the entry at `r`, `c` is held, if it is.
+    /// Where the 4 × 4 block at `r`, `c` is held, if it is.
+    #[inline]
     fn index(&self, r: usize, c: usize) -> Option<usize> {
-        let (r, c) = (r.checked_sub(self.row0)?, c.checked_sub(self.col0)?);
-        (r < self.height && c < self.width).then_some(r * self.width + c)
+        let held =
+            r.wrapping_sub(self.row0) < self.height && c.wrapping_sub(self.col0) < self.width;
+        held.then(|| (r / 2 - self.row0 / 2) * self.across + (c / 2 - self.col0 / 2))
+    }
+
+    /// What is held of the 4 × 4 block at `r`, `c`; what an empty grid holds outside it.
+    #[inline]
+    fn held(&self, r: usize, c: usize) -> Held {
+        let held = self.index(r, c).and_then(|i| self.squares.get(i));
+        held.copied().unwrap_or_default()
     }
 
     /// The entry at `r`, `c`; an empty one outside what the grid holds.
     pub(crate) fn entry(&self, r: usize, c: usize) -> Entry {
-        self.index(r, c)
-            .and_then(|i| self.entries.get(i))
-            .copied()
-            .unwrap_or_default()
+        self.held(r, c).entry()
     }
 
     /// `Mi_Width_Log2[ MiSizes[ r ][ c ] ]` (square blocks only).
@@ -243,83 +256,79 @@ impl Grid {
             mv: block.inter.map_or([0, 0], |i| i.mv),
             written: true,
         };
-        self.fill(block.r, block.c, 1 << block.bsl, entry);
-        self.fill_second(block.r, block.c, 1 << block.bsl, block.second);
+        let held = Held::new(entry, block.second);
+        self.each(block.r, block.c, 1 << block.bsl, |square| *square = held);
     }
 
-    /// The rows and columns of the square of `n` 4 × 4 blocks at `r`, `c` that the grid
-    /// holds.
-    fn square(
-        &self,
-        r: usize,
-        c: usize,
-        n: usize,
-    ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+    /// Where the squares held of the square of `n` 4 × 4 blocks at `r`, `c` are, a range for
+    /// each row.
+    fn lines(&self, r: usize, c: usize, n: usize) -> impl Iterator<Item = Range<usize>> + use<> {
         let rows = r.max(self.row0)..(r + n).min(self.row0 + self.height);
         let cols = c.max(self.col0)..(c + n).min(self.col0 + self.width);
-        (rows, cols)
+        let (row0, across) = (self.row0 / 2, self.across);
+        let first = (cols.start / 2).saturating_sub(self.col0 / 2);
+        let wide = cols.end.div_ceil(2).saturating_sub(cols.start / 2);
+        let none = rows.is_empty() || cols.is_empty();
+        let rows = if none { 0..0 } else { rows };
+        (rows.start / 2..rows.end.div_ceil(2)).map(move |r| {
+            let start = (r - row0) * across + first;
+            start..start + wide
+        })
     }
 
-    /// Sets the square of `n` 4 × 4 blocks at `r`, `c` (inside the frame) to `entry`.
-    pub(crate) fn fill(&mut self, r: usize, c: usize, n: usize, entry: Entry) {
-        let (rows, cols) = self.square(r, c, n);
-        for r in rows {
-            for c in cols.clone() {
-                if let Some(i) = self.index(r, c) {
-                    self.put(i, entry);
-                }
-            }
+    /// Calls `change` on every square held of the square of `n` 4 × 4 blocks at `r`, `c`, by
+    /// rows.
+    fn each(&mut self, r: usize, c: usize, n: usize, mut change: impl FnMut(&mut Held)) {
+        for line in self.lines(r, c, n) {
+            let line = self.squares.get_mut(line);
+            line.unwrap_or(&mut []).iter_mut().for_each(&mut change);
         }
+    }
+
+    /// Sets the square of `n` 4 × 4 blocks at `r`, `c` (inside the frame) to `entry`, of a
+    /// block with nothing to add for a second reference frame.
+    pub(crate) fn fill(&mut self, r: usize, c: usize, n: usize, entry: Entry) {
+        let held = Held::new(entry, Second::default());
+        self.each(r, c, n, |square| *square = held);
     }
 
     /// The entries of the square of `n` 4 × 4 blocks at `r`, `c`, to put back later.
     pub(crate) fn save(&self, r: usize, c: usize, n: usize) -> Vec<Entry> {
-        let (rows, cols) = self.square(r, c, n);
-        let mut out = Vec::with_capacity(n * n);
-        for r in rows {
-            for c in cols.clone() {
-                out.push(self.entry(r, c));
-            }
-        }
-        out
+        let lines = self.lines(r, c, n);
+        let held = lines.flat_map(|line| self.squares.get(line).unwrap_or(&[]));
+        held.map(|square| square.entry()).collect()
     }
 
     /// Puts back what [`Grid::save`] took for the same square.
     pub(crate) fn restore(&mut self, r: usize, c: usize, n: usize, saved: &[Entry]) {
-        let (rows, cols) = self.square(r, c, n);
         let mut entries = saved.iter();
-        for r in rows {
-            for c in cols.clone() {
-                if let (Some(&e), Some(d)) = (
-                    entries.next(),
-                    self.index(r, c).and_then(|i| self.entries.get_mut(i)),
-                ) {
-                    *d = e;
-                }
+        self.each(r, c, n, |square| {
+            if let Some(&entry) = entries.next() {
+                *square = Held::new(entry, square.second());
             }
-        }
+        });
     }
 
-    /// Copies every entry `tile` holds from row `from` on, at the rows and columns this
-    /// grid holds too, into this grid.
+    /// Copies what `tile` holds from row `from` on, at the rows and columns this grid holds
+    /// too, into this grid.
     pub(crate) fn merge(&mut self, tile: &Grid, from: usize) {
-        let first = tile.col0.max(self.col0);
-        let end = (tile.col0 + tile.width).min(self.col0 + self.width);
-        if first >= end {
+        let cols = tile.col0.max(self.col0)..(tile.col0 + tile.width).min(self.col0 + self.width);
+        let first = tile.row0.max(self.row0).max(from);
+        let rows = first..(tile.row0 + tile.height).min(self.row0 + self.height);
+        if rows.is_empty() || cols.is_empty() {
             return;
         }
-        for (i, line) in tile.entries.chunks(tile.width.max(1)).enumerate() {
-            let row = tile.row0 + i;
-            let Some(start) = self.index(row, first).filter(|_| row >= from) else {
-                continue;
-            };
-            let line = line.get(first - tile.col0..end - tile.col0);
-            let dst = self.entries.get_mut(start..start + (end - first));
-            if let (Some(dst), Some(line)) = (dst, line) {
-                dst.copy_from_slice(line);
+        let wide = cols.end.div_ceil(2) - cols.start / 2;
+        for r in rows.start / 2..rows.end.div_ceil(2) {
+            let start =
+                |grid: &Grid| (r - grid.row0 / 2) * grid.across + cols.start / 2 - grid.col0 / 2;
+            let (into, of) = (start(self), start(tile));
+            if let (Some(into), Some(of)) = (
+                self.squares.get_mut(into..into + wide),
+                tile.squares.get(of..of + wide),
+            ) {
+                into.copy_from_slice(of);
             }
-            let from = i * tile.width.max(1) + first - tile.col0;
-            self.merge_seconds(tile, from, start, end - first);
         }
     }
 }

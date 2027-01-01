@@ -11,7 +11,9 @@ pub(crate) fn losing(under: f64, bits: f64) -> u64 {
     if edge.is_nan() || edge >= 1e12 {
         return u64::MAX;
     }
-    let mut sum = edge.ceil().max(0.0) as u64;
+    // The edge rounded up, which for a processor without an instruction for it is a call.
+    let whole = edge.max(0.0) as i64;
+    let mut sum = whole.unsigned_abs() + u64::from((whole as f64) < edge);
     // The addition's rounding may put the edge a sum or two either side of that.
     while sum > 0 && (sum - 1) as f64 + bits >= under {
         sum -= 1;

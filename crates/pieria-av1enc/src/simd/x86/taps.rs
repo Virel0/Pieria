@@ -38,6 +38,19 @@ pub(in crate::simd) fn down_sse41(
     checked!(down_inner(input, size, taps, max, out));
 }
 
+/// [`crate::simd::taps::part`] with SSE4.1, for a width of 4 or a multiple of 8.
+pub(in crate::simd) fn part_sse41(
+    input: &[i16],
+    size: (usize, usize),
+    taps: &[i16; 8],
+    out: &mut [i16],
+) {
+    if size.0.is_multiple_of(16) && super::wide() {
+        return checked_wide!(wide::part(input, size, taps, out));
+    }
+    checked!(part_inner(input, size, taps, out));
+}
+
 /// Eight results of 16 bits into `out`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -216,12 +229,12 @@ impl Held {
         Self { pairs, before }
     }
 
-    /// The eight sums of output row `r`, rounded by 11 bits, in 16-bit lanes; then moves
+    /// The eight sums of output row `r`, rounded by `BITS` bits, in 16-bit lanes; then moves
     /// on a row. The rows an output reads are `r + 1` to `r + 6`: the pairs held have all
     /// of them but for the row it moves on to.
     #[inline]
     #[target_feature(enable = "sse4.1")]
-    fn next(
+    fn next<const BITS: i32>(
         &mut self,
         input: &[i16],
         w: usize,
@@ -229,14 +242,14 @@ impl Held {
         taps: &[__m128i; 3],
     ) -> __m128i {
         let [a, b, c] = *taps;
-        let half = _mm_set1_epi32(1 << 10);
+        let half = _mm_set1_epi32(1 << (BITS - 1));
         let [one, next, two, after, three] = self.pairs;
         let sum = |i: usize| {
             let of = |pair: [__m128i; 2], taps| {
                 _mm_madd_epi16(if i == 0 { pair[0] } else { pair[1] }, taps)
             };
             let sum = _mm_add_epi32(_mm_add_epi32(of(one, a), of(two, b)), of(three, c));
-            _mm_srai_epi32::<11>(_mm_add_epi32(sum, half))
+            _mm_srai_epi32::<BITS>(_mm_add_epi32(sum, half))
         };
         let both = _mm_packs_epi32(sum(0), sum(1));
         let row = column(input, w, (x, r + 7));
@@ -255,7 +268,7 @@ fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], max: u16, 
     for x in (0..w).step_by(8) {
         let mut held = Held::new(input, w, x);
         for r in 0..h {
-            let both = held.next(input, w, (x, r), &taps);
+            let both = held.next::<11>(input, w, (x, r), &taps);
             let held_in = _mm_min_epi16(_mm_max_epi16(both, zero), top);
             let line = out.get_mut(r * w + x..).unwrap_or(&mut []);
             if w == 4 {
@@ -264,6 +277,26 @@ fn down_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], max: u16, 
                 line.iter_mut().zip(lanes).take(4).for_each(|(d, s)| *d = s);
             } else if let Some(eight) = line.first_chunk_mut::<8>() {
                 store_u16(eight, held_in);
+            }
+        }
+    }
+}
+
+/// [`crate::simd::taps::part`] eight columns at a time.
+#[target_feature(enable = "sse4.1")]
+fn part_inner(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], out: &mut [i16]) {
+    let taps = pairs(taps);
+    for x in (0..w).step_by(8) {
+        let mut held = Held::new(input, w, x);
+        for r in 0..h {
+            let both = held.next::<7>(input, w, (x, r), &taps);
+            let line = out.get_mut(r * w + x..).unwrap_or(&mut []);
+            if w == 4 {
+                let mut lanes = [0; 8];
+                store_i16(&mut lanes, both);
+                line.iter_mut().zip(lanes).take(4).for_each(|(d, s)| *d = s);
+            } else if let Some(eight) = line.first_chunk_mut::<8>() {
+                store_i16(eight, both);
             }
         }
     }

@@ -104,6 +104,13 @@ fuzz_target!(|data: &[u8]| {
             for out in each {
                 assert_eq!(out, twin);
             }
+            // Against two predictions and their mean in one pass, at the sizes that has.
+            let n = [8, 16, 32, 64].into_iter().rfind(|&side| side <= n).unwrap_or(8);
+            if let Some((each, twin)) = twins::three(&low(&a), &low(&b), (stride.max(n), n, after)) {
+                for out in each {
+                    assert_eq!(out, twin);
+                }
+            }
         }
         3 => {
             // A window of 12 rows of samples of at most 10 bits around a block of 4 × 4 or
@@ -274,7 +281,7 @@ fuzz_target!(|data: &[u8]| {
             if max == 255 {
                 let bytes: Vec<u8> = samples.iter().map(|&s| s as u8).collect();
                 let (each, held) = twins::taps_bytes(&bytes, stride, (w, h), &taps);
-                assert_eq!(held, twin);
+                assert_eq!(Some(&held[..]), twin.get(..held.len()));
                 for out in each {
                     assert_eq!(out, held);
                 }

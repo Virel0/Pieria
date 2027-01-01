@@ -8,16 +8,17 @@ mod kept;
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock, RwLock};
-use std::thread;
 
 use pieria_core::Error;
 
 use super::again::Passed;
-use super::jobs::{Batch, Jobs, start, work};
+use super::jobs::{Batch, Jobs, work};
 use super::plan::Plan;
+use super::turns::Share;
 use super::{Cell, INVALID, Source};
 use crate::cdf::Cdfs;
 use crate::coarse::{Coarse, Part};
+use crate::crew::Crew;
 use crate::deblock::Area;
 use crate::ec::tokens::Tokens;
 use crate::encoder::apart::beside;
@@ -35,7 +36,7 @@ use crate::quant::Quantizer;
 use crate::search::REACH;
 pub(crate) use bridge::Window;
 use bridge::{Filtering, Unfiltered};
-pub(crate) use kept::{Kept, Places};
+pub(crate) use kept::{Kept, MISSING, Places, Shown, Stored};
 
 /// A superblock row of the reconstruction: its band of every plane.
 pub(super) struct Strip<'a, T> {
@@ -55,7 +56,7 @@ pub(super) struct Lean<'a, T> {
     /// The frame's sizes and quantizer.
     pub(super) frame: &'a FrameState,
     /// The picture, as it was handed in and by superblock rows of samples.
-    pub(super) picture: Source<'a>,
+    pub(super) picture: Source<'a, T>,
     pub(super) source: source::Source<'a, T>,
     /// The frame before and the small copies of its luma plane.
     pub(super) reference: &'a Frame<T>,
@@ -78,6 +79,10 @@ pub(super) struct Lean<'a, T> {
     pub(super) effort: Effort,
     /// The tiles' writing.
     pub(super) coding: Coding<'a>,
+    /// Which threads work, where other frames are coded beside this one.
+    pub(super) share: Option<Share<'a>>,
+    /// The threads.
+    pub(super) crew: &'a Crew,
     /// Buffers for the threads.
     pub(super) works: &'a Mutex<Vec<Work<T>>>,
     /// Windows for the filters.
@@ -162,8 +167,10 @@ impl<T: Sample> Lean<'_, T> {
         };
         let threads = self.coding.threads.min(plan.jobs());
         let shared = (Mutex::new(plan), Condvar::new());
-        let work = || work(&hand, &shared);
-        thread::scope(|scope| start(scope, &work, threads));
+        self.crew.share(threads, &|| {
+            // A thread that stopped short has said so in what the threads share.
+            let _ = work(&hand, &shared);
+        });
         if self.source.invalid() {
             return Err(INVALID);
         }
@@ -186,6 +193,10 @@ impl<T: Sample> Lean<'_, T> {
 impl<T: Sample> Jobs for Hand<'_, T> {
     fn threads(&self) -> usize {
         self.lean.coding.threads
+    }
+
+    fn share(&self) -> Option<Share<'_>> {
+        self.lean.share
     }
 
     fn searches(&self, batch: &Batch) -> Option<()> {

@@ -22,6 +22,8 @@ pub(crate) mod bytes;
 const ROUND0: u32 = 3;
 /// `InterRound1` (7.11.3.2) for single prediction.
 const ROUND1: u32 = 11;
+/// `InterRound1` for a prediction from two frames.
+const ROUND1_TWO: u32 = 7;
 
 /// A run of rows to filter: the samples from the first one a filter reads, and how far
 /// apart the rows start.
@@ -156,6 +158,48 @@ pub(crate) fn down_twin(
                 .map(|(&&v, &t)| i32::from(v) * i32::from(t))
                 .sum();
             *o = ((sum + (1 << (ROUND1 - 1))) >> ROUND1).clamp(0, max) as u16;
+        }
+    }
+}
+
+/// The second pass of one frame's part of a prediction from two:
+/// `out[r][c] = Round2(Σt input[r + t][c] · taps[t], 7)`, as [`down`] takes its input. A
+/// result fits 16 bits for what a first pass makes of samples of a picture with the filters
+/// of 7.11.3.4. With the instructions of `at`, which the processor must have. An input or an
+/// output too short for the block is left alone.
+#[inline]
+pub(crate) fn part(
+    at: Level,
+    input: &[i16],
+    (w, h): (usize, usize),
+    taps: &[i16; 8],
+    out: &mut [i16],
+) {
+    if w == 0 || input.len() < w * (h + 7) || out.len() < w * h {
+        return;
+    }
+    match at.0 {
+        #[cfg(target_arch = "x86_64")]
+        super::Kind::Sse41 if plain(taps) && (w == 4 || w % 8 == 0) => {
+            super::x86::part_sse41(input, (w, h), taps, out);
+        }
+        _ => part_twin(input, (w, h), taps, out),
+    }
+}
+
+/// [`part`] in plain Rust: its twin, and what the compiler makes NEON code of.
+#[inline(always)]
+pub(crate) fn part_twin(input: &[i16], (w, h): (usize, usize), taps: &[i16; 8], out: &mut [i16]) {
+    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
+        let from = input.get(r * w..(r + 8) * w).unwrap_or(&[]);
+        let mut sums = [0i32; 64];
+        for (row, &t) in from.chunks(w).zip(taps) {
+            for (s, &v) in sums.iter_mut().zip(row) {
+                *s += i32::from(v) * i32::from(t);
+            }
+        }
+        for (d, s) in line.iter_mut().zip(sums) {
+            *d = ((s + (1 << (ROUND1_TWO - 1))) >> ROUND1_TWO) as i16;
         }
     }
 }

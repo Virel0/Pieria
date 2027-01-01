@@ -29,6 +29,7 @@ fn four(held: &Held<'_, N, u8>, i: usize) -> __m256i {
 
 /// [`crate::simd::cdef::bytes::filter_block`] with AVX2, for taps the vector code takes
 /// ([`crate::simd::cdef::bytes::narrow`]) and a window that holds their rows.
+#[inline]
 #[target_feature(enable = "avx2")]
 pub(in crate::simd::x86) fn block(block: &Block<'_>, taps: &[Tap], out: &mut [[u8; N]; N]) {
     if sized(block, taps, out).is_none() {

@@ -15,6 +15,20 @@ pub(crate) const LIVE_LAMBDA: f64 = 0.5;
 /// film at the same VMAF, SSIM and luma PSNR (`docs/decisions/av1-encoder.md`).
 pub(crate) const LIVE_SKIP: f64 = 20.0;
 
+/// The finest step, in samples at 8 bits, that [`crate::Preset::LIVE`]'s inter frames hold
+/// their search's bounds against: at finer quantizers a frame has bits to spare, and a
+/// search as close as its step asks costs more time than the bits it saves are worth. At
+/// most twice the quantizer's own, so that a finer one always gives a nearer picture.
+const LEAST_STEP: u64 = 14;
+
+/// The step, in samples of `depth` bits, that the bounds of [`crate::Preset::LIVE`]'s
+/// search of an inter frame are held against: `quantizer`'s, or one
+/// nearer [`LEAST_STEP`].
+pub(crate) fn live_step(quantizer: &Quantizer, depth: u8) -> u64 {
+    let step = (quantizer.ac() as u64 / 8).max(1);
+    step.max((LEAST_STEP << depth.saturating_sub(8)).min(2 * step))
+}
+
 impl Search<'_> {
     /// The quantizer of `plane`, and how the quick DCT's coefficients become levels with it.
     pub(super) fn levels_in(&self, plane: usize) -> (Quantizer, Steps) {

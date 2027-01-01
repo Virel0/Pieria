@@ -5,6 +5,7 @@ use std::sync::{Condvar, Mutex, MutexGuard};
 use std::thread;
 
 use super::plan::{Plan, Step};
+use super::turns::{Share, Turn};
 use crate::ec::tokens::Tokens;
 use crate::encoder::symbols::{self, Coder};
 
@@ -75,6 +76,10 @@ enum Done {
 pub(super) trait Jobs: Sync {
     /// How many threads the frame is coded on.
     fn threads(&self) -> usize;
+    /// Which threads its jobs run on, if other frames are coded beside it.
+    fn share(&self) -> Option<Share<'_>> {
+        None
+    }
     /// Searches the superblocks of `batch`.
     fn searches(&self, batch: &Batch) -> Option<()>;
     /// Tries again the blocks of tile `t`'s row `k` that the search asked for.
@@ -93,7 +98,11 @@ pub(super) fn work(jobs: &impl Jobs, shared: &(Mutex<Plan>, Condvar)) -> Option<
         finished: false,
     };
     let mut done = Done::Filtered;
+    let mut turn = jobs.share().map(Turn::new);
     loop {
+        if let Some(turn) = turn.as_mut() {
+            turn.renew();
+        }
         let mut plan = shared.0.lock().ok()?;
         match std::mem::replace(&mut done, Done::Filtered) {
             Done::Searched(batch) => {
@@ -106,7 +115,7 @@ pub(super) fn work(jobs: &impl Jobs, shared: &(Mutex<Plan>, Condvar)) -> Option<
             Done::Coded(t, coder, symbols) => plan.writing.coded(t, coder, symbols)?,
             Done::Filtered => {}
         }
-        let (step, more) = next(plan, &shared.1, jobs.threads())?;
+        let (step, more) = next(plan, &shared.1, jobs.threads(), turn.as_mut())?;
         done = match step {
             Step::Search(t, k, c) => {
                 let mut batch: Batch = [None; BATCH];
@@ -139,12 +148,23 @@ pub(super) fn work(jobs: &impl Jobs, shared: &(Mutex<Plan>, Condvar)) -> Option<
 
 /// The next step of `plan` that isn't to wait, waited for if need be; with a superblock to
 /// search, more of them for the same thread, of `threads`.
-fn next(mut plan: MutexGuard<'_, Plan>, more: &Condvar, threads: usize) -> Option<(Step, More)> {
+fn next(
+    mut plan: MutexGuard<'_, Plan>,
+    more: &Condvar,
+    threads: usize,
+    mut turn: Option<&mut Turn<'_>>,
+) -> Option<(Step, More)> {
     loop {
         match plan.step() {
             Step::Wait => {
                 plan.waiting += 1;
+                if let Some(turn) = turn.as_deref_mut() {
+                    turn.give();
+                }
                 plan = more.wait(plan).ok()?;
+                if let Some(turn) = turn.as_deref_mut() {
+                    turn.take();
+                }
                 plan.waiting -= 1;
             }
             Step::Stop => {

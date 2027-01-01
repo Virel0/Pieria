@@ -108,13 +108,13 @@ fn column(input: &[i16], w: usize, (x, r): (usize, usize)) -> __m256i {
     }
 }
 
-/// The sums of the second pass for sixteen columns at a time, each rounded by 11 bits and
+/// The sums of the second pass for sixteen columns at a time, each rounded by `BITS` bits and
 /// held to 16, row by row to `put` with the row and the first column: as
 /// [`super::down_inner`] goes eight at a time, two rows interleaved serve three outputs,
 /// two rows apart, so each new row is read and interleaved once.
 #[inline]
 #[target_feature(enable = "avx2")]
-fn sums(
+fn sums<const BITS: i32>(
     input: &[i16],
     (w, h): (usize, usize),
     taps: &[i16; 8],
@@ -123,7 +123,7 @@ fn sums(
     let [_, a, b, c, d, e, f, _] = taps.map(i32::from);
     let [a, b, c] = [(a, b), (c, d), (e, f)]
         .map(|(even, odd)| _mm256_set1_epi32((even & 0xffff) | (odd << 16)));
-    let half = _mm256_set1_epi32(1 << 10);
+    let half = _mm256_set1_epi32(1 << (BITS - 1));
     for x in (0..w).step_by(16) {
         // The pairs of rows 1 and 2, 2 and 3, and so on to 5 and 6 of an output's eight.
         let mut before = column(input, w, (x, 1));
@@ -140,7 +140,7 @@ fn sums(
                     _mm256_madd_epi16(if i == 0 { pair[0] } else { pair[1] }, taps)
                 };
                 let sum = _mm256_add_epi32(_mm256_add_epi32(of(one, a), of(two, b)), of(three, c));
-                _mm256_srai_epi32::<11>(_mm256_add_epi32(sum, half))
+                _mm256_srai_epi32::<BITS>(_mm256_add_epi32(sum, half))
             };
             let both = _mm256_packs_epi32(sum(0), sum(1));
             let row = column(input, w, (x, r + 7));
@@ -160,7 +160,7 @@ pub(in crate::simd::x86) fn down(
     taps: &[i16; 8],
     out: &mut [u8],
 ) {
-    sums(input, (w, h), taps, |(r, x), both| {
+    sums::<11>(input, (w, h), taps, |(r, x), both| {
         // Narrowed, each half holds its eight bytes twice: the first of each, together.
         let bytes = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_packus_epi16(both, both));
         let line = out
@@ -189,7 +189,7 @@ pub(in crate::simd::x86) fn down_wide(
     out: &mut [u16],
 ) {
     let (zero, top) = (_mm256_setzero_si256(), _mm256_set1_epi16(max as i16));
-    sums(input, (w, h), taps, |(r, x), both| {
+    sums::<11>(input, (w, h), taps, |(r, x), both| {
         let held = _mm256_min_epi16(_mm256_max_epi16(both, zero), top);
         let line = out
             .get_mut(r * w + x..)
@@ -197,6 +197,26 @@ pub(in crate::simd::x86) fn down_wide(
         if let Some(line) = line {
             // SAFETY: the array holds the 16 values written.
             unsafe { _mm256_storeu_si256(line.as_mut_ptr().cast::<__m256i>(), held) };
+        }
+    });
+}
+
+/// [`crate::simd::taps::part`] sixteen columns at a time, for a width that is a multiple
+/// of 16.
+#[target_feature(enable = "avx2")]
+pub(in crate::simd::x86) fn part(
+    input: &[i16],
+    (w, h): (usize, usize),
+    taps: &[i16; 8],
+    out: &mut [i16],
+) {
+    sums::<7>(input, (w, h), taps, |(r, x), both| {
+        let line = out
+            .get_mut(r * w + x..)
+            .and_then(|l| l.first_chunk_mut::<16>());
+        if let Some(line) = line {
+            // SAFETY: the array holds the 16 values written.
+            unsafe { _mm256_storeu_si256(line.as_mut_ptr().cast::<__m256i>(), both) };
         }
     });
 }

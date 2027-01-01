@@ -3,19 +3,26 @@
 //! coded already, from both. A picture nothing predicts from is coded for little, and
 //! beside the next one like it.
 
+mod behind;
 mod plan;
+mod push;
 mod wave;
+
+use std::collections::VecDeque;
+use std::sync::Arc;
 
 use pieria_core::Error;
 
 use super::{Gop, Lean};
 use crate::cdf::Cdfs;
-use crate::encoder::flow::lean::Places;
-use crate::encoder::{Encoded, Picture};
+use crate::encoder::flow::lean::{MISSING, Places};
+use crate::encoder::{Encoded, Encoder};
 use crate::obu::{self, kind};
 use crate::order::{self, Order};
+use crate::planes_in::{Given, Planes};
 use crate::rate::scaled;
-use plan::{Step, steps};
+use behind::{Behind, start};
+use plan::{Step, bears, steps};
 use wave::wave;
 
 /// How many places, among the frames kept, the groups' last frames take in turn: three, so
@@ -33,10 +40,10 @@ const LEAF_STEP: f64 = 1.4;
 /// What a frame nothing predicts from is taken to take of its group's first frame's bits,
 /// before one has been coded.
 const LEAF_SHARE: f64 = 0.25;
-/// What a sample of a group's last picture may be left with by its search, in hundredths
-/// at 8 bits, for the next group to hold as many pictures; past it the next holds half as
-/// many, and under three fifths of it twice as many.
-const HARD: u64 = 200;
+
+/// How many groups' last frames, which nothing predicts from, may still be in hand when the
+/// next group's first starts.
+const BEHIND: usize = 2;
 
 /// What a sequence keeps of its groups.
 #[derive(Debug, Clone, Default)]
@@ -44,7 +51,9 @@ pub(super) struct Between {
     /// Pictures a group; under 2, each is coded as it comes.
     pub(super) size: usize,
     /// The pictures waiting for their group.
-    held: Vec<[Vec<u16>; 3]>,
+    held: Vec<Given>,
+    /// Planes no picture is in, for a later one.
+    spare: Vec<Planes>,
     /// How many pictures the next group may hold: fewer where the last was badly predicted
     /// from as far.
     bear: usize,
@@ -53,13 +62,18 @@ pub(super) struct Between {
     /// How many pictures after the key frame are in groups so far.
     shown: u32,
     /// The CDFs the frame at each place saved.
-    cdfs: [Option<Box<Cdfs>>; SCRATCH],
-    /// The group before, whose last frames nothing predicts from wait to be coded beside
-    /// the next group's first.
-    late: Option<Late>,
+    cdfs: Saved,
+    /// The encoder as the threads that code groups' last frames read it.
+    encoder: Option<Arc<Encoder>>,
+    /// The groups before whose last frames, which nothing predicts from, are being coded
+    /// beside the frames after them, the first of them first.
+    late: VecDeque<Late>,
     /// What a frame nothing predicts from last took, as a share of its group's first frame.
     share: Option<f64>,
 }
+
+/// The CDFs saved by the frame at each place.
+pub(super) type Saved = [Option<Arc<Cdfs>>; SCRATCH];
 
 /// A group in hand: its frames, those coded with what they gave, its pictures, and the
 /// quantizer it was coded from.
@@ -67,7 +81,9 @@ pub(super) struct Between {
 struct Late {
     jobs: Vec<Job>,
     done: Vec<Option<Done>>,
-    pictures: Vec<[Vec<u16>; 3]>,
+    pictures: Arc<Vec<Given>>,
+    /// Its last frames, if other threads code them.
+    behind: Option<Behind>,
     /// The bits the rate's state took the group to have, before its last frames were coded.
     guessed: f64,
 }
@@ -103,68 +119,9 @@ impl Gop {
 
     /// Whether the stream has order hints follows from the preset and tools too.
     pub(super) fn settle(mut self) -> Self {
+        self.between.encoder = None;
         self.encoder.ordered = self.between.size > 1 && self.encoder.lean();
         self
-    }
-
-    /// Takes the next picture and gives the temporal units that are ready, in order, each
-    /// showing one picture: none while a group fills, several once it is coded.
-    ///
-    /// A picture of another size, or with a sample past the depth, is refused and changes
-    /// nothing. After any other error, here or in [`Gop::flush`], the pictures whose units
-    /// weren't given yet are lost, and the next one starts the sequence anew as a key frame.
-    pub fn push(&mut self, picture: &Picture<'_>) -> Result<Vec<Encoded>, Error> {
-        if !self.encoder.ordered {
-            return Ok(vec![self.encode(picture)?]);
-        }
-        self.encoder.check(picture)?;
-        let pushed = self.take(picture);
-        self.sound(pushed)
-    }
-
-    /// `made`, what coding gave; after an error nothing waits and a key frame is next, as
-    /// the frames to predict from may be half replaced.
-    fn sound<T>(&mut self, made: Result<T, Error>) -> Result<T, Error> {
-        if made.is_err() {
-            self.between.held.clear();
-            self.between.late = None;
-            self.start_group();
-        }
-        made
-    }
-
-    /// [`Gop::push`] for a picture that passed its checks.
-    fn take(&mut self, picture: &Picture<'_>) -> Result<Vec<Encoded>, Error> {
-        let held = self.between.held.len() as u32;
-        if !self.fresh || self.since_key.saturating_add(held) >= self.key_interval {
-            let mut out = self.flush()?;
-            self.encoder.order = Some(Order {
-                hint: 0,
-                show: true,
-                refresh: u8::MAX,
-                slots: [0; 7],
-                primary: None,
-                two: false,
-                skip_mode: false,
-            });
-            let coded = self.encode_one(picture);
-            self.encoder.order = None;
-            out.push(coded?);
-            self.between.bear = self.between.bear.min(2);
-            self.between.left = 0;
-            self.between.shown = 0;
-            self.between.cdfs = Default::default();
-            let [first, ..] = &mut self.between.cdfs;
-            *first = self.cdfs.take();
-            return Ok(out);
-        }
-        let copy = [picture.y.to_vec(), picture.u.to_vec(), picture.v.to_vec()];
-        self.between.held.push(copy);
-        let count = self.between.bear.clamp(1, self.between.size);
-        match self.between.held.len() >= count {
-            true => self.group(count),
-            false => Ok(Vec::new()),
-        }
     }
 
     /// Codes the pictures still waiting, in smaller groups, and gives their temporal units.
@@ -181,7 +138,9 @@ impl Gop {
             let count = self.between.bear.clamp(1, 1usize << left.ilog2());
             out.extend(self.group(count)?);
         }
-        out.extend(self.finish_late()?);
+        while let Some(late) = self.between.late.pop_front() {
+            out.extend(self.finish(late)?);
+        }
         Ok(out)
     }
 
@@ -250,72 +209,71 @@ impl Gop {
                     order: Some(order),
                     spans,
                     threads: encoder.thread_count(),
+                    under: None,
                 },
             });
         }
         jobs
     }
 
-    /// Codes `jobs`, each with its picture, beside each other, and keeps the CDFs that the frames others predict from save.
-    fn run(&mut self, jobs: &[(Job, &[Vec<u16>; 3])]) -> Result<Vec<Done>, Error> {
-        // A frame others predict from keeps every thread, as it leaves some idle part of
-        // the time; a frame beside it takes a third as many more, and frames nothing
-        // predicts from share the threads among themselves.
-        let anchored = jobs.iter().any(|(job, _)| !job.leaf);
+    /// Codes `jobs`, each with its picture, beside each other, and keeps the CDFs that the
+    /// frames others predict from save.
+    fn run(&mut self, jobs: &[(Job, &Given)]) -> Result<Vec<Done>, Error> {
         let mut now = jobs.to_vec();
         for (job, _) in &mut now {
-            let all = job.places.threads;
-            let threads = match (job.leaf, anchored) {
-                (false, _) => all,
-                (true, true) => all / 3,
-                (true, false) => all / jobs.len().max(1),
-            };
-            job.places.threads = threads.max(1);
+            job.places.threads = (job.places.threads / jobs.len().max(1)).max(1);
         }
         let (encoder, cdfs) = (&self.encoder, &self.between.cdfs);
         let coded = match self.lean.as_mut() {
             Some(Lean::Eight(kept)) => wave(encoder, kept, &now, cdfs)?,
             Some(Lean::Ten(kept)) => wave(encoder, kept, &now, cdfs)?,
-            None => {
-                return Err(Error::Invalid {
-                    at: 0,
-                    what: "AV1 encoder reference planes",
-                });
-            }
+            None => return Err(MISSING),
         };
         for ((job, _), coded) in now.iter().zip(&coded) {
             if !job.leaf
                 && let Some(slot) = self.between.cdfs.get_mut(job.places.into)
             {
                 let carries = self.encoder.carries_cdfs();
-                *slot = carries.then(|| Box::new(coded.1.clone()));
+                *slot = carries.then(|| Arc::new(coded.1.clone()));
             }
         }
         Ok(coded)
     }
 
-    /// How many pictures the group after one of `count` may hold, whose last picture's
-    /// search was left with the sum of absolute differences `sad`: half as many where a
-    /// sample is left with much, twice as many where with little.
-    fn bears(&self, count: usize, sad: u64) -> usize {
-        let s = self.encoder.settings();
-        let samples = u64::from(s.width) * u64::from(s.height);
-        let each = (sad * 100 / samples.max(1)) >> s.bit_depth.saturating_sub(8);
-        let most = HARD;
-        if each > most {
-            (count / 2).max(1)
-        } else if each * 5 < most * 3 {
-            count * 2
-        } else {
-            count
+    /// Has other threads code `jobs`, frames of `pictures` nothing predicts from, on those
+    /// that the frames after them leave idle.
+    fn behind(&mut self, jobs: &[Job], pictures: &Arc<Vec<Given>>) -> Option<Behind> {
+        let all = self.encoder.thread_count();
+        if all < 2 {
+            return None;
+        }
+        let encoder = self
+            .between
+            .encoder
+            .get_or_insert_with(|| Arc::new(self.encoder.clone()));
+        let mut jobs = jobs.to_vec();
+        for job in &mut jobs {
+            job.places.threads = (all / 2).max(1);
+            job.places.under = Some(all);
+        }
+        match self.lean.as_ref()? {
+            Lean::Eight(kept) => start(encoder, kept, jobs, pictures, &self.between.cdfs),
+            Lean::Ten(kept) => start(encoder, kept, jobs, pictures, &self.between.cdfs),
         }
     }
 
     /// Codes the first `count` pictures waiting as one group, but for its last frames that
-    /// nothing predicts from, which wait for the next group; and gives the units of the
-    /// group before, whose last frames are coded beside this one's first.
+    /// nothing predicts from, which other threads code beside the frames after them; and
+    /// gives the units of the groups before that are to be done by now.
     fn group(&mut self, count: usize) -> Result<Vec<Encoded>, Error> {
+        let mut out = Vec::new();
+        while self.between.late.len() > BEHIND
+            && let Some(late) = self.between.late.pop_front()
+        {
+            out.extend(self.finish(late)?);
+        }
         let pictures: Vec<_> = self.between.held.drain(..count).collect();
+        let pictures = Arc::new(pictures);
         let base = match self.rate.as_mut() {
             Some(state) => {
                 state.steep(self.encoder.fast());
@@ -324,47 +282,27 @@ impl Gop {
             None => self.encoder.settings().quantizer,
         };
         let jobs = self.jobs(count, base);
-        let missing = Error::Invalid {
-            at: 0,
-            what: "AV1 encoder group",
-        };
-        let with =
-            |job: &Job| Ok::<_, Error>((*job, pictures.get(job.picture).ok_or(missing.clone())?));
+        let with = |job: &Job| Ok::<_, Error>((*job, pictures.get(job.picture).ok_or(MISSING)?));
         let mut done: Vec<Option<Done>> = vec![None; jobs.len()];
-        let mut late = self.between.late.take();
-        let mut out = Vec::new();
         let ends = jobs.iter().rev().take_while(|job| job.leaf).count();
         let mut at = 0;
         while at < jobs.len() - ends {
             let mut now = Vec::new();
-            let first = jobs.get(at).ok_or(missing.clone())?;
+            let first = jobs.get(at).ok_or(MISSING)?;
             now.push(with(first)?);
             let next = jobs.get(at + 1).filter(|_| at + 2 <= jobs.len() - ends);
             if let Some(next) = next.filter(|next| first.leaf && next.leaf) {
                 now.push(with(next)?);
             }
-            let own = now.len();
-            // The group before's last frames go beside this one's first.
-            let before = late.as_ref().filter(|_| at == 0);
-            for (n, job) in before.iter().flat_map(|l| l.jobs.iter().enumerate()) {
-                if let (Some(l), None) = (before, before.and_then(|l| l.done.get(n)?.as_ref())) {
-                    now.push((*job, l.pictures.get(job.picture).ok_or(missing.clone())?));
-                }
+            let coded = self.run(&now)?;
+            for (slot, coded) in done.iter_mut().skip(at).zip(coded) {
+                *slot = Some(coded);
             }
-            let mut coded = self.run(&now)?.into_iter();
-            for slot in done.iter_mut().skip(at).take(own) {
-                *slot = coded.next();
-            }
-            if let Some(mut l) = late.take() {
-                for slot in l.done.iter_mut().filter(|slot| slot.is_none()) {
-                    *slot = coded.next();
-                }
-                out.extend(self.units(l));
-            }
-            at += own;
+            at += now.len();
         }
         if let Some(Some(coded)) = done.first() {
-            self.between.bear = self.bears(count, coded.4);
+            let shape = self.encoder.settings();
+            self.between.bear = bears(shape, count, coded.4);
         }
         self.since_key = self.since_key.saturating_add(count as u32);
         self.between.shown += count as u32;
@@ -382,33 +320,35 @@ impl Gop {
                 state.spend(false, self.key_interval, base, each);
             }
         }
-        let group = Late {
+        // Coded now where no other thread codes them: the frames they read go later.
+        let last = jobs.get(at..).unwrap_or(&[]);
+        let behind = match last {
+            [] => None,
+            _ => self.behind(last, &pictures),
+        };
+        if behind.is_none() {
+            for (job, slot) in last.iter().zip(done.iter_mut().skip(at)) {
+                *slot = self.run(&[with(job)?])?.pop();
+            }
+        }
+        // Its units follow those of the groups before, even where all of it is coded.
+        self.between.late.push_back(Late {
             jobs,
             done,
             pictures,
+            behind,
             guessed,
-        };
-        match ends {
-            0 => out.extend(self.units(group)),
-            _ => self.between.late = Some(group),
-        }
+        });
         Ok(out)
     }
 
-    /// Codes the frames of the group before that still wait, and gives its units.
-    fn finish_late(&mut self) -> Result<Vec<Encoded>, Error> {
-        let Some(mut late) = self.between.late.take() else {
-            return Ok(Vec::new());
-        };
-        let mut now = Vec::new();
-        for (job, done) in late.jobs.iter().zip(&late.done) {
-            if let (None, Some(picture)) = (done, late.pictures.get(job.picture)) {
-                now.push((*job, picture));
+    /// Waits for the last frames of `late` and gives its units.
+    fn finish(&mut self, mut late: Late) -> Result<Vec<Encoded>, Error> {
+        if let Some(behind) = late.behind.take() {
+            let waiting = late.done.iter_mut().filter(|slot| slot.is_none());
+            for (slot, coded) in waiting.zip(behind.wait()?) {
+                *slot = Some(coded);
             }
-        }
-        let mut coded = self.run(&now)?.into_iter();
-        for slot in late.done.iter_mut().filter(|slot| slot.is_none()) {
-            *slot = coded.next();
         }
         Ok(self.units(late))
     }
@@ -425,6 +365,14 @@ impl Gop {
             data.append(pending);
             data
         };
+        // The threads that coded the group's last frames have let its pictures go.
+        let pictures = Arc::into_inner(group.pictures);
+        let own = |picture| match picture {
+            Given::Own(planes) => Some(planes),
+            Given::Shared(_) => None,
+        };
+        let own = pictures.into_iter().flatten().filter_map(own);
+        self.between.spare.extend(own);
         let jobs = &group.jobs;
         let mut coded = group.done;
         let at = |picture: usize| jobs.iter().position(|job| job.picture == picture);

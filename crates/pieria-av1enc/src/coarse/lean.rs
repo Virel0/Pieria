@@ -41,7 +41,16 @@ impl Coarse {
 /// Fills `part`, a superblock row's part of a frame's small copies, from `luma`, the
 /// samples of that row of the frame's luma plane from its first on, `stride` to a row: what
 /// [`Coarse::of`] makes of them.
-pub(crate) fn fill<T: Sample>((luma, stride): Rows<'_, T>, part: Part<'_>) {
+pub(crate) fn fill<T: Sample>(luma: Rows<'_, T>, part: Part<'_>) {
+    crate::simd::wider(
+        #[inline(always)]
+        || fill_plain(luma, part),
+    );
+}
+
+/// [`fill`], to be compiled for the instructions of its caller.
+#[inline(always)]
+fn fill_plain<T: Sample>((luma, stride): Rows<'_, T>, part: Part<'_>) {
     let (quarter, eighth) = part;
     let width = quarter.len() / 16;
     let shift = 4 + u32::from(T::DEPTH.saturating_sub(8));

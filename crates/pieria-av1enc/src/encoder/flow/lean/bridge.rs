@@ -19,6 +19,7 @@ use crate::tools::Filters;
 
 /// Copies into `window` the samples of its columns from `x` on, `w` of them, that `band`
 /// holds of `rows`.
+#[inline(always)]
 fn widen<T: Sample>(
     band: &Band<'_, T>,
     window: &mut Plane,
@@ -36,6 +37,7 @@ fn widen<T: Sample>(
 
 /// Copies the samples of `window`'s columns from `x` on, `w` of them, in `rows` into
 /// `band`, which holds those rows.
+#[inline(always)]
 fn narrow<T: Sample>(
     window: &Plane,
     band: &mut Band<'_, T>,
@@ -316,6 +318,21 @@ impl<'a, T: Sample> Filtering<'a, T> {
     /// copy of it and of what its edges read around it, then puts its samples into the
     /// frame: luma's as CDEF makes them, if the frame has it.
     fn plane(
+        &self,
+        at: (usize, usize, usize),
+        grid: &Grid,
+        frame: &[Strip<'_, T>],
+        window: &mut Window<T>,
+    ) -> Option<()> {
+        crate::simd::wider(
+            #[inline(always)]
+            || self.plane_plain(at, grid, frame, window),
+        )
+    }
+
+    /// [`Self::plane`], to be compiled for the instructions of its caller.
+    #[inline(always)]
+    fn plane_plain(
         &self,
         (plane, k, part): (usize, usize, usize),
         grid: &Grid,
