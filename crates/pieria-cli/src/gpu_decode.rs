@@ -131,6 +131,10 @@ pub(crate) use options::{Options, options, seconds_ns};
 /// How much of the input is read at a time.
 const CHUNK: usize = 1 << 20;
 
+/// Why pictures a GPU decodes aren't made whole where they're interlaced.
+pub(crate) const NO_GPU_DEINTERLACES: &str =
+    "--deinterlace takes pictures decoded on the processor only";
+
 /// The summary printed when the decode is done.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct Summary {

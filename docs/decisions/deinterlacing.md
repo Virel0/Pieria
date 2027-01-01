@@ -1,0 +1,68 @@
+Decision: `transcode --deinterlace marked` makes whole pictures of the frames a stream marks as
+interlaced, on the processor, before they are scaled and encoded. A crate of its own does it,
+`pieria-deinterlace`, one picture out for each frame in.
+
+- **Asked for, never by default.** Without the option fields go out woven as they are stored, as
+  before, so nothing that converts today changes. A host that knows its source is interlaced gives the
+  option; frames the stream says are whole pass byte for byte, so giving it for every source of these
+  codecs changes only the interlaced ones. `marked` leaves room for a later kind that doesn't trust
+  the stream.
+- **Which frames.** MPEG-2 says it with each frame (`progressive_frame` in a sequence that isn't
+  progressive), VC-1 with its frame coding mode, MPEG-4 Part 2 for its whole sequence. H.264 says it in
+  three places: fields coded as pictures, frames of macroblocks that may be fields, and the picture
+  timing message, which wins where it is there. H.265 stores fields as pictures of their own,
+  each half as high; those go out as they do without the option. AV1, VP8 and VP9 have no interlaced
+  frames.
+- **The moment of the field shown first.** Its lines are kept as they are. The other lines are made as
+  they were at that moment, from the frame and the one before it. The one after it would bring
+  nothing (45.81 dB without it and 45.83 dB with it, over the same clips), and would hold every
+  picture back by one.
+- **The methods are published ones**, each over 20 years old by now:
+  - *weaving still places and filtering moving ones*, faded by the amount of movement: T. Doyle and
+    M. Looymans, "Progressive scan conversion using edge information", 1990; A. M. Bock,
+    "Motion-adaptive standards conversion between formats of similar field rates", 1994;
+  - *low vertical detail from the field itself and high detail from the fields beside it*: M. Weston's
+    three-field vertical-temporal filter at BBC Research, 1988;
+  - *along an edge* rather than straight down where that matches better: Doyle and Looymans again;
+  - *the median* of the lines above and below and the same line in the fields beside: M. J. J. C.
+    Annegarn, T. Doyle, P. H. Frencken and D. A. van Hees, in the 1980s;
+  - *finding film* by which fields match: Y. Faroudja's work of the 1980s.
+  G. de Haan and E. B. Bellers, "Deinterlacing: an overview", Proceedings of the IEEE, 1998, describes
+  and compares them all. No deinterlacer's code was read. As `patents.md` says, this is no legal
+  advice.
+- **Pieria's own numbers.** How much a sample moves is measured over five lines and three columns and
+  put into one of 16 classes. Each class mixes six sums in 64ths: lines above and below, the
+  same line before and after, the mean along the best edge, the median, and two that bring back the
+  detail the others lose. The mixes are least squares over moving free films and stills moved by parts of a
+  sample, whose lost lines are known, luma and chroma apart, rounded to integers. Two things
+  are set by hand: still luma is woven whatever the fit says, and luma's two corrections count 1/32
+  more, which costs 0.06 dB and brings VMAF from 0.7 under `bwdif`'s to 0.4 over it.
+- **Film stays film.** Interlaced streams often hold film: both fields of a frame of one moment, or a
+  telecine's two frames of five that mix two moments. Each tile of 32 by 16 luma samples is tried: do the fields
+  comb as they are, and would the lines of the frame before fit better? A frame that fits in every tile goes
+  on untouched, one that fits the frame before gets its lines, and anything else is filtered. That
+  gives film back exactly, or nearly so where it is noisy.
+- **Segments don't depend on where a run starts.** The first interlaced picture of each segment is made
+  from the one after it, not the one before, which a run from there doesn't have at hand. So a run
+  with `--from` makes the same pictures as a whole one, and a cut between segments never mixes two
+  sides. A segment's only picture is made from itself alone. A change of size or depth starts anew.
+- **Scene cuts need nothing of their own**: everything moves there, and that class uses the
+  frame's own lines.
+- **On the processor only, for now.** With the option, every stream that may be interlaced is decoded
+  there under `--api auto`, and the pictures are scaled there too, then handed to any encoder at 8
+  bits. `--api vulkan`, `vaapi` or `nvdec` with it is refused (status 4, or 2 where the pair was refused
+  already). `gpu-decode`, whose processing is the GPU's, doesn't take it (status 2). `trickplay`
+  does without: its pictures are small enough that several lines make up each one put out.
+- **Integers, with vector code** under `simd.md`'s rules for 8 bits, for SSE4.1 and NEON, held to its
+  twins byte for byte by tests and the `deinterlace` fuzz target. Pictures of 10 bits have the plain
+  code alone: interlaced ones are rare outside studios.
+- **On as many threads as scaling has** (`processor-scaling.md`): one for every four processors, at most
+  four, and one for each 524,288 luma samples. So a television or DVD picture, and every picture on four
+  processors, is made on the thread that hands it on. Every count makes the same pictures.
+
+Why: old television and DVDs are interlaced, and on today's screens woven fields comb wherever
+something moves. A host's conversions of them needed ffmpeg's `bwdif` for that alone.
+
+What was measured is in `docs/benchmarks/2027-01-01-deinterlacing.md`.
+
+Date: 2027-01-01

@@ -5,8 +5,9 @@ use std::io;
 
 use pieria_core::{Error, Limits};
 use pieria_gpu::decode::{Codec, Format, Stats};
-use pieria_vc1::{Decoder, Picture};
+use pieria_vc1::{Decoder, FrameCoding, Picture};
 
+use super::fields::{Fields, first};
 use super::mpeg2::interleave;
 use super::{frame, stopped, unwritten};
 use crate::gpu_decode::Sink;
@@ -32,6 +33,8 @@ struct Out {
     format: Option<Format>,
     /// Why no more frames are handed on.
     stopped: Option<Stopped>,
+    /// Where the field of a frame shown first is said.
+    fields: Fields,
 }
 
 impl<'a> Vc1<'a> {
@@ -103,6 +106,11 @@ impl<'a> Vc1<'a> {
         }
     }
 
+    /// Says in `fields`, before each frame, which of its fields is shown first.
+    pub(super) fn set_fields(&mut self, fields: Fields) {
+        self.out.fields = fields;
+    }
+
     /// Tags the units that follow.
     pub(super) fn set_tag(&mut self, tag: Option<u64>) {
         self.decoder.set_tag(tag);
@@ -130,6 +138,10 @@ impl Out {
         }
         self.format.get_or_insert_with(|| format(p));
         let size = [p.size.0, p.size.1];
+        self.fields.set(first(
+            p.coding != FrameCoding::Progressive,
+            p.top_field_first,
+        ));
         let handed = sink(&frame(size, &self.nv12, self.shown, p.tag));
         self.shown = self.shown.saturating_add(1);
         self.stopped = handed.err().map(|e: io::Error| unwritten(e.kind()));

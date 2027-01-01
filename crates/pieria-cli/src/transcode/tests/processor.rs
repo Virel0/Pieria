@@ -7,6 +7,7 @@ use super::super::gpu_tests::{file, source_times};
 use super::*;
 
 mod av1;
+mod deinterlacing;
 mod hevc;
 mod streams;
 mod turned;

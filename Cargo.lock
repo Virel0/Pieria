@@ -392,6 +392,7 @@ dependencies = [
  "pieria-check",
  "pieria-compress",
  "pieria-core",
+ "pieria-deinterlace",
  "pieria-dolby-vision",
  "pieria-downmix",
  "pieria-flac",

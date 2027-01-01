@@ -8,6 +8,7 @@ use pieria_core::{Error, Limits};
 use pieria_gpu::decode::{Codec, Format, Stats};
 use pieria_mpeg2::{ChromaFormat, Decoder, Picture};
 
+use super::fields::{Fields, first};
 use super::{frame, stopped, unwritten};
 use crate::gpu_decode::Sink;
 use crate::gpu_decode::run::Stopped;
@@ -33,6 +34,8 @@ struct Out {
     format: Option<Format>,
     /// Why no more frames are handed on.
     stopped: Option<Stopped>,
+    /// Where the field of a frame shown first is said.
+    fields: Fields,
 }
 
 impl<'a> Mpeg2<'a> {
@@ -94,6 +97,11 @@ impl<'a> Mpeg2<'a> {
         }
     }
 
+    /// Says in `fields`, before each frame, which of its fields is shown first.
+    pub(super) fn set_fields(&mut self, fields: Fields) {
+        self.out.fields = fields;
+    }
+
     /// Tags the bytes that follow.
     pub(super) fn set_tag(&mut self, tag: Option<u64>) {
         self.decoder.set_tag(tag);
@@ -111,6 +119,10 @@ impl Out {
         }
         let size = [p.sequence.width, p.sequence.height];
         self.format.get_or_insert_with(|| format(p));
+        self.fields.set(first(
+            !p.sequence.progressive && !p.progressive_frame,
+            p.top_field_first,
+        ));
         let handed = sink(&frame(size, &self.nv12, self.shown, p.tag));
         self.shown = self.shown.saturating_add(1);
         self.stopped = handed.err().map(|e: io::Error| unwritten(e.kind()));

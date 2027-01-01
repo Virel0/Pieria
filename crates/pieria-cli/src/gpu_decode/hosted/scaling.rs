@@ -230,6 +230,12 @@ fn scaling_alone(processors: usize) -> Threads {
     Threads::new((processors / 4).clamp(1, Threads::DEFAULT_MAX))
 }
 
+/// [`scaling_alone`] for the processors there are, which making a picture whole takes too
+/// ([`super::deinterlacing`]).
+pub(super) fn beside_coding() -> Threads {
+    scaling_alone(std::thread::available_parallelism().map_or(1, NonZeroUsize::get))
+}
+
 /// The scaler that does what `settings` say.
 fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
     let Settings {
@@ -291,10 +297,7 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         ..*limits
     };
     let threads = match colour {
-        Colour::Keep => {
-            let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
-            scaling_alone(processors)
-        }
+        Colour::Keep => beside_coding(),
         _ => Threads::default(),
     };
     let made = match deep {

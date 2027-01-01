@@ -10,7 +10,7 @@
 //!                  [--api auto|vulkan|vaapi|nvdec|cpu] [--encoder auto|vulkan|vaapi|nvenc|cpu]
 //!                  [--quality-level L] [--speed usual|live] [--preset p1..p7]
 //!                  [--device N] [--scale WxH | --height H] [--filter bilinear|bicubic]
-//!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N]
+//!                  [--depth 8|10] [--matrix bt709|bt601] [--tonemap sdr|N] [--deinterlace marked]
 //!                  [--subtitles FILE [--subtitle-stream N] [--fonts DIR]]
 //!                  [--audio N [--audio-codec aac|copy|flac|alac]
 //!                             [--channels 1|2|6] [--audio-bitrate KBPS]
@@ -35,6 +35,7 @@
 //! even dimensions on the driver. Other explicit VA-API decoding is unprocessed.
 //! The processor decodes H.264, H.265, AV1, VP8 and VP9, NVDEC
 //! AV1, H.264, H.265, MPEG-2, VC-1 and VP9, its pictures processed on the same GPU's Vulkan device.
+//! With `--deinterlace marked`, what may be interlaced is decoded on the processor and made whole there.
 //! `--device` numbers the decoder's devices and the encoder's, each as its
 //! interface lists them.
 //!
@@ -222,7 +223,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         audio_samples: None,
     };
     let start = start(source, &file, (stream, codec, &tracks), o)?;
-    let mut processing = o.processing;
+    let mut processing = o.processing.of(codec);
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
@@ -415,6 +416,10 @@ fn decode_and_encode(
                 encode::run((encoding, described), (&receive, &decoded_on), &back)
             })
             .map_err(|_| failure(Error::Thread))?;
+        if processing.wanted.deinterlace {
+            let set = decoder.set_deinterlacing(plan.starts.clone());
+            set.map_err(crate::gpu_decode::failure)?;
+        }
         let lent = lend(decoder, lends);
         let buffers = Rc::new(Buffers::new(whole));
         decoder.set_buffers(Rc::clone(&buffers));
