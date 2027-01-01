@@ -309,3 +309,14 @@ fn many_chunks_and_large_ones_stay_within_limits() {
     let tags = crate::tags::read(file.as_slice(), &limits).unwrap();
     assert_eq!(tags, pairs(&[("title", "short")]));
 }
+
+#[test]
+fn a_text_too_large_to_read_gives_no_empty_tag() {
+    let limits = Limits {
+        max_allocation: 100,
+        ..Limits::default()
+    };
+    let file = aiff(&[(b"NAME", &[b'x'; 200]), (b"AUTH", b"Author")]);
+    let tags = crate::tags::read(&file[..], &limits).unwrap();
+    assert_eq!(tags, pairs(&[("author", "Author")]));
+}

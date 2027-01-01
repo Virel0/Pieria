@@ -41,11 +41,13 @@ pub(super) fn tags<S: Source + ?Sized>(
                 // Other lists hold cue labels, or even sound.
                 if read_up_to(source, chunk.at, &mut kind)? == 4 && &kind == b"INFO" {
                     let list = reader.read(chunk.at, u64::from(chunk.size))?;
-                    texts.extend(info(list.get(4..).unwrap_or_default()));
+                    let said = list.as_ref().and_then(|list| list.get(4..));
+                    texts.extend(info(said.unwrap_or_default()));
                 }
             }
             (b"bext", false) => {
-                broadcast.extend(bext(&reader.read(chunk.at, u64::from(chunk.size))?));
+                let said = reader.read(chunk.at, u64::from(chunk.size))?;
+                broadcast.extend(said.map(|said| bext(&said)).unwrap_or_default());
             }
             (id, true) => {
                 let name = match id {
@@ -56,7 +58,7 @@ pub(super) fn tags<S: Source + ?Sized>(
                     _ => continue,
                 };
                 let said = reader.read(chunk.at, u64::from(chunk.size))?;
-                texts.push((name.to_owned(), text(&said)));
+                texts.extend(said.map(|said| (name.to_owned(), text(&said))));
             }
             _ => {}
         }
@@ -76,18 +78,18 @@ struct Reader<'a, S: ?Sized> {
 }
 
 impl<S: Source + ?Sized> Reader<'_, S> {
-    /// The `size` bytes at `at`, as many as the source holds; none where the limits don't allow
-    /// them.
-    fn read(&mut self, at: u64, size: u64) -> Result<Vec<u8>, Error> {
+    /// The `size` bytes at `at`, as many as the source holds; `None` where the limits don't
+    /// allow them.
+    fn read(&mut self, at: u64, size: u64) -> Result<Option<Vec<u8>>, Error> {
         let size = size.min(self.end.saturating_sub(at));
         let Ok(len) = self.limits.allocation(size, at) else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         self.limits.max_allocation = self.limits.max_allocation.saturating_sub(size);
         let mut bytes = vec![0u8; len];
         let got = read_up_to(self.source, at, &mut bytes)?;
         bytes.truncate(got);
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     /// The tags of the ID3v2 tag in `chunk`, its length its own where the chunk's is wrong.
@@ -97,7 +99,8 @@ impl<S: Source + ?Sized> Reader<'_, S> {
         let Some(size) = id3::tag_size(head.get(..got).unwrap_or_default()) else {
             return Ok(Tags::new());
         };
-        Ok(id3::frames(&self.read(chunk.at, size)?))
+        let tag = self.read(chunk.at, size)?;
+        Ok(tag.map(|tag| id3::frames(&tag)).unwrap_or_default())
     }
 }
 
