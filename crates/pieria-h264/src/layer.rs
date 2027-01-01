@@ -166,20 +166,6 @@ pub(crate) trait Entropy {
     fn cabac(&self) -> bool;
 }
 
-/// Reads and reconstructs macroblock `mb`, which isn't skipped.
-pub(crate) fn macroblock<E: Entropy>(
-    e: &mut E,
-    s: &mut Slice<'_>,
-    pic: &mut Current,
-    coeffs: &mut Coeffs,
-    mb: usize,
-) -> Result<(), Corrupt> {
-    if let Left::Coded(ty, shape) = read(e, s, pic, coeffs, mb)? {
-        recon::macroblock::<E::L>(s, pic, mb, (ty, shape), s.qp, coeffs);
-    }
-    Ok(())
-}
-
 /// Reads macroblock `mb`, which isn't skipped, its coefficients into `coeffs`, and gives what
 /// is left to do for it: its reconstruction ([`recon::macroblock`]) with the slice's `QPY` as
 /// it stands now, or nothing for I_PCM, whose samples are written.

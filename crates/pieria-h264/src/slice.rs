@@ -192,12 +192,6 @@ fn skip_motion<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) -> Option
     one.then_some(Shape::Whole)
 }
 
-/// Decodes a skipped macroblock: its motion, then its prediction.
-fn skipped<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize) {
-    let shape = skip_motion::<L>(s, pic, mb);
-    inter::predict::<L::S>(s, pic, mb, shape);
-}
-
 /// Whether macroblock `mb`, the one being decoded, is the last of its row.
 fn ends_row(pic: &Current, mb: usize) -> bool {
     pic.column_row(mb).0 + 1 >= pic.mbs_x
