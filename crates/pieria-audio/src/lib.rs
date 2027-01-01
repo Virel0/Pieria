@@ -69,7 +69,6 @@ mod ts;
 mod window;
 
 use std::ops::ControlFlow;
-use std::sync::atomic::AtomicU64;
 
 pub use ahead::{each_block_from_ahead, each_block_threaded, each_block_with_codec};
 use pieria_core::{Error, Limits, Source, Threads};
@@ -78,10 +77,10 @@ use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use sink::Timed;
 pub use speakers::alac_order;
 use window::Seek;
-pub use window::{each_block_from, each_block_timed};
+pub use window::{each_block_at_cluster, each_block_from, each_block_timed};
 
 use crate::native::Native;
-use crate::sink::Sink;
+use crate::sink::{Harm, Sink};
 
 /// What [`each_block`] decoded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +93,11 @@ pub struct Decoded {
     /// data were damaged, the core kept and the rest silent (`docs/decisions/dts-extensions.md`).
     /// Frames that didn't decode at all are stepped over, not counted here.
     pub damaged: u64,
+    /// Places where the sound breaks: frames that didn't decode, one or a run of them, after one
+    /// that did. Those before the first that did aren't counted, as a decode that starts midway
+    /// may need to find its feet. Counted in containers and raw streams of frames; FLAC,
+    /// WavPack, Monkey's Audio, Musepack and Ogg files of their own say nothing here.
+    pub breaks: u64,
 }
 
 /// Decodes audio stream `stream` of the file in `source` (its place in `pieria_probe`'s report;
@@ -134,14 +138,10 @@ fn decode<S: Source + Sync + ?Sized>(
 ) -> Result<Decoded, Error> {
     let (chosen, codec) = choose(source, stream, limits)?;
     found(&codec);
-    let damaged = AtomicU64::new(0);
-    let seek = seek.counting(&damaged);
+    let harm = Harm::default();
+    let seek = seek.counting(&harm);
     let samples = chosen.decode(source, &codec, limits, threads, &seek, each)?;
-    Ok(Decoded {
-        codec,
-        samples,
-        damaged: damaged.into_inner(),
-    })
+    Ok(harm.decoded(codec, samples))
 }
 
 /// The stream a decode reads, once chosen: a file that is one stream, or the stream at `place`
@@ -243,6 +243,12 @@ fn choose<S: Source + ?Sized>(
 }
 
 impl Chosen {
+    /// Whether the file is made of Matroska's clusters.
+    fn has_clusters(&self) -> bool {
+        matches!(self, Self::Contained { report, .. }
+            if matches!(report.container, Container::Matroska | Container::WebM))
+    }
+
     /// Whether the stream's decoder reads and decodes on threads of its own when given more
     /// than one, handing its blocks to the calling thread: ALAC in MP4 and Matroska.
     fn reads_on_own_thread(&self, codec: &Codec) -> bool {

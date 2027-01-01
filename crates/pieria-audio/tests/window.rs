@@ -13,8 +13,8 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_audio::{Audio, each_block_from};
-use pieria_core::Limits;
+use pieria_audio::{Audio, each_block_at_cluster, each_block_from};
+use pieria_core::{Error, Limits};
 
 fn read(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -319,4 +319,41 @@ fn truehd_windows_sit_on_their_access_units() {
     for (at, x) in seeked.range(settled) {
         assert_eq!(*x, half[&(at % 24_000)], "at {at}");
     }
+}
+
+#[test]
+fn a_cluster_gives_the_blocks_that_follow_it() {
+    let data = read("pcm-ramp.mka");
+    let all = blocks(&data, 0);
+    let id = [0x1F, 0x43, 0xB6, 0x75];
+    let clusters: Vec<u64> = (0..data.len() - 4)
+        .filter(|&i| data[i..i + 4] == id)
+        .map(|i| i as u64)
+        .collect();
+    assert!(clusters.len() > 2);
+    let from = |source: &[u8], at| {
+        let mut out = Vec::new();
+        each_block_at_cluster(source, 0, &Limits::default(), at, |audio, _, at| {
+            let Audio::Int(b) = audio else {
+                panic!("FLAC decodes to integers")
+            };
+            out.push((at, b.samples[0], b.len));
+            Ok(ControlFlow::Continue(()))
+        })
+        .map(|_| out)
+    };
+    let mut last = usize::MAX;
+    for &cluster in &clusters {
+        let part = from(&data, cluster).unwrap();
+        // The same samples as the whole's last blocks, each where the whole puts it or, by
+        // Matroska's milliseconds, next to it.
+        assert!(part.len() < last && !part.is_empty());
+        last = part.len();
+        for (a, b) in part.iter().zip(&all[all.len() - part.len()..]) {
+            assert_eq!((a.1, a.2), (b.1, b.2));
+            assert!((a.0 - b.0).abs() <= 3, "{a:?} {b:?}");
+        }
+    }
+    let other = from(&read("pcm-ramp.mp4"), 0);
+    assert!(matches!(other, Err(Error::Unsupported { .. })), "{other:?}");
 }

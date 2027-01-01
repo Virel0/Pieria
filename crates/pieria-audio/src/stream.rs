@@ -128,7 +128,7 @@ impl ByteStream {
                 // nothing after a real cut-short frame decodes.
                 Err(e @ Error::Unsupported { .. }) if frames.refused() => return Err(e),
                 Err(e) => {
-                    tally.failed(e)?;
+                    sink.broken(tally.failed(e)?);
                     // A TrueHD unit whose framing passes its checks but that didn't decode (its
                     // lossless check failed, or it came before a restart header) is stepped
                     // over whole, so that the next unit is the one decoded next.

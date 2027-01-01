@@ -58,7 +58,7 @@ pub(crate) fn decode(
             }
             Err(e @ Error::Unsupported { .. }) => return Err(e),
             Err(e) => {
-                tally.failed(e)?;
+                sink.broken(tally.failed(e)?);
                 ControlFlow::Continue(())
             }
         };

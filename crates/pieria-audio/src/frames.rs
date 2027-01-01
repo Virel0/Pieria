@@ -71,6 +71,8 @@ pub(crate) struct Tally {
     /// Those that didn't.
     pub(crate) lost: u64,
     pub(crate) first_error: Option<Error>,
+    /// How many had decoded when the last run of those that didn't started.
+    broke_after: u64,
 }
 
 impl Tally {
@@ -82,15 +84,18 @@ impl Tally {
         }
     }
 
-    /// Counts a frame that didn't decode, or gives the error that ends the stream.
-    pub(crate) fn failed(&mut self, e: Error) -> Result<(), Error> {
+    /// Counts a frame that didn't decode, or gives the error that ends the stream. Says whether
+    /// it's the first that didn't after one that did: where the sound breaks.
+    pub(crate) fn failed(&mut self, e: Error) -> Result<bool, Error> {
         // Past the limits is never a damaged frame to step over.
         if matches!(e, Error::TooLarge { .. } | Error::Read { .. }) {
             return Err(e);
         }
         self.lost += 1;
         self.first_error.get_or_insert(e);
-        Ok(())
+        let breaks = self.decoded > self.broke_after;
+        self.broke_after = self.decoded;
+        Ok(breaks)
     }
 }
 
@@ -224,7 +229,7 @@ impl Frames {
                 }
                 Err(e @ Error::Unsupported { .. }) => return Err(e),
                 Err(e) => {
-                    tally.failed(e)?;
+                    sink.broken(tally.failed(e)?);
                     // TrueHD's units say their length, so a packet of several loses only
                     // the one that failed.
                     match self.unit_length(data) {
