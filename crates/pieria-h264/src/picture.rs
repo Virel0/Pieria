@@ -9,9 +9,11 @@ use pieria_core::{Error, Limits};
 use crate::mc::Scratch;
 use crate::sample::Kept;
 use crate::tables::BLOCK_XY;
+use plain::Side;
 
 mod beside;
 mod place;
+mod plain;
 mod planes;
 mod whole;
 
@@ -294,6 +296,23 @@ impl Current {
             }
             return Some((current, gx * 4 + rx as usize, gy * 4 + ry as usize));
         }
+        if let Some(found) = self.plain_block((x, y), (rx, ry), current, slice) {
+            debug_assert_eq!(found, self.block_searched((rx, ry, corner), current, slice));
+            return found;
+        }
+        self.block_searched((rx, ry, corner), current, slice)
+    }
+
+    /// [`Current::block_in_pairs`] for a block outside macroblock `current`, (`rx`, `ry`)
+    /// blocks from its first, beside pairs of either kind.
+    fn block_searched(
+        &self,
+        (rx, ry, corner): (isize, isize, bool),
+        current: usize,
+        slice: u32,
+    ) -> Option<(usize, usize, usize)> {
+        let w = self.mbs_x.max(1);
+        let (gx, gy) = (current % w, current / w);
         let last = if corner { 3 } else { 0 };
         let edge = |r: isize| if r < 0 { -1 } else { r * 4 + last };
         let find = || {
@@ -401,8 +420,20 @@ impl Current {
     }
 
     /// [`Current::neighbour`] in an MBAFF frame.
-    #[inline(never)]
+    #[inline]
     fn neighbour_in_pairs(&self, mb: usize, above: bool, slice: u32) -> Option<usize> {
+        if let Some(up) = self.plain(mb) {
+            let side = if above { Side::Above } else { Side::Left };
+            let found = self.plain_side(mb, up, side, slice);
+            debug_assert_eq!(found, self.neighbour_searched(mb, above, slice));
+            return found;
+        }
+        self.neighbour_searched(mb, above, slice)
+    }
+
+    /// [`Current::neighbour_in_pairs`] beside pairs of either kind.
+    #[inline(never)]
+    fn neighbour_searched(&self, mb: usize, above: bool, slice: u32) -> Option<usize> {
         use crate::neighbours::{locate, seen};
         let at = if above { (0, -1) } else { (-1, 0) };
         let key = (mb, slice, self.mb(mb).field);

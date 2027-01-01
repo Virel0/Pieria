@@ -6,6 +6,7 @@
 //! look at its slice says whether they are there; in an MBAFF frame the answer is kept while
 //! the macroblock is decoded ([`crate::neighbours::Seen`]) and found once.
 
+use super::plain::Side;
 use super::{Current, Layout, MbInfo};
 use crate::layer::Here;
 use crate::neighbours::{locate_at, seen};
@@ -152,6 +153,18 @@ impl Current {
     /// Beside a pair of the other kind each row is found by itself.
     #[inline(always)]
     fn left_in_pairs(&self, at: Here, row: usize) -> seen::Answer {
+        if let Some(up) = self.plain(at.mb) {
+            let n = self.plain_side(at.mb, up, Side::Left, at.slice);
+            let found = n.map(|n| (n, at.first.0.wrapping_sub(1), at.first.1 + row));
+            debug_assert_eq!(found, self.left_searched(at, row), "left of row {row}");
+            return found;
+        }
+        self.left_searched(at, row)
+    }
+
+    /// [`Current::left_in_pairs`] beside pairs of either kind.
+    #[inline(always)]
+    fn left_searched(&self, at: Here, row: usize) -> seen::Answer {
         let first = || self.luma_in_pairs(at, seen::LEFT, (-1, 0));
         if row == 0 {
             return first();
@@ -173,6 +186,18 @@ impl Current {
     /// kinds of the pairs, so the other columns follow from the first.
     #[inline(always)]
     fn above_in_pairs(&self, at: Here, col: usize) -> seen::Answer {
+        if let Some(up) = self.plain(at.mb) {
+            let n = self.plain_side(at.mb, up, Side::Above, at.slice);
+            let found = n.map(|n| (n, at.first.0 + col, self.last_row(n)));
+            debug_assert_eq!(found, self.above_searched(at, col), "above column {col}");
+            return found;
+        }
+        self.above_searched(at, col)
+    }
+
+    /// [`Current::above_in_pairs`] under a pair of either kind.
+    #[inline(always)]
+    fn above_searched(&self, at: Here, col: usize) -> seen::Answer {
         let first = || self.luma_in_pairs(at, seen::ABOVE, (0, -1));
         if col == 0 {
             return first();
@@ -190,6 +215,23 @@ impl Current {
     /// the macroblock its luma blocks lie in, at half their column and row.
     #[inline(always)]
     fn chroma_left_in_pairs(&self, at: Here, row: usize) -> Option<usize> {
+        if let Some(up) = self.plain(at.mb) {
+            let n = self.plain_side(at.mb, up, Side::Left, at.slice);
+            let (x, y) = (at.first.0.wrapping_sub(1), at.first.1);
+            let found = n.map(|_| (y / 2 + row) * self.mbs_x * 2 + x / 2);
+            debug_assert_eq!(
+                found,
+                self.chroma_left_searched(at, row),
+                "chroma row {row}"
+            );
+            return found;
+        }
+        self.chroma_left_searched(at, row)
+    }
+
+    /// [`Current::chroma_left_in_pairs`] beside pairs of either kind.
+    #[inline(always)]
+    fn chroma_left_searched(&self, at: Here, row: usize) -> Option<usize> {
         let found = self
             .seen
             .get(self.seen_key(at), seen::CHROMA_LEFT + row, || {
@@ -212,6 +254,18 @@ impl Current {
     /// column.
     #[inline(always)]
     fn chroma_above_in_pairs(&self, at: Here, col: usize) -> Option<usize> {
+        if let Some(up) = self.plain(at.mb) {
+            let n = self.plain_side(at.mb, up, Side::Above, at.slice);
+            let found = n.map(|n| (self.last_row(n) / 2) * self.mbs_x * 2 + at.first.0 / 2 + col);
+            debug_assert_eq!(found, self.chroma_above_searched(at, col), "chroma {col}");
+            return found;
+        }
+        self.chroma_above_searched(at, col)
+    }
+
+    /// [`Current::chroma_above_in_pairs`] under a pair of either kind.
+    #[inline(always)]
+    fn chroma_above_searched(&self, at: Here, col: usize) -> Option<usize> {
         let found = self
             .seen
             .get(self.seen_key(at), seen::CHROMA_ABOVE + col, || {
