@@ -151,3 +151,43 @@ fn missing_parts_leave_it_open() {
     assert_eq!(shown(&[pps, slice(Some(0))]), None);
     assert_eq!(shown(&[vec![]]), None);
 }
+
+/// How each picture of `units` is shown.
+fn each(units: &[Vec<u8>]) -> Vec<Option<Shown>> {
+    let mut structures = Structures::default();
+    let limits = Limits::default();
+    let taken = units.iter().map(|unit| structures.take(unit, &limits));
+    let slices = units.iter().zip(taken);
+    slices
+        .filter(|(unit, _)| kind(unit) == Some(5))
+        .map(|(_, shown)| shown)
+        .collect()
+}
+
+#[test]
+fn the_field_shown_first_is_told() {
+    let sets = [sequence(true, Hrds::None), picture()];
+    for (value, shown) in [
+        (0, Shown::Whole),
+        (1, Shown::TopFirst),
+        (2, Shown::BottomFirst),
+        (3, Shown::TopFirst),
+        (4, Shown::BottomFirst),
+        (5, Shown::TopFirst),
+        (6, Shown::BottomFirst),
+    ] {
+        // A message is its own picture's alone: the next one's order counts say.
+        let mut units = sets.to_vec();
+        units.extend([timing(&[], value), slice(Some(0)), slice(Some(-1))]);
+        let want = vec![Some(shown), Some(Shown::BottomFirst)];
+        assert_eq!(each(&units), want, "pic_struct {value}");
+    }
+    let mut units = sets.to_vec();
+    units.extend([slice(Some(1)), slice(None), slice(Some(0))]);
+    let want = [Shown::TopFirst, Shown::TopFirst, Shown::Whole];
+    assert_eq!(each(&units), want.map(Some));
+    let pairs = coded(true, false, Hrds::None);
+    let units = [pairs, picture(), slice(Some(0)), slice(Some(-1))];
+    let want = [Shown::TopFirst, Shown::BottomFirst];
+    assert_eq!(each(&units), want.map(Some));
+}
