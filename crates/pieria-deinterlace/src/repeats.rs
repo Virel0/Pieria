@@ -6,12 +6,15 @@ use crate::plain::TILE;
 use crate::simd::{Level, Lines};
 use crate::{Mirrored, Shape};
 
-/// The lines a tile holds.
+/// The lines from a tile to the next one below.
 const LINES: usize = 16;
+
+/// Those of them looked at, two of either field: enough to tell, and every picture is asked about.
+const LOOKED: [usize; 4] = [0, 5, 10, 15];
 
 /// How far apart coding leaves two pictures that were the same, in the tile where that's most: five
 /// steps of 8 bits a sample.
-pub(crate) const ALIKE: u32 = 5 * (TILE * LINES) as u32;
+pub(crate) const ALIKE: u32 = 5 * (TILE * LOOKED.len()) as u32;
 
 /// How many times further apart than that a picture is that isn't one of them.
 pub(crate) const NEARER: u32 = 4;
@@ -33,17 +36,18 @@ fn worst<S: Lines>(at: Level, [wide, high]: [usize; 2], pictures: [&[S]; 2], mos
         high,
     });
     let mut room = vec![0; wide];
-    let mut tiles = vec![0_u32; wide.div_ceil(TILE)];
+    let mut tiles = vec![0_u16; wide.div_ceil(TILE)];
     let mut worst = 0;
     for from in (0..high).step_by(LINES) {
         tiles.fill(0);
-        for y in from..(from + LINES).min(high) {
+        for y in LOOKED.map(|y| from + y).into_iter().filter(|&y| y < high) {
             S::differ(at, a.line(y as isize), b.line(y as isize), &mut room);
             for (tile, apart) in tiles.iter_mut().zip(room.chunks(TILE)) {
-                *tile += apart.iter().copied().map(u32::from).sum::<u32>();
+                // At most 32 samples of four lines, half of what 16 bits hold.
+                *tile += apart.iter().copied().map(u16::from).sum::<u16>();
             }
         }
-        worst = tiles.iter().copied().fold(worst, u32::max);
+        worst = tiles.iter().copied().map(u32::from).fold(worst, u32::max);
         if worst > most {
             break;
         }
