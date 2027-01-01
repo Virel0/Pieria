@@ -288,3 +288,83 @@ fn the_weights_of_every_class_add_up() {
         [0, 7, 8, 8, 9, 14, 15, 15]
     );
 }
+
+/// Hard-edged letters in strokes of two lines, one line further up with each field, as credits roll.
+fn rolling(t: usize, x: usize, y: usize) -> u8 {
+    let y = y + t;
+    let letter = (x / 12 * 7 + y / 20 * 5) % 4;
+    let (x, y) = (x % 12 / 2, y % 20 / 2);
+    let ink = x < 5
+        && y < 7
+        && match letter {
+            0 => x == 0 || y % 3 == 0,
+            1 => x == 2 || y == 0,
+            2 => x == 0 || x == 4 || y == 3,
+            _ => false,
+        };
+    if ink { 235 } else { 16 }
+}
+
+/// The two moments of the lines of a picture `t` fields in, of which `first` is the earlier.
+fn fields(first: First, t: usize) -> [usize; 2] {
+    match first {
+        First::Top => [t, t + 1],
+        First::Bottom => [t + 1, t],
+    }
+}
+
+#[test]
+fn text_rolling_by_a_line_a_field_is_no_film() {
+    let size = [160, 96];
+    for first in [First::Top, First::Bottom] {
+        let missing = usize::from(first == First::Top);
+        for t in 2..24 {
+            let of = |t| woven(size, fields(first, t), &rolling);
+            let (before, now, after) = (of(t - 2), of(t), of(t + 2));
+            // Each line of either picture's other field is like one beside it, and so combs nowhere.
+            let got = made((size, 8), (&now, first), Near::After(&after));
+            assert!(got.is_some(), "{first:?} {t}: whole");
+            let got = made((size, 8), (&now, first), Near::Before(&before)).unwrap();
+            let same = |y: usize| got[y * size[0]..][..size[0]] == before[y * size[0]..][..size[0]];
+            let taken = (missing..size[1]).step_by(2).all(same);
+            assert!(!taken, "{first:?} {t}: of the picture before");
+        }
+    }
+}
+
+#[test]
+fn a_line_at_the_edge_doesnt_settle_what_a_picture_is() {
+    let size = [160, 96];
+    for first in [First::Top, First::Bottom] {
+        // The picture gets lighter all over, and a bar comes in over the edge in its second field.
+        let edge = if first == First::Top { size[1] - 1 } else { 0 };
+        let scene = |t: usize, x: usize, y: usize| match t >= 3 && y == edge {
+            true => 235,
+            false => (20 + x / 4 + y / 2 + 2 * t) as u8,
+        };
+        let [before, now] = [0, 2].map(|t| woven(size, fields(first, t), &scene));
+        let got = made((size, 8), (&now, first), Near::Before(&before)).unwrap();
+        // A missing line far from there is of its moment, two steps from the picture before's.
+        let y = size[1] / 2 + edge % 2;
+        let line = got[y * size[0]..][..size[0]].iter().zip(0..);
+        let most = line.map(|(&s, x)| s.abs_diff(scene(2, x, y))).max();
+        assert!(most <= Some(1), "{first:?}: {most:?}");
+    }
+}
+
+#[test]
+fn a_ticker_in_the_last_lines_of_a_film_is_seen() {
+    // No whole number of tiles high, as 1080 lines aren't.
+    let size = [160, 104];
+    let film = waves(6);
+    let scene = |t: usize, x: usize, y: usize| match y >= 96 {
+        true => 16 + 200 * u8::from((x + 3 * t) % 20 < 10),
+        false => film(t / 2, x, y),
+    };
+    for first in [First::Top, First::Bottom] {
+        let [before, now] = [2, 4].map(|t| woven(size, fields(first, t), &scene));
+        for near in [Near::Before(&before[..]), Near::After(&before)] {
+            assert!(made((size, 8), (&now, first), near).is_some(), "{first:?}");
+        }
+    }
+}

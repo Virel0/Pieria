@@ -198,3 +198,43 @@ pub(crate) fn tally<S: Sample>(
         }
     }
 }
+
+/// How far a field's samples are from the lines above and below them in a part of a picture, over them
+/// and under them apart, added up in steps of 8 bits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Lean {
+    /// From the line above.
+    pub(crate) above: [u32; 2],
+    /// From the line below.
+    pub(crate) below: [u32; 2],
+}
+
+/// Adds a line of `field` to the parts its samples fall in, those where the picture moves: where it or
+/// the line above or below it, all three in `now`, differs from the same one of another picture,
+/// `other`.
+pub(crate) fn lean<S: Sample>(field: &[S], now: [&[S]; 3], other: [&[S]; 3], leans: &mut [Lean]) {
+    let last = leans.len().saturating_sub(1);
+    let lines = now[0].iter().zip(now[1]).zip(now[2]);
+    let others = other[0].iter().zip(other[1]).zip(other[2]);
+    for (x, ((field, ((a, b), c)), ((d, e), f))) in field.iter().zip(lines).zip(others).enumerate()
+    {
+        let apart = |(a, b): (&S, &S)| a.int().abs_diff(b.int()) >> S::FINER;
+        if [(a, d), (b, e), (c, f)]
+            .into_iter()
+            .all(|pair| apart(pair) <= NOISE)
+        {
+            continue;
+        }
+        if let Some(lean) = leans.get_mut((x / TILE).min(last)) {
+            for (sums, line) in [(&mut lean.above, a), (&mut lean.below, c)] {
+                let [over, under] = sums;
+                let side = if field.int() > line.int() {
+                    over
+                } else {
+                    under
+                };
+                *side += apart((field, line));
+            }
+        }
+    }
+}
