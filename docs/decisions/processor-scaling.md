@@ -112,8 +112,8 @@ are laid over them there.
   code. Against the shader's maths in 64-bit floats, over noise at five sizes, odd ones too, with
   overlapping, faded, clear and cut-off bitmaps, in SDR, PQ and HLG, no sample is further than one
   from it and 94 of 412,560 are one away.
-- **What still takes a GPU, or is refused:** Dolby Vision profile 5 without tone mapping, and other
-  colours at 10 bits. Deinterlacing is done nowhere yet, on a GPU or off.
+- **What still takes a GPU, or is refused:** other colours at 10 bits, but for HDR10 made of Dolby
+  Vision profile 5 in builds with it. Deinterlacing is done nowhere yet, on a GPU or off.
 
 Why: scaling and 10 to 8 bits are what most of a host's conversions ask for, and HDR sources can't be
 shown on SDR screens without tone mapping.

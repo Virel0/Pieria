@@ -55,10 +55,9 @@ pictures that way (BT.2020, PQ, narrow range) whatever the base layer's VUI says
 access unit's tag (the file's frame, or a count of pictures in an elementary stream). The
 decoder asks for each picture's RPU by that tag as it puts pictures out in display order. RPUs
 and enhancement layer units are kept from the decoder, and a profile 5 track's record is set
-aside so its base layer decodes as plain H.265. Only Vulkan Video's H.265 decoder takes it, and
-only with its pictures processed. `pieria transcode --dolby-vision 5` takes the same streams the
-same way, and without a GPU does it all on the processor (below). On a GPU `transcode` hasn't been
-run with it yet: an ignored test compares the two and needs a Vulkan driver that decodes H.265. A
+aside so its base layer decodes as plain H.265. Vulkan Video's H.265 decoder takes it, and NVDEC's
+with a Vulkan device of the same GPU, each only with its pictures processed.
+`pieria transcode --dolby-vision 5` takes the same streams whatever decodes them (below). A
 picture without an RPU, an RPU that doesn't read, or a second
 RPU for one access unit stops the decode. An RPU leaves when its picture is put out, or when the
 decoder says the picture never will be: H.265's front end reports the tag of each picture it
@@ -71,9 +70,49 @@ stream limits its latency. More than 64 RPUs waiting, beyond any decoded picture
 taken as a hostile stream and stops the decode. The front end keeps those tags only when asked,
 so a decoder that never asks, such as VA-API's, holds none.
 
-**On the processor**, for `transcode --api cpu --encoder cpu --tonemap` alone, the picture never
-becomes HDR10: its colours go from the scaled samples straight to the display's light, as every
-step at the source's size counts for 2.25 or 9 times what it does at 720 rows.
+**Every decoder and every encoder** go together in `transcode` (Decided 2027-01-01). Only Vulkan
+Video's pictures are on the device the pass runs on. The others' come through host memory to
+`pieria-gpu`'s processor for pictures from the host, which NVDEC's and the processor's already went
+through to be scaled, and which runs the pass before its shader:
+
+| `--api` | Decoded by | The pass | On to |
+|---|---|---|---|
+| `vulkan` | Vulkan Video | in its own session | any encoder |
+| `vaapi` | VA-API | the Vulkan device on the render node's GPU, or the processor without one | any encoder |
+| `nvdec` | NVDEC | the NVIDIA Vulkan device of the name CUDA gives | any encoder |
+| `cpu` | the processor | the Vulkan device beside the encoder, or the processor without one | a GPU's encoder |
+| `cpu` | the processor | the processor | its own encoder |
+
+- *`auto`* takes the first of these that is whole: Vulkan Video where its driver decodes H.265 (on the
+  device `--device` names, if it does), VA-API where a driver decodes 10 bits, and the processor.
+  Before, any processing under `auto` meant Vulkan Video, which
+  failed on a GPU whose driver decodes H.265 through VA-API alone.
+- *Each picture on the GPU has its RPU's numbers to itself* (one parameter buffer for each of the
+  three pictures in flight), so the next is readied while one is made. Before, each waited for the
+  last.
+- *An RPU's picture is known by its tag*, as above. These decoders don't tell which pictures they never
+  put out, so the oldest RPU goes once 64 wait.
+- *HDR10 is of 10 bits.* `--codec h264` or `--depth 8` without `--tonemap` is refused (status 4).
+- *What comes out says what it is:* BT.2020, PQ and the narrow range, chroma at location 0, whatever
+  the base layer's VUI says, and the RPU's light as its mastering display where the stream gives
+  none. An RPU names no primaries, so the display's are written as BT.2020's with D65's white.
+- *Speed.* Each job took less time than ffmpeg's and less memory on a low-power GPU, but 4K isn't live
+  there on any route (`docs/benchmarks/2027-01-01-dolby-vision-5-routes.md`). VA-API with the pass on
+  the processor is half as fast again as the GPU's at 4K, for 2.4 times the processor time, so the GPU
+  keeps it where there is a Vulkan device.
+- *`transcode-source`* takes the option as `transcode` does.
+- *`pieria --version`* ends with `+dolby-vision-5` in builds with the feature, so a host can tell
+  before it asks.
+
+- *Held to the reference.* Ignored tests compare each route with the CPU reference's HDR10, and with that
+  tone-mapped by the picture shader's maths, coding and all. On a low-power GPU, through VA-API and
+  Vulkan Video, SDR's mean difference is 0.07 to 0.29 of a step and HDR10's 0.36 to 1.18 codes. The
+  processor's SDR isn't that: on a small test pattern with sharp edges of colours BT.709 doesn't have
+  it is 1.4 to 1.7 steps from the reference, as it has no HDR10 of 10 bits in between.
+
+**On the processor**, where it decodes and encodes too or no Vulkan device is found, each picture goes
+from the scaled samples straight to light, as every step at the source's size counts for 2.25 or 9 times
+what it does at 720 rows. With `--tonemap` it never becomes HDR10.
 
 - *Composing* stays at the source's size, as the RPU's curves aren't straight (`Quick`): luma and
   polynomials from tables of the 1,024 codes, regression in 32-bit floats on 32 samples at once,
@@ -82,6 +121,11 @@ step at the source's size counts for 2.25 or 9 times what it does at 720 rows.
 - *Converting* is part of `pieria-scale`'s tone mapping (`Coding`): `YCCtoRGB` on the scaled
   samples, ST 2084's light from a table of straight lines (its nearest places aren't fine enough
   before a matrix whose terms cancel), and the matrix to BT.2020, clipped to 0 and 1.
+- *HDR10* (without `--tonemap`, at 10 bits; Decided 2027-01-01) takes the same light to PQ's signal by a
+  table of straight lines, 64 to each halving of light, and to BT.2020's Y'CbCr (`Colour::Hdr10`).
+  Over 1,566 colours no code is further than 0.75 from the maths in 64-bit floats, where rounding
+  alone is up to 0.5. Where a picture keeps its size, P and T lie on straight lines between their
+  samples, as the pass has them.
 - *Against the maths* without HDR10's 10 bits in between, on 1,920 colours most of which BT.709
   doesn't have, no sample is more than one apart and the mean difference is 0.009. Against the pass
   and the picture shader one after the other it's 0.10 to 0.13 on smooth pictures of three sizes,
