@@ -15,7 +15,7 @@ use super::Decoder;
 use super::job::{Done, Job, Worker};
 use super::queue::Queue;
 use crate::error::DecodeError;
-use crate::frame::Pool;
+use crate::frame::{Frame, Pool};
 use crate::store::Stored;
 
 /// The worker threads of a decoder.
@@ -30,6 +30,9 @@ pub(crate) struct Workers {
     pending: usize,
     /// How many of them may be taken by a worker and not yet back.
     most: usize,
+    /// The pictures with the workers that predict from no other, which may be taken ahead of
+    /// their turn, by their place in decoding order.
+    alone: Vec<(u64, Arc<Frame>)>,
 }
 
 /// How many pictures the calling thread reads ahead of `workers` workers: those among which a
@@ -111,6 +114,7 @@ pub fn decode_threaded<R>(
                 window,
                 pending: 0,
                 most,
+                alone: Vec::new(),
             });
             let r = body(&mut d);
             // The decoder goes, and closes the queue: the workers stop.
@@ -160,6 +164,9 @@ impl Workers {
         if self.pending >= self.window {
             found = Some(self.receive()?);
         }
+        if job.alone {
+            self.alone.push((job.index, Arc::clone(&job.frame)));
+        }
         if !self.queue.push(job) {
             return Err(DecodeError::Stream(Error::Thread));
         }
@@ -176,8 +183,11 @@ impl Workers {
     /// workers take no more pictures than are back, and it isn't begun, or is ahead of its
     /// turn, where it may wait for a picture before it that isn't begun either.
     pub(super) fn held_up(&self, stored: &Stored) -> bool {
-        !stored.begun()
-            || (!stored.finished() && self.queue.ahead().is_some_and(|at| stored.holds(at)))
+        let ahead = || {
+            let at = self.queue.ahead()?;
+            self.alone.iter().find(|(index, _)| *index == at)
+        };
+        !stored.begun() || (!stored.finished() && ahead().is_some_and(|(_, f)| stored.holds(f)))
     }
 
     /// Waits for every picture with the workers. Gives what each one's decoding found.
@@ -200,6 +210,7 @@ impl Workers {
         self.pending = self.pending.saturating_sub(1);
         let index = done.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.index);
         self.queue.back(index);
+        self.alone.retain(|(at, _)| Some(*at) != index);
         match done {
             Some(Ok(d)) => Ok(d),
             Some(Err(e)) => Err(DecodeError::Stream(e)),

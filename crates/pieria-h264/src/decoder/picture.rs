@@ -291,9 +291,7 @@ impl Decoder {
         } else {
             Keep::All
         };
-        let index = self.ledger.next();
-        let frame = Frame::of(bits, (mbs_x, mbs_y), &self.limits, pool)?;
-        let frame = Arc::new(frame.keeping(keep).placed(index));
+        let frame = Arc::new(Frame::of(bits, (mbs_x, mbs_y), &self.limits, pool)?.keeping(keep));
         let conceal_from = self
             .last_reference
             .and_then(|s| self.stores.get(s))
@@ -317,13 +315,11 @@ impl Decoder {
             conceal_from,
             shared,
             limits: self.limits,
-            index,
+            index: self.ledger.open(),
             alone,
             #[cfg(test)]
             panic: self.panic_jobs,
         };
-        let opened = self.ledger.open();
-        debug_assert_eq!(opened, index);
         let found = match self.workers.as_mut() {
             Some(w) => w.send(job)?,
             None => Some(self.worker.run(&job, &self.pool)?),

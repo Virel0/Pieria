@@ -87,8 +87,6 @@ pub(crate) struct Frame {
     pub(crate) ten: OnceLock<Shared<Ten>>,
     whole: OnceLock<Whole>,
     keep: Keep,
-    /// Its place in decoding order, where the decoder gave it one.
-    place: Option<u64>,
     /// Rows published, from the top: read without the lock when enough are.
     published: AtomicUsize,
     lock: Mutex<usize>,
@@ -141,7 +139,6 @@ impl Frame {
             ten: OnceLock::new(),
             whole: OnceLock::new(),
             keep: Keep::All,
-            place: None,
             published: AtomicUsize::new(0),
             lock: Mutex::new(0),
             more: Condvar::new(),
@@ -153,17 +150,6 @@ impl Frame {
     pub(crate) fn keeping(mut self, keep: Keep) -> Self {
         self.keep = keep;
         self
-    }
-
-    /// The frame, at `place` of decoding order.
-    pub(crate) fn placed(mut self, place: u64) -> Self {
-        self.place = Some(place);
-        self
-    }
-
-    /// Whether it is the picture at `place` of decoding order.
-    pub(crate) fn is_at(&self, place: u64) -> bool {
-        self.place == Some(place)
     }
 
     /// The luma width in samples.

@@ -108,11 +108,11 @@ impl Stored {
         }
     }
 
-    /// Whether a picture it holds is the one at `place` of decoding order.
-    pub(crate) fn holds(&self, place: u64) -> bool {
+    /// Whether `frame` is a picture it holds.
+    pub(crate) fn holds(&self, frame: &Frame) -> bool {
         match &self.samples {
-            Samples::Frame(f) => f.is_at(place),
-            Samples::Fields(fields) => fields.iter().flatten().any(|f| f.is_at(place)),
+            Samples::Frame(f) => std::ptr::eq(&**f, frame),
+            Samples::Fields(fields) => fields.iter().flatten().any(|f| std::ptr::eq(&**f, frame)),
         }
     }
 
