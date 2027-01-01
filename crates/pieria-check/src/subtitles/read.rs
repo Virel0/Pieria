@@ -9,8 +9,9 @@ use pieria_probe::Codec;
 use pieria_subs::styles::{Style, styles};
 use pieria_subs::{Block, Event};
 
-use super::{Entry, From, Track, ms};
-use crate::report::Counted;
+use super::{Entry, From, MOST_LINES, Track, enough, ms};
+use crate::bounded::Bounded;
+use crate::report::{Counted, Reason};
 
 /// How many minutes lines are read from, and how many in each: more where a line may be a sign.
 const PLACING: (usize, usize) = (32, 3);
@@ -151,39 +152,47 @@ fn shown(event: &Event, styles: &[Style]) -> Shown {
     }
 }
 
-/// Counts every line of a small file, keeping the text of those that are text.
+/// Counts every line of a small file, keeping the text of those that are text, and says why it
+/// stopped if there were too many. Of a file that can't be read through, those before that are
+/// counted for the tracks without any.
 pub(super) fn walk<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
     tracks: &mut [Track],
     at_ms: impl Fn(u64) -> u64,
     limits: &Limits,
-) -> Result<(), Error> {
+) -> Result<Option<Reason>, Error> {
     let numbers: Vec<u64> = tracks.iter().map(|t| t.id).collect();
     let mut found: BTreeMap<u64, Vec<Entry>> = BTreeMap::new();
-    let (mut count, mut bytes) = (0u64, 0u64);
-    pieria_mkv::each_frame(source, mkv, &numbers, None, limits, |frame| {
+    let (mut count, mut bytes) = (0usize, 0u64);
+    let read = pieria_mkv::each_frame(source, mkv, &numbers, None, limits, |frame| {
         let own = tracks.iter().find(|t| t.id == frame.track);
         let data = if own.is_some_and(Track::text) {
             frame.data
         } else {
             Vec::new()
         };
+        if count >= MOST_LINES {
+            return Ok(ControlFlow::Break(()));
+        }
         count += 1;
         bytes = bytes.saturating_add(data.len() as u64);
-        limits.elements(count, 0)?;
         limits.allocation(bytes, 0)?;
         found.entry(frame.track).or_default().push(Entry {
             at_ms: at_ms(u64::try_from(frame.timestamp).unwrap_or(0)),
             from: From::Data(data),
         });
         Ok(ControlFlow::Continue(()))
-    })?;
+    });
+    let many = (count >= MOST_LINES).then_some(Reason::TooMany);
+    let whole = read.is_ok() && many.is_none();
     for track in tracks.iter_mut() {
-        track.fill(found.remove(&track.id).unwrap_or_default().into_iter());
-        track.counted = Counted::Whole;
+        if whole || track.entries.is_empty() {
+            track.fill(found.remove(&track.id).unwrap_or_default().into_iter());
+            track.counted = Counted::Whole;
+        }
     }
-    Ok(())
+    read.map(|()| many)
 }
 
 /// Counts the lines from a cluster on, for as long as a passage lasts.
@@ -207,7 +216,7 @@ pub(super) fn from_cluster<S: Source + ?Sized>(
     pieria_mkv::each_frame(source, mkv, &wanted, Some(at), limits, |frame| {
         let ns = i128::from(frame.timestamp) * i128::from(mkv.info.timestamp_scale);
         let at_ms = ms(ns - i128::from(start_ns));
-        if at_ms > *from.get_or_insert(at_ms) + length_ms {
+        if at_ms > from.get_or_insert(at_ms).saturating_add(length_ms) {
             return Ok(ControlFlow::Break(()));
         }
         if uncounted.contains(&frame.track) {
@@ -247,6 +256,56 @@ fn add(tracks: &mut [Track], id: u64, at_ms: u64) {
         let from = From::Nowhere;
         track.entries.insert(place, Entry { at_ms, from });
     }
+}
+
+/// The lines that an MP4 track's tables tell of, after `looked` of them in the tracks before; and
+/// in `track` why there may be more.
+pub(super) fn tabled<S: Source + ?Sized>(
+    source: &Bounded<'_, S>,
+    own: &pieria_mp4::Track,
+    track: &mut Track,
+    looked: &mut usize,
+    at_ms: impl Fn(i128) -> u64,
+) -> Vec<Entry> {
+    let scale = i128::from(own.timescale.max(1));
+    // An entry with no text between two lines is how MP4 says that nothing is shown.
+    let empty = match track.codec {
+        Codec::MovText => 2,
+        Codec::WebVtt => 8,
+        _ => 0,
+    };
+    let mut entries = Vec::new();
+    match pieria_mp4::samples(&own.sample_tables) {
+        Ok(samples) => {
+            for sample in samples {
+                track.lost = enough(source, *looked);
+                *looked += 1;
+                let sample = match sample {
+                    _ if track.lost.is_some() => break,
+                    Ok(sample) => sample,
+                    Err(_) => {
+                        track.lost = Some(Reason::Damaged);
+                        break;
+                    }
+                };
+                if sample.offset.saturating_add(u64::from(sample.size))
+                    > source.size().unwrap_or(u64::MAX)
+                {
+                    track.lost = Some(Reason::Missing);
+                    break;
+                }
+                let ns = i128::from(sample.presentation_time) * 1_000_000_000 / scale;
+                if sample.size > empty {
+                    entries.push(Entry {
+                        at_ms: at_ms(ns),
+                        from: From::Nowhere,
+                    });
+                }
+            }
+        }
+        Err(_) => track.lost = Some(Reason::Damaged),
+    }
+    entries
 }
 
 #[cfg(test)]

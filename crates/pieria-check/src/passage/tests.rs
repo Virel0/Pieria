@@ -112,10 +112,31 @@ fn speech_pauses_and_a_steady_tone_doesnt() {
     let second = likeness::RATE as usize;
     let tone = |i: usize| (i as f32 * 0.9).sin();
     let steady: Vec<f32> = (0..3 * second).map(tone).collect();
-    assert_eq!(pauses(&steady), 0.0);
+    assert_eq!(pauses(&[&steady]), 0.0);
     let syllables: Vec<f32> = (0..3 * second)
         .map(|i| if i / 1000 % 2 == 0 { tone(i) } else { 0.0 })
         .collect();
-    assert!((pauses(&syllables) - 0.5).abs() < 0.05);
+    assert!((pauses(&[&syllables]) - 0.5).abs() < 0.05);
     assert_eq!(pauses(&[]), 0.0);
+}
+
+#[test]
+fn a_time_too_far_on_to_count_samples_to_is_refused() {
+    let ones = vec![0.5f32; 48_000];
+    for (from_ms, at) in [
+        (390_000_000_000_000, 390_000_000_000_000 * 48),
+        (u64::MAX / 48_000, i64::MAX - 100_000),
+        (u64::MAX - 10, i64::MAX),
+        (u64::MAX, i64::MIN),
+    ] {
+        let mut take = Take::new(from_ms, 6000);
+        assert!(take.push(&block(&ones, 1), &[C], at).is_err(), "{from_ms}");
+        assert!(take.heard(&Limits::default()).unwrap().is_none());
+    }
+    // A year on is no trouble.
+    let year = 365 * 24 * 3_600_000;
+    let mut take = Take::new(year, 1000);
+    let _ = take.push(&block(&ones, 1), &[C], year as i64 * 48).unwrap();
+    let heard = take.heard(&Limits::default()).unwrap().unwrap();
+    assert_eq!((heard.sounds_ms, heard.length_ms), (year, 1000));
 }

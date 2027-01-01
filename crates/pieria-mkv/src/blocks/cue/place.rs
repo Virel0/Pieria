@@ -68,17 +68,28 @@ pub fn cued_frame<S: Source + ?Sized>(
     }))
 }
 
-/// Where the first cluster that starts at or after byte `from` of the file does, and its
-/// timestamp, looking no further than `within` bytes on, from the file's first cluster if `from`
-/// is before it: for starting midway in a file without cues. A cluster is known by its ID, a size that fits the file and the timestamp its first few
-/// elements hold, so bytes of a frame that happen to read as the ID are passed over.
+/// A cluster, from [`cluster_after`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundCluster {
+    /// Where it starts in the file.
+    pub at: u64,
+    /// Where it ends, if it says.
+    pub end: Option<u64>,
+    /// Its timestamp, in the segment's ticks.
+    pub time: u64,
+}
+
+/// The first cluster that starts at or after byte `from` of the file, looking no further than
+/// `within` bytes on, from the file's first cluster if `from` is before it: for starting midway in a
+/// file without cues. A cluster is known by its ID, a size that fits the file and the timestamp its
+/// first few elements hold, so bytes of a frame that happen to read as the ID are passed over.
 pub fn cluster_after<S: Source + ?Sized>(
     source: &S,
     mkv: &Matroska,
     from: u64,
     within: u64,
     limits: &Limits,
-) -> Result<Option<(u64, u64)>, Error> {
+) -> Result<Option<FoundCluster>, Error> {
     let Some(first) = mkv.first_cluster else {
         return Ok(None);
     };
@@ -97,8 +108,12 @@ pub fn cluster_after<S: Source + ?Sized>(
             if place >= end {
                 return Ok(None);
             }
-            if let Some((_, time)) = cluster_start(source, place, limits)? {
-                return Ok(Some((place, time)));
+            if let Some((header, time)) = cluster_start(source, place, limits)? {
+                return Ok(Some(FoundCluster {
+                    at: place,
+                    end: header.end(),
+                    time,
+                }));
             }
         }
         if have < bytes.len() {

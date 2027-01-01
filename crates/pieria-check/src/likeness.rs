@@ -3,6 +3,8 @@
 //! original only while somebody speaks. `docs/decisions/check-source.md` says what the numbers
 //! rest on.
 
+use std::ops::Range;
+
 use crate::spectrum::{Bins, Transform};
 
 /// The rate passages are compared at. Speech lies below, and so does what lossy codecs keep as
@@ -33,10 +35,15 @@ const WANDER: usize = 2;
 /// How many samples to each side a fit between two samples is worked out from.
 const REACH: usize = 8;
 
+/// How close to a hole samples aren't compared: a codec's frames overlap, and so does the filter.
+const NEAR: usize = RATE as usize / 20;
+
 /// A passage of one track, ready to be compared.
 pub(crate) struct Voice {
     samples: Vec<f32>,
     bins: Bins,
+    /// The samples no sound came for, and those close by.
+    holes: Vec<Range<usize>>,
 }
 
 /// Compares passages.
@@ -61,9 +68,15 @@ impl Comparer {
         }
     }
 
-    /// Makes a passage at [`RATE`] ready: only what lies between 300 and 3,400 Hz, its treble
-    /// raised so that a deep note doesn't outweigh a voice.
+    /// A passage that sound came for throughout.
+    #[cfg(test)]
     pub(crate) fn voice(&self, samples: &[f32]) -> Voice {
+        self.voice_but_for(samples, &[])
+    }
+
+    /// Makes a passage at [`RATE`] ready: only what lies between 300 and 3,400 Hz, its treble
+    /// raised so that a deep note doesn't outweigh a voice. No sound came for the `holes`, in ms: nothing there is compared.
+    pub(crate) fn voice_but_for(&self, samples: &[f32], holes: &[Range<usize>]) -> Voice {
         let samples = samples.get(..LONGEST).unwrap_or(samples);
         let half = self.filter.len() / 2;
         let at = |i: usize| -> f32 {
@@ -75,7 +88,16 @@ impl Comparer {
         };
         let samples: Vec<f32> = (0..samples.len()).map(at).collect();
         let bins = self.transform.real(&samples);
-        Voice { samples, bins }
+        let at = |ms: usize| ms * RATE as usize / 1000;
+        let holes = holes
+            .iter()
+            .map(|h| at(h.start).saturating_sub(NEAR)..at(h.end) + NEAR)
+            .collect();
+        Voice {
+            samples,
+            bins,
+            holes,
+        }
     }
 
     /// Compares two passages taken at the same time of the file.
@@ -100,11 +122,15 @@ impl Comparer {
             };
             // The bit of `b` that lies under it, and as much to each side as fits are tried for.
             let from = (start as i64 - later - margin as i64).try_into().ok();
-            let Some(other) =
-                from.and_then(|from: usize| b.samples.get(from..from + BIT + 2 * margin))
-            else {
+            let Some((from, other)) = from.and_then(|from: usize| {
+                let other = b.samples.get(from..from + BIT + 2 * margin)?;
+                Some((from, other))
+            }) else {
                 continue;
             };
+            if a.missing(start..start + BIT) || b.missing(from..from + other.len()) {
+                continue;
+            }
             let under = other.get(margin..margin + BIT).unwrap_or_default();
             let active =
                 |bit: &[f32], loud: f64| loud > SILENT && power(bit) / BIT as f64 > loud * ACTIVE;
@@ -113,6 +139,14 @@ impl Comparer {
             }
         }
         Fit { bits, later }
+    }
+}
+
+impl Voice {
+    /// Whether some of `part` didn't come.
+    fn missing(&self, part: Range<usize>) -> bool {
+        let meets = |h: &Range<usize>| h.start < part.end && part.start < h.end;
+        self.holes.iter().any(meets)
     }
 }
 

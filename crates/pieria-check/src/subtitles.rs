@@ -11,7 +11,7 @@ use pieria_mkv::{CuePoint, Matroska};
 use pieria_mp4::Movie;
 use pieria_probe::{Codec, Details, Report};
 
-use crate::bounded::Bounded;
+use crate::bounded::{Bounded, Stop};
 use crate::listen::source_failed;
 use crate::places::{Place, Stretch, Way};
 use crate::report::{Counted, Reason, SubtitleTrack};
@@ -32,6 +32,13 @@ const JUDGED: u64 = 10;
 
 /// The first minutes, which a track cut short may still have lines in.
 const FIRST: u64 = 5 * MINUTE;
+
+/// The most lines looked at, of all tracks: a film has a few thousand in a language, and tens of
+/// thousands where each syllable of a song is one.
+const MOST_LINES: usize = 1 << 18;
+
+/// How many lines are looked at between two looks at the time.
+const STEP: usize = 4096;
 
 /// One entry of a track: when, and where its data is.
 #[derive(Debug, Clone)]
@@ -60,6 +67,8 @@ pub(crate) struct Track {
     look: Look,
     /// Why its lines weren't read, if they weren't.
     unread: Option<Reason>,
+    /// Why it may have more lines than were counted, if it may.
+    lost: Option<Reason>,
 }
 
 /// When a track's lines start, for moving the places sound is heard at to where somebody speaks.
@@ -87,10 +96,12 @@ impl Lines {
 pub(crate) struct Index<'a> {
     pub(crate) mkv: Option<(&'a Matroska, &'a [CuePoint])>,
     pub(crate) movie: Option<&'a Movie>,
+    /// Why either couldn't be read, if so.
+    pub(crate) lost: Option<Reason>,
 }
 
 /// The file's subtitle tracks with their lines counted, and a few of them read: from the index, or
-/// by reading a file of no more than `whole` bytes.
+/// by reading a file of no more than `whole` bytes. Fails only as the source does.
 pub(crate) fn count<S: Source + ?Sized>(
     source: &Bounded<'_, S>,
     report: &Report,
@@ -110,54 +121,98 @@ pub(crate) fn count<S: Source + ?Sized>(
             entries: Vec::new(),
             look: Look::default(),
             unread: None,
+            lost: None,
         })
         .collect();
     let start_ns = i128::from(report.start_ns.unwrap_or(0));
+    let size = source.size().unwrap_or(u64::MAX);
     if let Some((mkv, cues)) = index.mkv {
         let at_ms = |ticks: u64| {
             let ns = i128::from(ticks) * i128::from(mkv.info.timestamp_scale);
             ms(ns - start_ns)
         };
-        for track in &mut tracks {
-            let id = track.id;
-            let own = cues.iter().filter(|c| c.track == id);
-            track.fill(own.map(|c| Entry {
-                at_ms: at_ms(c.time),
-                from: From::Cue(*c),
-            }));
-        }
-        let size = source.size().unwrap_or(u64::MAX);
+        cued(source, cues, &mut tracks, at_ms);
         if size <= whole && tracks.iter().any(|t| t.entries.is_empty()) {
-            read::walk(source, mkv, &mut tracks, at_ms, limits)?;
+            let read = read::walk(source, mkv, &mut tracks, at_ms, limits);
+            let cut = mkv.segment_end().is_some_and(|end| end > size);
+            let missing = cut.then_some(Reason::Missing);
+            let lost = match read {
+                Ok(lost) => lost.or(missing),
+                Err(e) => match source_failed(source.stopped(), e)? {
+                    // The file's end, in the middle of an element.
+                    Reason::Damaged => missing.or(Some(Reason::Damaged)),
+                    reason => Some(reason),
+                },
+            };
+            for track in tracks.iter_mut().filter(|t| t.counted == Counted::Whole) {
+                track.lost = lost;
+            }
         }
     }
     if let Some(movie) = index.movie.filter(|m| !m.fragmented) {
+        let mut looked = 0;
         for track in &mut tracks {
             let own = movie.tracks.iter().find(|t| u64::from(t.id) == track.id);
             let Some(own) = own else {
                 continue;
             };
-            let scale = i128::from(own.timescale.max(1));
-            // An entry with no text between two lines is how MP4 says that nothing is shown.
-            let empty = match track.codec {
-                Codec::MovText => 2,
-                Codec::WebVtt => 8,
-                _ => 0,
-            };
-            let samples = pieria_mp4::samples(&own.sample_tables)?;
-            let shown = samples
-                .map_while(Result::ok)
-                .filter(|s| s.size > empty)
-                .map(|s| Entry {
-                    at_ms: ms(i128::from(s.presentation_time) * 1_000_000_000 / scale - start_ns),
-                    from: From::Nowhere,
-                });
-            track.fill(shown);
+            let entries = read::tabled(source, own, track, &mut looked, |ns| ms(ns - start_ns));
+            track.fill(entries.into_iter());
             // The tables are all there is: a track with no lines in them has none.
             track.counted = Counted::Index;
         }
     }
+    for track in &mut tracks {
+        if track.counted == Counted::Passages {
+            track.lost = track.lost.or(index.lost);
+        }
+    }
     Ok(tracks)
+}
+
+/// Why no more lines are looked at after `looked` of them, if so.
+fn enough<S: Source + ?Sized>(source: &Bounded<'_, S>, looked: usize) -> Option<Reason> {
+    if looked >= MOST_LINES {
+        return Some(Reason::TooMany);
+    }
+    let late = looked.is_multiple_of(STEP) && source.stopped() == Some(Stop::Time);
+    late.then_some(Reason::Time)
+}
+
+/// Gives each track the lines that the cues have of it and the file still holds.
+fn cued<S: Source + ?Sized>(
+    source: &Bounded<'_, S>,
+    cues: &[CuePoint],
+    tracks: &mut [Track],
+    at_ms: impl Fn(u64) -> u64,
+) {
+    let size = source.size().unwrap_or(u64::MAX);
+    let mut own: BTreeMap<u64, (Vec<Entry>, Option<Reason>)> =
+        tracks.iter().map(|t| (t.id, Default::default())).collect();
+    let mut all = None;
+    for (i, cue) in cues.iter().enumerate() {
+        all = enough(source, i);
+        if all.is_some() {
+            break;
+        }
+        let Some((entries, lost)) = own.get_mut(&cue.track) else {
+            continue;
+        };
+        if cue.cluster_at >= size {
+            *lost = Some(Reason::Missing);
+            continue;
+        }
+        entries.push(Entry {
+            at_ms: at_ms(cue.time),
+            from: From::Cue(*cue),
+        });
+    }
+    for track in tracks {
+        if let Some((entries, lost)) = own.remove(&track.id) {
+            track.fill(entries.into_iter());
+            track.lost = lost.or(all);
+        }
+    }
 }
 
 fn ms(ns: i128) -> u64 {
@@ -175,7 +230,9 @@ pub(crate) fn look<S: Source + ?Sized>(
         return Ok(());
     };
     for track in tracks.iter_mut().filter(|t| t.text()) {
-        if let Err(e) = read::read(source, mkv, track, limits) {
+        if source.stopped() == Some(Stop::Time) {
+            track.unread = Some(Reason::Time);
+        } else if let Err(e) = read::read(source, mkv, track, limits) {
             track.unread = Some(source_failed(source.stopped(), e)?);
         }
     }
@@ -188,7 +245,6 @@ pub(crate) fn pass<S: Source + ?Sized>(
     report: &Report,
     mkv: Option<&Matroska>,
     place: &Place,
-    length_ms: u64,
     tracks: &mut [Track],
     limits: &Limits,
 ) -> Result<(), Error> {
@@ -197,12 +253,12 @@ pub(crate) fn pass<S: Source + ?Sized>(
             source,
             mkv,
             at,
-            length_ms,
+            place.length_ms,
             report.start_ns.unwrap_or(0),
             tracks,
             limits,
         ),
-        (Way::Stretch(at, len), _) => {
+        (Way::Stretch(at, len, _), _) => {
             let stretch = Stretch::new(source, at, len);
             read::from_stretch(&stretch, place.at_ms, tracks, limits)
         }
@@ -272,8 +328,8 @@ impl Track {
 }
 
 /// The lines of the track that most likely holds the film's dialogue, if one seems to.
-pub(crate) fn spoken(tracks: &[Track], duration_ms: Option<u64>) -> Option<Lines> {
-    let minutes = duration_ms?.div_ceil(MINUTE);
+pub(crate) fn spoken(tracks: &[Track], length_ms: Option<u64>) -> Option<Lines> {
+    let minutes = length_ms?.div_ceil(MINUTE);
     let fullest = tracks
         .iter()
         .filter(|t| t.counted != Counted::Passages)
@@ -302,16 +358,16 @@ fn plain_share(n: &SubtitleTrack) -> f64 {
 /// Each track's numbers and findings, with why one is missing.
 pub(crate) fn judge(
     tracks: &[Track],
-    duration_ms: Option<u64>,
+    length_ms: Option<u64>,
 ) -> Vec<(SubtitleTrack, [Option<Reason>; 2])> {
-    let minutes = duration_ms.unwrap_or(0).div_ceil(MINUTE);
+    let minutes = length_ms.unwrap_or(0).div_ceil(MINUTE);
     let mut judged: Vec<(SubtitleTrack, [Option<Reason>; 2])> = Vec::new();
     for track in tracks {
         let mut n = track.numbers(minutes);
-        let after = after_start(&n);
+        let after = after_start(&n, track.lost);
         let dialogue = dialogue(
             &n,
-            track.unread,
+            (track.unread, track.lost),
             matches!(track.codec, Codec::Ass | Codec::Ssa),
         );
         n.after_start = after.ok();
@@ -324,8 +380,9 @@ pub(crate) fn judge(
         .filter(|(n, _)| n.dialogue == Some(true))
         .map(|(n, _)| n.minutes_with_lines)
         .max();
-    for (n, why) in &mut judged {
-        let few = plain_share(n) <= NOW_AND_THEN && n.counted != Counted::Passages;
+    for ((n, why), track) in judged.iter_mut().zip(tracks) {
+        let all = n.counted != Counted::Passages && track.lost.is_none();
+        let few = plain_share(n) <= NOW_AND_THEN && all;
         if n.dialogue.is_none()
             && few
             && n.lines > 0
@@ -340,12 +397,17 @@ pub(crate) fn judge(
     judged
 }
 
-fn after_start(n: &SubtitleTrack) -> Result<bool, Reason> {
+/// Whether the numbers show lines after the film's start. `lost` is why there may be more than were
+/// counted: a track isn't called short for lines that weren't seen.
+fn after_start(n: &SubtitleTrack, lost: Option<Reason>) -> Result<bool, Reason> {
     if n.read > 0 && n.blank == n.read {
         return Err(Reason::Empty);
     }
     if n.last_ms.is_some_and(|last| last >= FIRST) {
         return Ok(true);
+    }
+    if let Some(reason) = lost {
+        return Err(reason);
     }
     if n.counted == Counted::Passages {
         return Err(Reason::NoIndex);
@@ -357,16 +419,21 @@ fn after_start(n: &SubtitleTrack) -> Result<bool, Reason> {
 }
 
 /// Whether the numbers show a track of dialogue. `placing` says whether lines of its format are
-/// commonly put somewhere on the picture, so that unread ones tell little.
-fn dialogue(n: &SubtitleTrack, unread: Option<Reason>, placing: bool) -> Result<bool, Reason> {
+/// commonly put somewhere on the picture, so that unread ones tell little; `unread` is why they
+/// weren't read, and `lost` why there may be more.
+fn dialogue(
+    n: &SubtitleTrack,
+    (unread, lost): (Option<Reason>, Option<Reason>),
+    placing: bool,
+) -> Result<bool, Reason> {
     if n.counted == Counted::Passages {
-        return Err(Reason::NoIndex);
+        return Err(lost.unwrap_or(Reason::NoIndex));
     }
     if n.minutes < JUDGED {
         return Err(Reason::Short);
     }
     if n.lines == 0 || (n.read > 0 && n.blank == n.read) {
-        return Err(Reason::Empty);
+        return Err(lost.unwrap_or(Reason::Empty));
     }
     if placing && n.minutes_read == 0 {
         return Err(unread.unwrap_or(Reason::NoIndex));
@@ -374,6 +441,9 @@ fn dialogue(n: &SubtitleTrack, unread: Option<Reason>, placing: bool) -> Result<
     let share = plain_share(n);
     if share >= THROUGHOUT && n.lines >= TALK * n.minutes_with_lines {
         return Ok(true);
+    }
+    if let Some(reason) = lost {
+        return Err(reason);
     }
     if share <= NOW_AND_THEN && n.placed * 2 > n.read {
         return Ok(false);

@@ -73,13 +73,15 @@ fn the_next_cluster_is_found_from_any_byte() {
     let size = file().len() as u64;
     let all = limits();
     let found = cluster_after(file(), &mkv, 0, size, &all).unwrap();
-    assert_eq!(found.map(|(at, _)| at), Some(first));
+    assert_eq!(found.map(|c| c.at), Some(first));
     assert_eq!(cluster_after(file(), &mkv, first, 1, &all).unwrap(), found);
     // Past the last one there's none, nor beyond the reach given.
     let mut last = first;
-    while let Some((at, time)) = cluster_after(file(), &mkv, last + 1, size, &all).unwrap() {
-        assert!(at > last && time > 0);
-        last = at;
+    while let Some(next) = cluster_after(file(), &mkv, last + 1, size, &all).unwrap() {
+        assert!(next.at > last && next.time > 0);
+        // One follows another, or the cues do.
+        assert!(next.end.is_some_and(|end| end > next.at && end <= size));
+        last = next.at;
     }
     assert_eq!(cluster_after(file(), &mkv, size, size, &all).unwrap(), None);
 }
@@ -119,6 +121,6 @@ fn an_id_cut_across_two_steps_is_found() {
         let first = mkv.first_cluster.unwrap();
         let size = file.len() as u64;
         let found = cluster_after(&file, &mkv, first + 1, size, &limits()).unwrap();
-        assert_eq!(found.map(|(_, time)| time), Some(9), "{pad}");
+        assert_eq!(found.map(|c| c.time), Some(9), "{pad}");
     }
 }
