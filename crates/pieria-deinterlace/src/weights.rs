@@ -13,6 +13,8 @@
 //! (`docs/decisions/deinterlacing.md`): still luma is woven, as coding noise must not soften it, and
 //! what moves a little is brought from that to the fit over a few classes; and luma's two
 //! corrections count 1/32 more, as the fit alone is softer than the pictures it was made from.
+//! Luma's last three classes are fitted to rolling and crawling text as well: it moves by more than
+//! nearly anything in those films, and asks for more of the lines further away.
 
 /// The classes of movement: 0 to 8 by single steps of 8 bits, then by four steps each.
 pub(crate) const CLASSES: usize = 16;
@@ -43,12 +45,12 @@ pub(crate) fn class(moved: u8) -> usize {
 
 /// Luma's weights.
 pub(crate) const LUMA: Weights = Weights {
-    kept: [0, 2, 10, 14, 15, 12, 12, 13, 17, 21, 22, 24, 26, 23, 24, 22],
-    woven: [32, 30, 26, 19, 10, 8, 8, 10, 10, 8, 6, 6, 6, 4, 4, 4],
-    edge: [0, 4, 8, 8, 8, 10, 10, 10, 12, 16, 18, 18, 20, 26, 28, 32],
-    median: [0, 0, 0, 10, 24, 28, 28, 26, 18, 10, 8, 6, 2, 2, 0, 0],
-    far: [0, 0, 0, 0, 2, 2, 2, 2, 0, -4, -6, -8, -10, -10, -12, -12],
-    around: [0, 4, 16, 20, 20, 16, 16, 20, 20, 16, 12, 12, 12, 8, 8, 8],
+    kept: [0, 2, 10, 14, 15, 12, 12, 13, 17, 21, 22, 24, 26, 26, 27, 38],
+    woven: [32, 30, 26, 19, 10, 8, 8, 10, 10, 8, 6, 6, 6, 4, 2, 0],
+    edge: [0, 4, 8, 8, 8, 10, 10, 10, 12, 16, 18, 18, 20, 22, 20, 4],
+    median: [0, 0, 0, 10, 24, 28, 28, 26, 18, 10, 8, 6, 2, 2, 4, 0],
+    far: [0, 0, 0, 0, 2, 2, 2, 2, 0, -4, -6, -8, -10, -12, -14, -16],
+    around: [0, 4, 16, 20, 20, 16, 16, 20, 20, 16, 12, 12, 12, 8, 4, 0],
 };
 
 /// Chroma's weights.
