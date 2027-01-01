@@ -79,15 +79,15 @@ pub fn taps_bytes(
         first.chain(second.into_iter().map(i32::from)).collect()
     };
     let from = (samples, stride);
-    let each = simd::levels()
-        .into_iter()
-        .map(|at| {
-            run(
-                &|o| bytes::along(at, from, (w, rows), across, o),
-                &|i, o| bytes::down(at, i, (w, h), along, o),
-            )
-        })
-        .collect();
+    let at_level = |at| {
+        run(
+            &|o| bytes::along(at, from, (w, rows), across, o),
+            &|i, o| bytes::down(at, i, (w, h), along, o),
+        )
+    };
+    // Each level, and the best one again without the wider instructions it may reach.
+    let mut each: Vec<Vec<i32>> = simd::levels().into_iter().map(at_level).collect();
+    each.push(simd::narrowly(|| at_level(simd::level())));
     let twin = run(
         &|o| bytes::along_twin(from, (w, rows), across, o),
         &|i, o| bytes::down_twin(i, (w, h), along, o),
@@ -122,6 +122,82 @@ pub fn levels_of(
     let mut twin = vec![0; coefficients.len()];
     simd::quant::levels_twin(coefficients, &rule, &mut twin);
     (each, twin)
+}
+
+/// The levels of the block `source` predicted as `pred`, `4 << tx` wide (`tx` 0 to 3), at
+/// `bit_depth` and quantizer index `qindex`, straight from the samples: with the steps
+/// compiled for the widest registers the processor has, then with the plain ones. Each is
+/// the levels by rows, then the block's end and the rows written.
+pub fn quick_levels(
+    source: &[u16],
+    pred: &[u16],
+    tx: usize,
+    (bit_depth, qindex): (u8, u8),
+) -> (Vec<i32>, Vec<i32>) {
+    use crate::forward::{Forward, Room, Steps};
+    let forward = Forward::quick();
+    let n = 4usize << tx.min(3);
+    let Some(quick) = forward.quicker() else {
+        return (Vec::new(), Vec::new());
+    };
+    let quantizer = crate::quant::Quantizer::new(bit_depth, qindex.max(1));
+    let steps = Steps::new(|tx| quantizer.rules(tx, 30.0));
+    let block = (source, pred);
+    let run = |wide: bool| {
+        let (mut levels, mut room) = (vec![0; n * n], Room::default());
+        let made = match wide {
+            true => quick.levels_of(&block, tx.min(3), &steps, &mut levels, &mut room),
+            false => quick.levels_plainly(&block, tx.min(3), &steps, &mut levels, &mut room),
+        };
+        levels.extend([made.end as i32, made.rows as i32]);
+        levels
+    };
+    (run(true), run(false))
+}
+
+/// The inverse DCT of the levels `turned` (the level of row `k`, column `x` at
+/// `x * held + k`, for the first `held` rows of a block `4 << tx` wide, `tx` 1 to 3) added
+/// to `pred`, samples of 8 bits or of 10 as `ten` says, at quantizer index `qindex`: with
+/// the passes compiled for the widest registers the processor has, then with the plain
+/// ones. Each is the verdict and, where it is good, the samples.
+pub fn fused_inverse(
+    turned: &[i32],
+    (tx, held): (usize, usize),
+    pred: &[u16],
+    (ten, qindex): (bool, u8),
+) -> [(bool, Vec<u16>); 2] {
+    use crate::lean::Sample;
+    use crate::transform::lanes::fused::{Dequant, Turned, inverse_onto, inverse_plainly};
+    fn run<T: Sample>(
+        turned: &[i32],
+        (tx, held): (usize, usize),
+        pred: &[u16],
+        qindex: u8,
+    ) -> [(bool, Vec<u16>); 2] {
+        let quantizer = crate::quant::Quantizer::new(T::DEPTH, qindex.max(1));
+        let q = Dequant {
+            dc: quantizer.dc(),
+            ac: quantizer.ac(),
+        };
+        let levels = Turned {
+            levels: turned,
+            held,
+        };
+        let pred: Vec<T> = pred.iter().map(|&s| T::of(s)).collect();
+        [true, false].map(|wide| {
+            let mut recon = vec![T::default(); pred.len()];
+            let ok = match wide {
+                true => inverse_onto(levels, tx, q, &pred, &mut recon),
+                false => inverse_plainly(levels, tx, q, &pred, &mut recon),
+            };
+            let samples = recon.iter().map(|&s| s.into());
+            (ok, samples.filter(|_| ok).collect())
+        })
+    }
+    match ten {
+        true => run::<u16>(turned, (tx, held), pred, qindex),
+        false => run::<u8>(turned, (tx, held), pred, qindex),
+    }
 }
 
 /// The 2D inverse transform of `dequant` (a square `4 << tx` wide by rows, `tx` 0 to 3) of
@@ -173,6 +249,16 @@ pub fn rows(
             ]
         })
         .collect();
+    // The best level again without the wider instructions it may reach.
+    each.push(simd::narrowly(|| {
+        let at = simd::level();
+        [
+            sad_block(at, &pair(None), stop),
+            sad_block(at, &pair(Some(after)), stop),
+            u64::from(sad(at, &b, &a)),
+            u64::from(sad_mean(at, &b, &a, &with)),
+        ]
+    }));
     // Samples all under 256 are also summed as those of a picture of 8 bits are.
     if block.iter().chain(against).all(|&s| s < 256) {
         each.extend(simd::levels().into_iter().map(|at| {
@@ -268,9 +354,16 @@ pub fn cdef_bytes(
         own: 2 * stride + 2,
     };
     let mut each = Vec::new();
-    for at in simd::levels() {
+    // Each level, and the best one again without the wider instructions it may reach.
+    let narrow = [(simd::level(), true)];
+    let wide = simd::levels().into_iter().map(|at| (at, false));
+    for (at, held) in wide.chain(narrow) {
         let mut out = [[0u8; 8]; 8];
-        if !bytes::filter_block(at, &block, taps, &mut out) {
+        let filtered = match held {
+            true => simd::narrowly(|| bytes::filter_block(at, &block, taps, &mut out)),
+            false => bytes::filter_block(at, &block, taps, &mut out),
+        };
+        if !filtered {
             return None;
         }
         each.push(out.as_flattened().to_vec());

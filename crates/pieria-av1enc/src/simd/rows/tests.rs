@@ -265,3 +265,37 @@ fn blocks_of_any_size_and_depth_sum_as_their_twin_does() {
         }
     }
 }
+
+#[test]
+fn blocks_of_any_samples_sum_the_same_with_the_wider_instructions_left_alone() {
+    use super::{Pair, sad_block, sad_block_twin};
+    use crate::simd::narrowly;
+    // On a processor with AVX2 the levels reach its code for blocks 16 wide and more; held
+    // to SSE4.1, the same blocks go through that code too. Samples of all 16 bits.
+    let mut rng = Lcg(404);
+    for n in [8, 16, 32, 64] {
+        for round in 0..12 {
+            let (sa, sb) = (n + round % 3, n + 5);
+            let mask = if round % 2 == 0 { 0xffff } else { 1023 };
+            let a: Vec<u16> = (0..sa * (n + 1) + 1).map(|_| rng.next() & mask).collect();
+            let b: Vec<u16> = (0..sb * (n + 1) + 1).map(|_| rng.next() & mask).collect();
+            for mean_with in [None, Some(1), Some(sb)] {
+                let pair = Pair {
+                    block: (&a, sa),
+                    against: (&b, sb),
+                    mean_with,
+                    n,
+                };
+                let whole = sad_block_twin(&pair, u64::MAX);
+                for stop in [whole / 2, u64::MAX] {
+                    let twin = sad_block_twin(&pair, stop);
+                    for at in levels() {
+                        assert_eq!(sad_block(at, &pair, stop), twin, "{n} {at:?}");
+                        let narrow = narrowly(|| sad_block(at, &pair, stop));
+                        assert_eq!(narrow, twin, "{n} {at:?} narrowly");
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,6 +1,6 @@
 use super::{Block, N, filter_block, filter_block_twin, narrow};
 use crate::simd::cdef::{self, Tap};
-use crate::simd::levels;
+use crate::simd::{levels, narrowly};
 
 struct Lcg(u64);
 
@@ -131,5 +131,28 @@ fn a_window_that_lacks_a_row_is_left_alone() {
         let mut out = [[5u8; N]; N];
         assert!(!filter_block(at, &block, &taps, &mut out));
         assert_eq!(out, [[5; N]; N]);
+    }
+}
+
+#[test]
+fn blocks_are_filtered_the_same_with_the_wider_instructions_left_alone() {
+    // On a processor with AVX2 the levels reach its code; held to SSE4.1, the same blocks
+    // go through that code too.
+    let mut rng = Lcg(1234);
+    for round in 0..if cfg!(miri) { 30 } else { 3000 } {
+        let stride = 12 + rng.below(6) as usize;
+        let (window, taps) = case(&mut rng, stride, round % 3 == 0, round % 5 == 4);
+        let block = Block {
+            window: &window,
+            stride,
+            own: 2 * stride + 2,
+        };
+        let mut twin = [[7u8; N]; N];
+        filter_block_twin(&block, &taps, &mut twin);
+        for at in levels() {
+            let mut out = [[9u8; N]; N];
+            assert!(narrowly(|| filter_block(at, &block, &taps, &mut out)));
+            assert_eq!(out, twin, "{at:?} {taps:?}");
+        }
     }
 }

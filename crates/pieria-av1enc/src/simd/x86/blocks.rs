@@ -15,8 +15,20 @@ use std::arch::x86_64::{
 use super::{add_differences, load_u16, sad_block_inner, sum_u32x4};
 use crate::simd::rows::{LOOK, Pair};
 
+mod wide;
+
 /// [`crate::simd::rows::sad_block`] with SSE4.1.
 pub(in crate::simd) fn sad_block_sse41(pair: &Pair<'_>, stop: u64) -> u64 {
+    // With AVX2, sixteen samples at a time where the block has them.
+    let fits = pair.block.1 >= pair.n && pair.against.1 >= pair.n;
+    if fits && pair.n >= 16 && super::wide() {
+        match pair.n {
+            16 => return checked_wide!(wide::words::<16>(pair, stop)),
+            32 => return checked_wide!(wide::words::<32>(pair, stop)),
+            64 => return checked_wide!(wide::words::<64>(pair, stop)),
+            _ => {}
+        }
+    }
     checked!(sad_block_sized(pair, stop, false))
 }
 

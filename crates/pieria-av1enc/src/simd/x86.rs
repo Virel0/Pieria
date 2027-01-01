@@ -1,5 +1,5 @@
-//! x86-64: SSE4.1, checked for at run time. AVX2 versions come back once timed on a processor
-//! that has it (`docs/decisions/av1-encoder.md`).
+//! x86-64: SSE4.1, checked for at run time, and AVX2 where a function has code for it and
+//! the processor has it ([`wide`]).
 
 mod deblock;
 pub(super) use deblock::deblock_eight;
@@ -18,6 +18,60 @@ macro_rules! checked {
         // said the processor has it; the function called needs nothing else.
         unsafe { $call }
     };
+}
+
+#[cfg(any(test, feature = "twins"))]
+thread_local! {
+    /// Whether this thread's calls leave AVX2 alone ([`super::narrowly`]).
+    pub(super) static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the processor has AVX2, for the functions with code for it, which a level of
+/// SSE4.1 reaches.
+#[inline]
+fn wide() -> bool {
+    #[cfg(any(test, feature = "twins"))]
+    if NARROW.get() {
+        return false;
+    }
+    std::arch::is_x86_feature_detected!("avx2")
+}
+
+/// Calls a function compiled for AVX2.
+macro_rules! checked_wide {
+    ($call:expr) => {
+        // SAFETY: this is reached only after `wide` said so, which is after
+        // `is_x86_feature_detected!("avx2")` said the processor has it, and from a
+        // function `super` calls for a level of SSE4.1; the function called needs nothing
+        // else.
+        unsafe { $call }
+    };
+}
+
+/// [`super::quick_levels`] on a processor with AVX2; none on one without.
+#[inline]
+pub(super) fn quick_levels(
+    quick: &crate::forward::Quick,
+    block: &impl crate::forward::Differences,
+    tx: usize,
+    steps: &crate::forward::Steps,
+    levels: &mut [i32],
+    room: &mut crate::forward::Room,
+) -> Option<crate::forward::Made> {
+    wide().then(|| checked_wide!(quick.levels_widely(block, tx, steps, levels, room)))
+}
+
+/// [`super::inverse_onto`] on a processor with AVX2; none on one without.
+#[inline]
+pub(super) fn inverse_onto<T: crate::lean::Sample>(
+    levels: crate::transform::lanes::fused::Turned<'_>,
+    tx: usize,
+    q: crate::transform::lanes::fused::Dequant,
+    pred: &[T],
+    recon: &mut [T],
+) -> Option<bool> {
+    use crate::transform::lanes::fused::inverse_widely;
+    wide().then(|| checked_wide!(inverse_widely(levels, tx, q, pred, recon)))
 }
 
 mod blocks;
@@ -193,11 +247,15 @@ pub(super) fn cdef_block_edged_sse41(
     checked!(cdef::block::<true>(block, taps, out));
 }
 
-/// [`super::cdef::bytes::filter_block`] with SSE4.1, for taps its vector code takes.
+/// [`super::cdef::bytes::filter_block`] with SSE4.1, or with AVX2 where the processor has
+/// it, for taps its vector code takes.
 pub(super) fn cdef_bytes_sse41(
     block: &super::cdef::bytes::Block<'_>,
     taps: &[super::cdef::Tap],
     out: &mut [[u8; 8]; 8],
 ) {
+    if wide() {
+        return checked_wide!(cdef_bytes::wide::block(block, taps, out));
+    }
     checked!(cdef_bytes::block(block, taps, out));
 }

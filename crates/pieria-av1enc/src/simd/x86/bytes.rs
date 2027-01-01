@@ -14,9 +14,8 @@ use crate::simd::rows::LOOK;
 /// [`crate::simd::bytes::sad`] with SSE4.1, and if `wide` with AVX2 where the processor
 /// has it.
 pub(in crate::simd) fn sad_bytes(pair: &Pair<'_>, stop: u64, wide: bool) -> u64 {
-    if wide && pair.n >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor was just found to have AVX2, all the function needs.
-        return unsafe { sad_avx2(pair, stop) };
+    if wide && pair.n >= 32 && super::wide() {
+        return checked_wide!(sad_avx2(pair, stop));
     }
     checked!(sad_sse41(pair, stop))
 }

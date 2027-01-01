@@ -10,23 +10,31 @@ use std::arch::x86_64::{
 use super::{Held, pairs, store_i16};
 use crate::simd::taps::bytes::Source;
 
-/// [`crate::simd::taps::bytes::along`] with SSE4.1, for a width of 4 or a multiple of 8.
+/// [`crate::simd::taps::bytes::along`] with SSE4.1, for a width of 4 or a multiple of 8;
+/// with AVX2 where the processor has it, for a multiple of 16.
 pub(in crate::simd) fn along_bytes_sse41(
     source: Source<'_>,
     size: (usize, usize),
     taps: &[i16; 8],
     out: &mut [i16],
 ) {
+    if size.0.is_multiple_of(16) && crate::simd::x86::wide() {
+        return checked_wide!(super::wide::along(source, size, taps, out));
+    }
     checked!(along_inner(source, size, taps, out));
 }
 
-/// [`crate::simd::taps::bytes::down`] with SSE4.1, for a width of 4 or a multiple of 8.
+/// [`crate::simd::taps::bytes::down`] with SSE4.1, for a width of 4 or a multiple of 8;
+/// with AVX2 where the processor has it, for a multiple of 16.
 pub(in crate::simd) fn down_bytes_sse41(
     input: &[i16],
     size: (usize, usize),
     taps: &[i16; 8],
     out: &mut [u8],
 ) {
+    if size.0.is_multiple_of(16) && crate::simd::x86::wide() {
+        return checked_wide!(super::wide::down(input, size, taps, out));
+    }
     checked!(down_inner(input, size, taps, out));
 }
 

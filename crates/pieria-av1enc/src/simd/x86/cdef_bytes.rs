@@ -15,6 +15,8 @@ use crate::simd::cdef::Tap;
 use crate::simd::cdef::bytes::{Block, N, filter_block_twin};
 use crate::simd::held::Held;
 
+pub(super) mod wide;
+
 /// A tap's rows, its strength in every lane, its shift, the bits a byte keeps after that
 /// shift in every lane, and its weight less one.
 type Made<'a> = (Held<'a, N, u8>, __m128i, __m128i, __m128i, usize);

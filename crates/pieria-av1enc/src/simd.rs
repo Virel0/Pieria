@@ -32,9 +32,12 @@
 //! - **The deblocking filter** ([`deblock`]) across the eight lines of two edges side by
 //!   side, in 16-bit lanes. NEON and SSE4.1 (its SSE2 part).
 //!
-//! Every path here measured faster than its twin, but AVX2's, which no processor at hand
-//! has: that code is checked against the twins under emulation, and asked for by the
-//! functions that have it, each time, of a processor with SSE4.1.
+//! Every path here measured faster than its twin. AVX2's code is asked for by the
+//! functions that have it, each time, of a processor with SSE4.1, and was timed in whole
+//! jobs (`docs/benchmarks/2026-12-31-av1-lean2.md`), but for the sums of bytes, whose
+//! part wasn't told apart. AVX2 has the sums of bytes and of 16 bits, the eight taps on
+//! bytes and their second pass on 16 bits, sixteen outputs at a time, the CDEF filter of
+//! bytes four rows of a block at a time, and the live preset's transforms.
 
 #[cfg(target_arch = "aarch64")]
 mod aarch64;
@@ -84,6 +87,70 @@ pub(crate) fn levels() -> Vec<Level> {
         out.push(best);
     }
     out
+}
+
+/// Runs `f` with the x86-64 functions that have code for AVX2 held to SSE4.1's, on this
+/// thread: for the tests and the fuzz target, which compare that code with the twins on a
+/// processor that has AVX2 as well. Elsewhere it only runs `f`.
+#[cfg(any(test, feature = "twins"))]
+pub(crate) fn narrowly<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let before = x86::NARROW.replace(true);
+        let made = f();
+        x86::NARROW.set(before);
+        made
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    f()
+}
+
+/// [`Quick::levels_of`] with its steps compiled for AVX2, on an x86-64 processor that
+/// has it; none elsewhere, with nothing done. The steps are the plain ones', value for
+/// value (`crate::forward::quick`).
+///
+/// [`Quick::levels_of`]: crate::forward::Quick::levels_of
+#[inline]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(unused_variables, reason = "the wider steps are x86-64's")
+)]
+pub(crate) fn quick_levels(
+    quick: &crate::forward::Quick,
+    block: &impl crate::forward::Differences,
+    tx: usize,
+    steps: &crate::forward::Steps,
+    levels: &mut [i32],
+    room: &mut crate::forward::Room,
+) -> Option<crate::forward::Made> {
+    #[cfg(target_arch = "x86_64")]
+    if level().0 == Kind::Sse41 {
+        return x86::quick_levels(quick, block, tx, steps, levels, room);
+    }
+    None
+}
+
+/// [`inverse_onto`] with its passes compiled for AVX2, on an x86-64 processor that has
+/// it; none elsewhere, with nothing done. The passes are the plain ones', value for value.
+///
+/// [`inverse_onto`]: crate::transform::lanes::fused::inverse_onto
+#[inline]
+#[cfg_attr(
+    not(target_arch = "x86_64"),
+    expect(unused_variables, reason = "the wider passes are x86-64's")
+)]
+pub(crate) fn inverse_onto<T: crate::lean::Sample>(
+    levels: crate::transform::lanes::fused::Turned<'_>,
+    tx: usize,
+    q: crate::transform::lanes::fused::Dequant,
+    pred: &[T],
+    recon: &mut [T],
+) -> Option<bool> {
+    #[cfg(target_arch = "x86_64")]
+    if level().0 == Kind::Sse41 {
+        return x86::inverse_onto(levels, tx, q, pred, recon);
+    }
+    None
 }
 
 /// The best instruction set the processor has of those the module has code for.
