@@ -156,11 +156,16 @@ fn edge([a0, a1, a2, a3, a4]: [__m128i; 5], [b0, b1, b2, b3, b4]: [__m128i; 5]) 
     };
     let slanted = _mm_set1_epi8(SLANTED as i8);
     let straight = cost([a1, a2, a3], [b1, b2, b3]);
+    let down = _mm_avg_epu8(a2, b2);
+    // No other costs less than this already: so it is wherever little happens.
+    if _mm_testz_si128(_mm_subs_epu8(straight, slanted), _mm_set1_epi8(-1)) == 1 {
+        return down;
+    }
     let right = _mm_adds_epu8(cost([a2, a3, a4], [b0, b1, b2]), slanted);
     let left = _mm_adds_epu8(cost([a0, a1, a2], [b2, b3, b4]), slanted);
     let least = _mm_min_epu8(straight, right);
     let kept = _mm_cmpeq_epi8(least, straight);
-    let mean = either(kept, _mm_avg_epu8(a2, b2), _mm_avg_epu8(a3, b1));
+    let mean = either(kept, down, _mm_avg_epu8(a3, b1));
     let kept = _mm_cmpeq_epi8(_mm_min_epu8(least, left), least);
     either(kept, mean, _mm_avg_epu8(a1, b3))
 }

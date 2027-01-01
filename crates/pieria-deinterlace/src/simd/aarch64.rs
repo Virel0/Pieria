@@ -155,10 +155,15 @@ fn edge(
     };
     let slanted = vdupq_n_u8(SLANTED as u8);
     let straight = cost([a1, a2, a3], [b1, b2, b3]);
+    let down = vrhaddq_u8(a2, b2);
+    // No other costs less than this already: so it is wherever little happens.
+    if vmaxvq_u8(straight) <= SLANTED as u8 {
+        return down;
+    }
     let right = vqaddq_u8(cost([a2, a3, a4], [b0, b1, b2]), slanted);
     let left = vqaddq_u8(cost([a0, a1, a2], [b2, b3, b4]), slanted);
     let taken = vcltq_u8(right, straight);
-    let mean = vbslq_u8(taken, vrhaddq_u8(a3, b1), vrhaddq_u8(a2, b2));
+    let mean = vbslq_u8(taken, vrhaddq_u8(a3, b1), down);
     let taken = vcltq_u8(left, vminq_u8(straight, right));
     vbslq_u8(taken, vrhaddq_u8(a1, b3), mean)
 }

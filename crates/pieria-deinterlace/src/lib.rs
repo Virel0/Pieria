@@ -19,6 +19,7 @@
 
 mod film;
 mod plain;
+mod share;
 #[allow(unsafe_code)]
 mod simd;
 #[cfg(feature = "twins")]
@@ -26,7 +27,7 @@ mod simd;
 pub mod twins;
 mod weights;
 
-use pieria_core::{Error, Limits};
+use pieria_core::{Error, Limits, Threads};
 
 use film::Belongs;
 use plain::Tally;
@@ -85,12 +86,22 @@ impl<T> Near<T> {
 pub struct Deinterlacer {
     level: Level,
     limits: Limits,
+    /// What each thread writes to on the way, as many as pictures are shared among.
+    hands: Vec<Hand>,
+    tallies: Vec<Tally>,
+}
+
+/// What one thread writes to on the way.
+#[derive(Debug, Clone, Default)]
+struct Hand {
     /// How far apart the two pictures are on the five lines around the one made.
     apart: [Vec<u8>; 5],
     /// Movement, on its way and done.
     moved: [Vec<u8>; 2],
-    tallies: Vec<Tally>,
 }
+
+/// The luma samples worth a thread: far more work than starting one.
+const SHARE: usize = 1 << 19;
 
 /// A plane whose lines go on above and below it: mirrored, so that each field's stay its own.
 #[derive(Debug, Clone, Copy)]
@@ -117,15 +128,20 @@ impl<'a, S> Mirrored<'a, S> {
 impl Deinterlacer {
     /// One for pictures that `limits` allow.
     pub fn new(limits: &Limits) -> Self {
-        Self::at(simd::level(), limits)
+        Self::threaded(Threads::ONE, limits)
     }
 
-    fn at(level: Level, limits: &Limits) -> Self {
+    /// The same, sharing each picture among `threads`, or among fewer where it's small. Every count
+    /// makes the same pictures.
+    pub fn threaded(threads: Threads, limits: &Limits) -> Self {
+        Self::at(simd::level(), threads, limits)
+    }
+
+    fn at(level: Level, threads: Threads, limits: &Limits) -> Self {
         Self {
             level,
             limits: *limits,
-            apart: Default::default(),
-            moved: Default::default(),
+            hands: vec![Hand::default(); threads.get()],
             tallies: Vec::new(),
         }
     }
@@ -149,12 +165,12 @@ impl Deinterlacer {
         match shape.depth {
             8 => {
                 let job = Job::new(shape.size, (now, first), near);
-                Ok(self.whole(&job, now, |out| out, out))
+                self.whole(&job, now, |out| out, out)
             }
             10 => {
                 let samples = |bytes| <[u8]>::as_chunks::<2>(bytes).0;
                 let job = Job::new(shape.size, (samples(now), first), near.map(samples));
-                Ok(self.whole(&job, now, |out| out.as_chunks_mut::<2>().0, out))
+                self.whole(&job, now, |out| out.as_chunks_mut::<2>().0, out)
             }
             _ => Err(Error::Unsupported {
                 at: 0,
@@ -170,7 +186,7 @@ impl Deinterlacer {
         now: &[u8],
         samples: impl FnOnce(&mut [u8]) -> &mut [S],
         out: &mut Vec<u8>,
-    ) -> bool {
+    ) -> Result<bool, Error> {
         let missing = job.missing;
         let [luma, _] = job.planes;
         let belongs = if luma.0.high < 2 {
@@ -179,43 +195,76 @@ impl Deinterlacer {
             film::belongs(self.level, luma, missing, &mut self.tallies)
         };
         if belongs == Belongs::After {
-            return false;
+            return Ok(false);
         }
-        out.clear();
-        out.extend_from_slice(now);
-        let mut left = samples(out);
-        for (plane, weights, step) in [(job.planes[0], &LUMA, 1), (job.planes[1], &CHROMA, 2)] {
-            let (now, near) = plane;
-            let Some((own, rest)) = left.split_at_mut_checked(now.wide * now.high) else {
-                break;
-            };
-            left = rest;
-            let lines = own.chunks_exact_mut(now.wide.max(1)).enumerate();
-            let lines = lines.skip(missing).step_by(2);
-            match (belongs, near) {
-                // One line of chroma is of both fields.
-                _ if now.high < 2 => {}
-                (Belongs::Before, Near::Before(before)) => {
-                    lines.for_each(|(y, line)| line.copy_from_slice(before.line(y as isize)));
+        // Every sample of it is written below, so what it held before doesn't matter.
+        out.resize(now.len(), 0);
+        let Self { level, hands, .. } = self;
+        let [(luma, _), (chroma, _)] = job.planes;
+        let (own, rest) = samples(out).split_at_mut(luma.wide * luma.high);
+        let sharing = (luma.wide * luma.high / SHARE).clamp(1, hands.len());
+        // Whole pairs of lines each, one of either field, so that each share's start with the same.
+        let band = luma.high.div_ceil(2 * sharing) * 2;
+        let chroma_band = chroma.high.div_ceil(2 * sharing) * 2;
+        let bands = own.chunks_mut((luma.wide * band).max(1));
+        let chroma_bands = rest.chunks_mut((chroma.wide * chroma_band).max(1));
+        // A small picture's chroma may have fewer bands.
+        let chroma_bands = chroma_bands
+            .map(Some)
+            .chain(std::iter::repeat_with(|| None));
+        let shares = hands.iter_mut().zip(bands.zip(chroma_bands)).enumerate();
+        let shares = shares.map(|(n, (hand, bands))| (n, hand, bands)).collect();
+        share::among(shares, |(n, hand, (own, chroma_own)): Share<'_, S>| {
+            let parts = [
+                Some((own, n * band, &LUMA, 1)),
+                chroma_own.map(|own| (own, n * chroma_band, &CHROMA, 2)),
+            ];
+            for (&(now, near), part) in job.planes.iter().zip(parts) {
+                let Some((own, from, weights, step)) = part else {
+                    continue;
+                };
+                let lines = own.chunks_exact_mut(now.wide.max(1)).enumerate();
+                let lines = lines.map(|(y, line)| (from + y, line));
+                // The field's own lines as they are, while they are at hand, and the missing ones.
+                let lines = lines.filter_map(|(y, line)| {
+                    if y % 2 == missing {
+                        return Some((y, line));
+                    }
+                    line.copy_from_slice(now.line(y as isize));
+                    None
+                });
+                match (belongs, near) {
+                    // One line of chroma is of both fields.
+                    _ if now.high < 2 => {
+                        lines.for_each(|(y, line)| line.copy_from_slice(now.line(y as isize)));
+                    }
+                    (Belongs::Before, Near::Before(before)) => {
+                        lines.for_each(|(y, line)| line.copy_from_slice(before.line(y as isize)));
+                    }
+                    _ => hand.lines(*level, (now, near), (weights, step), lines),
                 }
-                _ => self.lines((now, near), (weights, step), lines),
             }
-        }
-        true
+        })?;
+        Ok(true)
     }
+}
 
+/// A thread's part of a picture: its number, what it writes to on the way, and its lines of luma
+/// and chroma.
+type Share<'a, S> = (usize, &'a mut Hand, (&'a mut [S], Option<&'a mut [S]>));
+
+impl Hand {
     /// Makes `lines` of a plane, each given with its place, the one two lines on from the last.
     fn lines<'o, S: Lines + 'o>(
         &mut self,
+        level: Level,
         (now, near): (Mirrored<'_, S>, Near<Mirrored<'_, S>>),
         (weights, step): (&Weights, usize),
         lines: impl Iterator<Item = (usize, &'o mut [S])>,
     ) {
         let Self {
-            level,
             apart,
             moved: [raw, moved],
-            ..
         } = self;
         for room in apart.iter_mut().chain([&mut *raw]) {
             room.clear();
@@ -233,11 +282,11 @@ impl Deinterlacer {
                 let new = (y + 3 - from) as usize;
                 apart.rotate_left(new);
                 for (room, y) in apart.iter_mut().skip(5 - new).zip(from..) {
-                    S::differ(*level, now.line(y), other.line(y), room);
+                    S::differ(level, now.line(y), other.line(y), room);
                 }
                 next = Some(y + 3);
                 let apart = apart.each_ref().map(Vec::as_slice);
-                simd::moved(*level, apart, step, raw, moved);
+                simd::moved(level, apart, step, raw, moved);
             }
             // The first picture's other field is as far from its moment as one before it would be.
             let before = match near {
@@ -249,7 +298,7 @@ impl Deinterlacer {
                 before: [y - 2, y, y + 2].map(|y| before.line(y)),
                 after: [y - 2, y, y + 2].map(|y| now.line(y)),
             };
-            S::line(*level, &near, (moved, weights), step, out);
+            S::line(level, &near, (moved, weights), step, out);
         }
     }
 }

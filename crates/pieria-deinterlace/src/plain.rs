@@ -6,7 +6,7 @@ use std::ops::Range;
 use crate::weights::{Weights, class};
 
 /// A sample as a picture's planes hold it.
-pub(crate) trait Sample: Copy + Default {
+pub(crate) trait Sample: Copy + Default + Send + Sync {
     /// The bits below those of 8: movement is counted in steps of 8 bits.
     const FINER: u32;
     /// The largest value.
