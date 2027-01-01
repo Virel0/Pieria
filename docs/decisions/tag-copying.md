@@ -51,7 +51,7 @@ probe's report gives them too.
   names the APE tag leaves out. ffmpeg drops the APE tag there.
 - **Text with no character set** (`INFO`, `bext`, AIFF, ID3v1) is UTF-8 where it can be, a character cut
   off by a field's end left out, else Windows-1252, what Windows' taggers write. ffmpeg passes the
-  bytes on, which no player shows right. Old AIFF files in Mac Roman get some letters wrong.
+  bytes on, which no player shows right. Old AIFF files in Apple's own early character set get some letters wrong.
 - **Numbered genres** have their names up to 191, in ID3v2 tags too.
 - **An empty text** isn't written in an M4A file, as in ffmpeg's: a player would show it in place of
   the file's name.
