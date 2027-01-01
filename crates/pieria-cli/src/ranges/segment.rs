@@ -28,6 +28,17 @@ pub(super) fn run(
     )
 }
 
+/// One bounded look at the source, which holds its own pages and counts every byte.
+pub(super) fn check(options: &pieria_check::Options) -> Result<(), Failure> {
+    with_source(
+        io::stdin(),
+        io::stdout(),
+        None,
+        |source| pieria_check::check(source, options, &Limits::default()).map_err(failure),
+        |out, report| serde_json::to_writer(out, &report).map_err(io::Error::from),
+    )
+}
+
 /// The host can opt into larger pages for a complete, authorized source.
 pub(crate) enum ReadWindow {
     Video,

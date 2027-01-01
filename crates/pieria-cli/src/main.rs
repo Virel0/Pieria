@@ -9,6 +9,8 @@
 //! report's streams, or the first video stream. `probe-source`, `keyframes-source`,
 //! `segment-source`, `init-source`, `fragment-source`, `transcode-source` and `subtitles-source` ask the host
 //! for the bytes they need over standard input and output (see [`ranges`]).
+//! `pieria check FILE` and `check-source` look at a file once, within limits on bytes and time, and
+//! say what its tracks hold (see [`check`]).
 //! `book-source` also checks the tag area before returning a report through these pipes.
 //! `pieria packets FILE [STREAM] [--intervals SPEC]` prints one stream's packets within stretches of
 //! time (see [`packets`]). `pieria remux FILE DIR ...` copies a video and
@@ -86,6 +88,7 @@
 mod aac;
 mod audio_check;
 mod black_frames;
+mod check;
 mod convert;
 mod cut;
 mod decode;
@@ -130,6 +133,8 @@ const USAGE: &str = "usage: pieria probe FILE
        pieria identify FILE [--full]
        pieria keyframes FILE [STREAM]
        pieria packets FILE [STREAM] [--intervals START%END,...]
+       pieria check [--max-bytes N] [--max-ms N] FILE
+       pieria check-source [--max-bytes N] [--max-ms N]
        pieria probe-source
        pieria book-source
        pieria keyframes-source [STREAM]
@@ -305,6 +310,8 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
                 remux::segment::parse(command, rest).ok_or(Failure::new(2, USAGE.trim_end()))?;
             ranges::run(ranges::Job::Segment(request))
         }
+        [command, rest @ ..] if command == "check" => check::run(rest),
+        [command, rest @ ..] if command == "check-source" => check::host(rest),
         [command] if command == "book-source" => ranges::run(ranges::Job::Book),
         [command] if command == "probe-source" => ranges::run(ranges::Job::Probe),
         [command] if command == "keyframes-source" => ranges::run(ranges::Job::Keyframes(None)),
