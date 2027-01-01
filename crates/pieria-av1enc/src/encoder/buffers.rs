@@ -99,6 +99,18 @@ impl Encoder {
         Ok(Source { planes, sizes, max })
     }
 
+    /// Refuses a `picture` whose planes aren't of the settings' sizes or hold a sample past
+    /// their depth.
+    pub(crate) fn check(&self, picture: &Picture<'_>) -> Result<(), Error> {
+        let Source { planes, max, .. } = self.source(picture)?;
+        // A sample past the depth sets a bit that none within it has.
+        let all = |plane: &[u16]| plane.iter().fold(0, |all, &s| all | s);
+        match planes.iter().all(|plane| all(plane) <= max) {
+            true => Ok(()),
+            false => Err(INVALID),
+        }
+    }
+
     /// Keeps the buffers of `frame`, which is coded or given up, for a later frame.
     pub(super) fn keep_frame(&self, frame: FrameState) {
         let FrameState {

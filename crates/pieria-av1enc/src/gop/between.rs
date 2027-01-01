@@ -109,10 +109,32 @@ impl Gop {
 
     /// Takes the next picture and gives the temporal units that are ready, in order, each
     /// showing one picture: none while a group fills, several once it is coded.
+    ///
+    /// A picture of another size, or with a sample past the depth, is refused and changes
+    /// nothing. After any other error, here or in [`Gop::flush`], the pictures whose units
+    /// weren't given yet are lost, and the next one starts the sequence anew as a key frame.
     pub fn push(&mut self, picture: &Picture<'_>) -> Result<Vec<Encoded>, Error> {
         if !self.encoder.ordered {
             return Ok(vec![self.encode(picture)?]);
         }
+        self.encoder.check(picture)?;
+        let pushed = self.take(picture);
+        self.sound(pushed)
+    }
+
+    /// `made`, what coding gave; after an error nothing waits and a key frame is next, as
+    /// the frames to predict from may be half replaced.
+    fn sound<T>(&mut self, made: Result<T, Error>) -> Result<T, Error> {
+        if made.is_err() {
+            self.between.held.clear();
+            self.between.late = None;
+            self.start_group();
+        }
+        made
+    }
+
+    /// [`Gop::push`] for a picture that passed its checks.
+    fn take(&mut self, picture: &Picture<'_>) -> Result<Vec<Encoded>, Error> {
         let held = self.between.held.len() as u32;
         if !self.fresh || self.since_key.saturating_add(held) >= self.key_interval {
             let mut out = self.flush()?;
@@ -147,6 +169,12 @@ impl Gop {
 
     /// Codes the pictures still waiting, in smaller groups, and gives their temporal units.
     pub fn flush(&mut self) -> Result<Vec<Encoded>, Error> {
+        let flushed = self.code_held();
+        self.sound(flushed)
+    }
+
+    /// [`Gop::flush`], but for what an error leaves behind.
+    fn code_held(&mut self) -> Result<Vec<Encoded>, Error> {
         let mut out = Vec::new();
         while !self.between.held.is_empty() {
             let left = self.between.held.len();
