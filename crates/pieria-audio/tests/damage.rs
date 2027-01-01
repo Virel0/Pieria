@@ -45,3 +45,27 @@ fn a_frame_that_reads_past_its_own_end_doesnt_end_the_stream() {
         }
     }
 }
+
+#[test]
+fn each_run_of_frames_that_dont_decode_is_one_break() {
+    let clean = include_bytes!("files/ac3.ac3");
+    let frame = pieria_headers::ac3::parse_syncframe(clean).unwrap().size();
+    let breaks = |frames: &[usize]| {
+        let mut data = clean.to_vec();
+        for n in frames {
+            // The header is kept, so that the frame is found and its checksum fails.
+            data[n * frame + 40..n * frame + 60].fill(0xA5);
+        }
+        each_block(data.as_slice(), None, &Limits::default(), |_, _| {
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap()
+        .breaks
+    };
+    assert_eq!(breaks(&[]), 0);
+    assert_eq!(breaks(&[3]), 1);
+    assert_eq!(breaks(&[3, 4]), 1, "one run");
+    assert_eq!(breaks(&[3, 5]), 2);
+    // Before the first that decodes, it may be where the decoder started.
+    assert_eq!(breaks(&[0, 1]), 0);
+}

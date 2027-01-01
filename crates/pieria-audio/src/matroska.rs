@@ -40,9 +40,10 @@ pub(crate) fn decode<S: Source + Sync + ?Sized>(
     let (mut frames, rate) = frames(track, codec, limits)?;
     let (skip, unheard) = delays(source, &mkv, track, (codec, rate), limits)?;
     let scale = mkv.info.timestamp_scale;
-    let from = match seek.read_from_ns() {
-        Some(ns) => cluster_before(source, &mkv, number, ns / scale.max(1), limits)?,
-        None => None,
+    let from = match (seek.cluster, seek.read_from_ns()) {
+        (Some(at), _) => Some(at),
+        (None, Some(ns)) => cluster_before(source, &mkv, number, ns / scale.max(1), limits)?,
+        (None, None) => None,
     };
     frames.seek_dts(from.is_some());
     // Read from a cluster midway, the codec's delay is behind: the blocks' times place them.

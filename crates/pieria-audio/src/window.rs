@@ -5,13 +5,12 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::sync::atomic::AtomicU64;
 
 use pieria_core::{Error, Limits, Source, Threads};
 use pieria_pcm::Audio;
 use pieria_probe::Codec;
 
-use crate::sink::{Sink, Timed};
+use crate::sink::{Harm, Sink, Timed};
 use crate::{Decoded, decode};
 
 /// How long before the time asked for a seek starts reading, so the decoder has settled (a
@@ -27,8 +26,10 @@ pub(crate) struct Seek<'a> {
     told: Option<&'a Cell<i64>>,
     /// Where the place each block's own time gives it is told.
     timed: Option<&'a Cell<Option<Timed>>>,
-    /// Where frames handed out with part of their audio damaged are counted.
-    damaged: Option<&'a AtomicU64>,
+    /// Where damage is counted.
+    harm: Option<&'a Harm>,
+    /// Where the Matroska cluster to start at does in the file, in place of a time.
+    pub(crate) cluster: Option<u64>,
 }
 
 impl<'a> Seek<'a> {
@@ -52,8 +53,8 @@ impl<'a> Seek<'a> {
         if let Some(timed) = self.timed {
             sink.tell_timed(timed);
         }
-        if let Some(damaged) = self.damaged {
-            sink.count_damage(damaged);
+        if let Some(harm) = self.harm {
+            sink.count_damage(harm);
         }
     }
 
@@ -62,13 +63,13 @@ impl<'a> Seek<'a> {
         self.timed.is_some()
     }
 
-    /// This seek, counting frames handed out with part of their audio damaged in `damaged`.
-    pub(crate) fn counting<'b>(self, damaged: &'b AtomicU64) -> Seek<'b>
+    /// This seek, counting damage in `harm`.
+    pub(crate) fn counting<'b>(self, harm: &'b Harm) -> Seek<'b>
     where
         'a: 'b,
     {
         Seek {
-            damaged: Some(damaged),
+            harm: Some(harm),
             ..self
         }
     }
@@ -119,6 +120,39 @@ pub fn each_block_from<S: Source + Sync + ?Sized>(
         Threads::ONE,
         &seek,
         &mut found,
+        &mut each,
+    )
+}
+
+/// Decodes audio stream `stream` of the Matroska file in `source` as [`each_block_from`] does, from
+/// the cluster that starts at byte `cluster` of the file, as a cue or
+/// `pieria_mkv::cluster_after` gives it: for places the file has no cue for, and for a caller
+/// that chose the cue itself. Its first blocks may not have settled, as after any seek. Refused
+/// for other containers.
+pub fn each_block_at_cluster<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: usize,
+    limits: &Limits,
+    cluster: u64,
+    mut each: impl FnMut(&Audio<'_>, &[u32], i64) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
+    let told = Cell::new(0);
+    let seek = Seek {
+        cluster: Some(cluster),
+        ..Seek::telling(0, &told)
+    };
+    let (chosen, _) = crate::choose(source, Some(stream), limits)?;
+    if !chosen.has_clusters() {
+        return Err(crate::unsupported("clusters in a file that isn't Matroska"));
+    }
+    let mut each = |audio: &Audio<'_>, speakers: &[u32]| each(audio, speakers, told.get());
+    decode(
+        source,
+        Some(stream),
+        limits,
+        Threads::ONE,
+        &seek,
+        &mut |_| {},
         &mut each,
     )
 }
