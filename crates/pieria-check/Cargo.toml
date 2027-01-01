@@ -1,0 +1,28 @@
+[package]
+name = "pieria-check"
+description = "One bounded look at a media file through ranged reads: its tracks, whether they hold sound and lines, and what it couldn't tell."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+pieria-audio = { path = "../pieria-audio" }
+pieria-core = { path = "../pieria-core" }
+pieria-mkv = { path = "../pieria-mkv" }
+pieria-mp4 = { path = "../pieria-mp4" }
+pieria-probe = { path = "../pieria-probe" }
+pieria-resample = { path = "../pieria-resample" }
+pieria-subs = { path = "../pieria-subs" }
+pieria-ts = { path = "../pieria-ts" }
+pieria-vorbis = { path = "../pieria-vorbis" }
+serde = { version = "=1.0.230", features = ["derive"], optional = true }
+
+[features]
+# Serialize on the report's types, for the command line's JSON.
+serde = ["dep:serde", "pieria-probe/serde"]
+
+[lints]
+workspace = true

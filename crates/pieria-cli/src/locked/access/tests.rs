@@ -37,6 +37,8 @@ fn commands_that_describe_a_file_are_given_it_alone() {
         "keyframes in",
         "keyframes in 1",
         "packets in 0 --intervals 1%2",
+        "check in",
+        "check --max-ms 5 in",
     ] {
         let expected = Access {
             once: true,
