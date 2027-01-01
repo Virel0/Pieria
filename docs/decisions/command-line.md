@@ -126,6 +126,11 @@ H.264, H.265 and AV1 on the processor (`h264-cpu-path.md`, `hevc-cpu-path.md`,
 worth listening to in a file's sound: brief mutes, sudden steps, short loops, sustained peaks,
 and gaps or overlaps in the timeline (`audio-check.md`).
 
+`pieria check [--max-bytes N] [--max-ms N] FILE` samples a file within those limits and prints one
+line of JSON: its tracks, which are silent, damaged, the same as another or cut off at a lossy
+source's frequency, whether subtitles hold dialogue, and what it couldn't tell. `pieria check-source`
+does it through a host's ranged reads (`check-source.md`).
+
 `pieria identify FILE [--full]` prints what a file really is and whether that fits its name, for
 any file that can be read (`identify.md`).
 
