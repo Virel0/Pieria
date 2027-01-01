@@ -1,5 +1,5 @@
 //! Reads the tags of the music files `tests/files/make.sh` made, and checks them against what
-//! ffprobe read of the same files (`tags-ffprobe.txt`).
+//! ffprobe read of the same files (`tags-ffprobe.txt`, `tags-chunks-ffprobe.txt`).
 
 #![allow(
     clippy::unwrap_used,
@@ -29,9 +29,9 @@ fn path(name: &str) -> PathBuf {
         .join(name)
 }
 
-/// ffprobe's tags for each heading of `tags-ffprobe.txt`, names in lower case.
-fn reference() -> BTreeMap<String, BTreeMap<String, String>> {
-    let text = std::fs::read_to_string(path("tags-ffprobe.txt")).unwrap();
+/// ffprobe's tags for each heading of `file`, names in lower case.
+fn reference(file: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(path(file)).unwrap();
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut heading = String::new();
     for line in text.lines() {
@@ -61,7 +61,7 @@ fn read(name: &str) -> BTreeMap<String, String> {
 
 #[test]
 fn reads_what_ffprobe_reads() {
-    let reference = reference();
+    let reference = reference("tags-ffprobe.txt");
     for name in [
         "tags.flac",
         "tags-taggers.flac",
@@ -71,6 +71,27 @@ fn reads_what_ffprobe_reads() {
         "tags.opus",
     ] {
         assert_eq!(read(name), reference[name], "{name}");
+    }
+}
+
+#[test]
+fn reads_what_ffprobe_reads_of_wav_aiff_and_wavpack_files() {
+    let reference = reference("tags-chunks-ffprobe.txt");
+    for name in [
+        "tags.wav",
+        "tags-rf64.wav",
+        "tags-id3.wav",
+        "tags.aiff",
+        "tags-id3.aiff",
+        "tags.wv",
+        "tags-id3v1.wv",
+    ] {
+        assert!(reference[name].len() >= 3, "{name}");
+        assert_eq!(read(name), reference[name], "{name}");
+        // The probe's report gives the same.
+        let file = std::fs::File::open(path(name)).unwrap();
+        let report = pieria_probe::probe(&file, &Limits::default()).unwrap();
+        assert_eq!(report.tags, reference[name], "{name}");
     }
 }
 
