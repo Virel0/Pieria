@@ -43,21 +43,21 @@ impl Wanted {
 
     /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
     /// depth or matrix, tone mapping, and subtitles; but no other colours at 10 bits, and of Dolby
-    /// Vision profile 5 only what is tone-mapped.
+    /// Vision profile 5 what is tone-mapped or stays HDR10 as it is.
     pub(crate) fn on_processor(&self) -> bool {
         if self.depth == Some(10) && (self.tonemap.is_some() || self.matrix.is_some()) {
             return false;
         }
         #[cfg(feature = "dolby-vision-5")]
         if self.dolby_vision {
-            return self.tonemap.is_some();
+            return self.tonemap.is_some() || (self.depth, self.matrix) == (Some(10), None);
         }
         true
     }
 
     /// Whether pictures decoded on the processor are processed there though a GPU could too:
     /// without tone mapping, as the rest takes it less than handing them to a GPU and back, and for
-    /// Dolby Vision profile 5, whose pass takes a GPU's own decoder.
+    /// Dolby Vision profile 5 where all else is the processor's work.
     pub(crate) fn stays(&self) -> bool {
         #[cfg(feature = "dolby-vision-5")]
         if self.dolby_vision {
@@ -120,7 +120,7 @@ impl Wanted {
 /// What Dolby Vision profile 5's pass puts out: BT.2020's primaries and non-constant-luminance
 /// matrix, PQ, narrow range.
 #[cfg(feature = "dolby-vision-5")]
-const PROFILE_5_OUT: Described = Described {
+pub(crate) const PROFILE_5_OUT: Described = Described {
     primaries: 9,
     transfer: 16,
     matrix: 9,

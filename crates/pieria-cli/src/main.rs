@@ -126,6 +126,14 @@ use std::process::ExitCode;
 
 use pieria_core::{Error, Limits};
 
+/// What `--version` adds to the number where the build has the feature, as semantic versioning writes
+/// what a build is: a host can tell before it asks for `--dolby-vision 5`.
+const BUILT_WITH: &str = if cfg!(feature = "dolby-vision-5") {
+    "+dolby-vision-5"
+} else {
+    ""
+};
+
 const USAGE: &str = "usage: pieria probe FILE
        pieria identify FILE [--full]
        pieria keyframes FILE [STREAM]
@@ -364,7 +372,7 @@ fn run(args: &[OsString]) -> Result<(), Failure> {
         [command] if command == "lock" => print_json(&locked::report()),
         [command] if command == "licences" => write_out(|out| licences(out)),
         [flag] if flag == "--version" => {
-            write_out(|out| writeln!(out, "pieria {}", env!("CARGO_PKG_VERSION")))
+            write_out(|out| writeln!(out, "pieria {}{BUILT_WITH}", env!("CARGO_PKG_VERSION")))
         }
         [flag] if flag == "--help" || flag == "-h" => {
             write_out(|out| out.write_all(USAGE.as_bytes()))

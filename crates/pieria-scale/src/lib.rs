@@ -15,6 +15,7 @@
 #![deny(unsafe_code)]
 
 mod colour;
+mod hdr;
 mod plain;
 mod plane;
 mod share;
@@ -61,13 +62,13 @@ pub enum Filter {
 pub struct Settings {
     /// The width and height of the pictures given, in luma samples.
     pub input: [u32; 2],
-    /// Those of the pictures to put out, at 8 bits a sample.
+    /// Those of the pictures to put out, at 8 bits a sample, or 10 for [`Colour::Hdr10`].
     pub output: [u32; 2],
     /// The bits a sample has in the pictures given: 8 (NV12), or 10 or 12 in the high
     /// bits of 16 (P010, P012).
     pub depth: u8,
-    /// Whether samples use the full range of their values, in both; but tone-mapped pictures come
-    /// out in the narrow range.
+    /// Whether samples use the full range of their values, in both; but tone-mapped pictures and
+    /// HDR10's come out in the narrow range.
     pub full_range: bool,
     /// How far right of and below the first luma sample of a block its chroma sample sits, in
     /// luma samples, in the pictures given and in those to put out.
@@ -218,13 +219,18 @@ impl Scaler {
             });
         }
         let bytes = if settings.depth > 8 { 2 } else { 1 };
+        let put_out = if settings.colour == Colour::Hdr10 {
+            2
+        } else {
+            1
+        };
         let samples = |[w, h]: [u32; 2]| {
             let [w, h, cw, ch] = [w, h, w.div_ceil(2), h.div_ceil(2)].map(u64::from);
             w * h + 2 * cw * ch
         };
         let sizes = [
             limits.allocation(samples(input) * bytes as u64, 0)?,
-            limits.allocation(samples(output), 0)?,
+            limits.allocation(samples(output) * put_out, 0)?,
         ];
         Ok(Self {
             way: match Coloured::new(settings, threads.get()) {
@@ -242,7 +248,7 @@ impl Scaler {
     }
 
     /// Has the pictures from here on taken as `coding` says and not as Y'CbCr: PQ ones that are
-    /// tone-mapped.
+    /// tone-mapped, or become HDR10's, which are refused until it is said.
     pub fn code(&mut self, coding: &Coding) -> Result<(), Error> {
         match &mut self.way {
             Way::Coloured(coloured) => coloured.code(coding, self.depth),

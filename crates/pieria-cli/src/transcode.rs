@@ -352,8 +352,11 @@ fn run_threads(
     let encoding_on = encoding.0.settled;
     let run = |decoder: &mut Decoder<'_>| {
         let auto = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
-        let beside = matches!(process_on, Some(cpu::Place::Vaapi(_)));
-        let vaapi = auto && (beside || decoder.api() == "vaapi");
+        let vaapi = match process_on {
+            Some(place) => matches!(place, cpu::Place::Vaapi(_)),
+            None => decoder.api() == "vaapi",
+        };
+        let vaapi = auto && vaapi;
         lending.set(lending.get() && (vaapi || kept.is_some()));
         let to = (plan, Lends::by((lending, kept)));
         let result = decode_and_encode(o, to, (input, processing), decoder, (encoding, sound));
@@ -366,7 +369,7 @@ fn run_threads(
     let vulkan = OnceCell::new();
     let ran = if process_on.is_some() || api == Api::Cpu {
         let host = process_on.map(|on| (&vulkan, on));
-        cpu::with_decoder_at(input.codec, (None, &limits), host, run)
+        with_host(o, (api, input.codec), host, run)
     } else if (input.codec, api) == (Codec::Mpeg2, Api::Vaapi) {
         let node = setup::node_beside(o, encoding_on).flatten();
         vaapi::with_decoder((input.codec, node), &limits, run)

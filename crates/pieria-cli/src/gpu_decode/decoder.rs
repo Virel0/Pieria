@@ -255,8 +255,8 @@ impl<'a> Decoder<'a> {
     }
 
     /// Has Vulkan Video's H.265 decoder turn each picture from Dolby Vision profile 5 into
-    /// HDR10 with the RPU `reshaping` gives, or the processor take it as that says where it
-    /// processes its pictures itself; the others refuse.
+    /// HDR10 with the RPU `reshaping` gives, and so what processes another decoder's pictures
+    /// ([`Hosted`]); the others refuse.
     #[cfg(feature = "dolby-vision-5")]
     pub(crate) fn set_reshaping(
         &mut self,
@@ -273,7 +273,7 @@ impl<'a> Decoder<'a> {
     }
 
     /// Whether the decoder tells what it was given for Dolby Vision profile 5 of the pictures that
-    /// won't be put out: the processor's doesn't.
+    /// won't be put out: Vulkan Video's alone does.
     #[cfg(feature = "dolby-vision-5")]
     pub(super) fn tells_unshown(&self) -> bool {
         !matches!(self, Self::Hosted(_))

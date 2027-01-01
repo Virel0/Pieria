@@ -104,7 +104,7 @@ impl Scaling<'_> {
                 if settings.output.bit_depth > 8 && !encoded_here {
                     return Err(refused());
                 }
-                let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
+                let scaler = scaler_for(&mut self.scaler, settings, scaler, &self.limits)?;
                 if scaler.set_planes(planes) {
                     chroma = Chroma::Planes;
                 }
@@ -159,8 +159,8 @@ impl Scaling<'_> {
 
     /// Makes the picture where `frame` is a base layer of Dolby Vision profile 5, and says whether
     /// it is; `settings` are those of the HDR10 its pass on a GPU makes of it, which must be
-    /// tone-mapped. It's composed at its own size, and its colours are converted after scaling,
-    /// straight to light.
+    /// tone-mapped or stay as it is at 10 bits. It's composed at its own size, and its colours are
+    /// converted after scaling, straight to light.
     #[cfg(feature = "dolby-vision-5")]
     fn reshaped(&mut self, (frame, held): Given<'_>, settings: &Settings) -> Result<bool, Stopped> {
         let Some(reshaping) = self.reshaping.as_mut() else {
@@ -169,9 +169,15 @@ impl Scaling<'_> {
         let step = reshaping.step(frame.tag).map_err(failure)?;
         let quick = pieria_dolby_vision::Quick::new(&step.composer);
         let [given, composed] = quick.depths();
-        let tone_mapped = matches!(settings.colour, Colour::ToneMap { .. });
-        if (given, settings.input.bit_depth) != (10, 10) || !tone_mapped {
-            let why = "Dolby Vision profile 5 on the processor is of 10 bits and is tone-mapped";
+        let put_out = match settings.colour {
+            Colour::ToneMap { .. } => 8,
+            Colour::Keep => 10,
+            Colour::Matrix { .. } => 0,
+        };
+        let depths = (given, settings.input.bit_depth, settings.output.bit_depth);
+        if depths != (10, 10, put_out) {
+            let why = "Dolby Vision profile 5 on the processor is of 10 bits, and is tone-mapped to 8 \
+                       or put out as HDR10 at 10";
             return Err(failure(DecodeError::Unsupported(why.to_owned())).into());
         }
         let threads = Threads::default();
@@ -188,7 +194,7 @@ impl Scaling<'_> {
             .map_err(crate::failure)?;
         let mut settings = *settings;
         settings.input.bit_depth = composed;
-        let scaler = scaler_for(&mut self.scaler, &settings, &self.limits)?;
+        let scaler = scaler_for(&mut self.scaler, &settings, composed_scaler, &self.limits)?;
         let parts = step.conversion.parts();
         let coding = pieria_scale::Coding {
             zeros: parts.offset.map(|o| o * parts.scale),
@@ -207,6 +213,7 @@ impl Scaling<'_> {
 fn scaler_for<'s>(
     held: &'s mut Option<(Scaler, Settings)>,
     settings: &Settings,
+    scaler: fn(&Settings, &Limits) -> Result<Scaler, Stopped>,
     limits: &Limits,
 ) -> Result<&'s mut Scaler, Stopped> {
     let made = match held.take() {
@@ -228,6 +235,43 @@ fn refused() -> Stopped {
 /// started beside them cost time there.
 fn scaling_alone(processors: usize) -> Threads {
     Threads::new((processors / 4).clamp(1, Threads::DEFAULT_MAX))
+}
+
+/// The scaler that does what `settings` say of the HDR10 that pictures of Dolby Vision profile 5
+/// become, given them composed. Where their size stays, chroma lies between its samples as the pass
+/// on a GPU has it, on straight lines.
+#[cfg(feature = "dolby-vision-5")]
+fn composed_scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
+    if settings.colour != Colour::Keep {
+        return scaler(settings, limits);
+    }
+    let Settings { input, output, .. } = *settings;
+    let filter = match settings.filter {
+        Filter::Bicubic if input.size != output.size => pieria_scale::Filter::Bicubic,
+        _ => pieria_scale::Filter::Bilinear,
+    };
+    let settings = pieria_scale::Settings {
+        input: input.size,
+        output: output.size,
+        depth: input.bit_depth,
+        full_range: false,
+        siting: [input.siting, output.siting].map(Siting::offset),
+        filter,
+        colour: pieria_scale::Colour::Hdr10,
+    };
+    let limits = &allowed(input.size, limits);
+    let made = Scaler::threaded(&settings, Threads::default(), limits);
+    Ok(made.map_err(crate::failure)?)
+}
+
+/// `limits` with room for a picture of `size`: the decoder was allowed it, so the scaler is.
+fn allowed(size: [u32; 2], limits: &Limits) -> Limits {
+    let [w, h] = size.map(u64::from);
+    let given = 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
+    Limits {
+        max_allocation: limits.max_allocation.max(given),
+        ..*limits
+    }
 }
 
 /// The scaler that does what `settings` say.
@@ -283,13 +327,7 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
             }
         },
     };
-    // The decoder was allowed the picture given, so the scaler is.
-    let [w, h] = input.size.map(u64::from);
-    let given = 2 * (w * h + 2 * w.div_ceil(2) * h.div_ceil(2));
-    let limits = &Limits {
-        max_allocation: limits.max_allocation.max(given),
-        ..*limits
-    };
+    let limits = &allowed(input.size, limits);
     let threads = match colour {
         Colour::Keep => {
             let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);

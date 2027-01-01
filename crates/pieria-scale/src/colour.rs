@@ -4,6 +4,7 @@
 use pieria_core::Error;
 
 use crate::Settings;
+use crate::hdr::Hdr;
 use crate::plain::{ACROSS, Mix};
 use crate::plane::{Plane, Scratch, Source};
 use crate::share::among;
@@ -43,13 +44,17 @@ pub enum Colour {
         /// The SDR display's white, in cd/m2.
         target: f64,
     },
+    /// Pictures coded otherwise than as Y'CbCr ([`crate::Scaler::code`] says how) become HDR10's, whose
+    /// samples have 10 bits, as P010 has them: PQ in the narrow range, with BT.2020's primaries and
+    /// matrix.
+    Hdr10,
 }
 
 impl Colour {
     /// Whether its numbers can be worked with.
     pub(crate) fn usable(&self) -> bool {
         match self {
-            Self::Keep => true,
+            Self::Keep | Self::Hdr10 => true,
             Self::Matrix { from, to } => from.usable() && to.usable(),
             Self::ToneMap {
                 range: [black, white],
@@ -189,6 +194,17 @@ enum Change {
     /// alone.
     Matrix([Mix; 3]),
     ToneMap(Tone),
+    Hdr10(Hdr),
+}
+
+impl Change {
+    /// The bytes of a sample put out.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Matrix(_) | Self::ToneMap(_) => 1,
+            Self::Hdr10(_) => 2,
+        }
+    }
 }
 
 /// The way of pictures whose colours change.
@@ -238,6 +254,7 @@ impl Coloured {
                 let range = [black, white, target];
                 Change::ToneMap(Tone::new([luma, chroma], transfer, range))
             }
+            Colour::Hdr10 => Change::Hdr10(Hdr::new()),
         };
         let wide = settings.output[0] as usize;
         let hand = Hand {
@@ -258,6 +275,7 @@ impl Coloured {
     pub(crate) fn code(&mut self, coding: &Coding, depth: u8) -> Result<(), Error> {
         match &mut self.change {
             Change::ToneMap(tone) => tone.code(coding, largest(depth)),
+            Change::Hdr10(hdr) => hdr.code(coding, largest(depth)),
             Change::Matrix(_) => Err(NOT_CODED),
         }
     }
@@ -270,8 +288,13 @@ impl Coloured {
         out: &mut [u8],
         level: Level,
     ) -> Result<(), Error> {
+        if matches!(&self.change, Change::Hdr10(hdr) if !hdr.told()) {
+            return Err(NOT_CODED);
+        }
+        let bytes = self.change.bytes();
         let [wide, high] = self.luma[0].output();
         let [wide_chroma, high_chroma] = self.chroma[1].output();
+        let [wide, wide_chroma] = [wide, wide_chroma].map(|samples| samples * bytes);
         let (luma, chroma) = out.split_at_mut(wide * high);
         let mut hands = std::mem::take(&mut self.hands);
         let share = high_chroma.div_ceil(hands.len());
@@ -320,15 +343,17 @@ impl Coloured {
             }
         };
         let [of_luma, of_chroma] = &self.chroma;
-        for (y, out) in (luma_from..).zip(luma_out.chunks_exact_mut(wide)) {
+        let bytes = self.change.bytes();
+        for (y, out) in (luma_from..).zip(luma_out.chunks_exact_mut(wide * bytes)) {
             fill(rows, y, [Some(at_luma), Some(of_luma)]);
             let rows = rows.each_ref().map(Vec::as_slice);
             match &self.change {
                 Change::Matrix([to_y, _, _]) => simd::mix(level, rows, to_y, out),
                 Change::ToneMap(tone) => tone.row(level, rows, false, [out, &mut []]),
+                Change::Hdr10(hdr) => hdr.row(rows, false, out),
             }
         }
-        for (y, out) in (chroma_from..).zip(chroma_out.chunks_exact_mut(2 * cb.len())) {
+        for (y, out) in (chroma_from..).zip(chroma_out.chunks_exact_mut(2 * cb.len() * bytes)) {
             match &self.change {
                 Change::Matrix([_, to_cb, to_cr]) => {
                     fill(rows, y, [None, Some(of_chroma)]);
@@ -340,6 +365,11 @@ impl Coloured {
                     fill(rows, y, [Some(at_chroma), Some(of_chroma)]);
                     let rows = rows.each_ref().map(Vec::as_slice);
                     tone.row(level, rows, true, [cb, cr]);
+                }
+                Change::Hdr10(hdr) => {
+                    fill(rows, y, [Some(at_chroma), Some(of_chroma)]);
+                    hdr.row(rows.each_ref().map(Vec::as_slice), true, out);
+                    continue;
                 }
             }
             let (pairs, _) = out.as_chunks_mut::<2>();

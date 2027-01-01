@@ -54,6 +54,16 @@ fn described(
         codes => codes,
     });
     let said = Said::read(input);
+    // Profile 5's pass puts chroma there too, whatever the base layer says of its own.
+    #[cfg(feature = "dolby-vision-5")]
+    let said = Said {
+        siting: if processing.dolby_vision {
+            0
+        } else {
+            said.siting
+        },
+        ..said
+    };
     let mut described = Described {
         colour: codes,
         full_range,
@@ -67,6 +77,11 @@ fn described(
         let content = said.light.content.or(contained.content);
         described.content_light = content.map(|c| [c.max_cll, c.max_fall]);
     }
+    #[cfg(feature = "dolby-vision-5")]
+    if processing.dolby_vision && processing.tonemap.is_none() {
+        let display = said.display.and_then(super::profile_5::mastering);
+        described.mastering = described.mastering.or(display);
+    }
     described
 }
 
@@ -76,6 +91,9 @@ struct Said {
     /// H.273's chroma sample location type.
     siting: u8,
     light: HdrLight,
+    /// The display its first Dolby Vision RPU says it was mastered on.
+    #[cfg(feature = "dolby-vision-5")]
+    display: Option<pieria_dolby_vision::Mastering>,
 }
 
 impl Said {
@@ -96,6 +114,10 @@ impl Said {
             let light = light(input.codec, unit);
             said.light.mastering = said.light.mastering.or(light.mastering);
             said.light.content = said.light.content.or(light.content);
+            #[cfg(feature = "dolby-vision-5")]
+            if input.codec == Codec::H265 && said.display.is_none() {
+                said.display = super::profile_5::display(unit);
+            }
         };
         elementary.config().iter().for_each(|unit| take(unit));
         let mut packets = 0;

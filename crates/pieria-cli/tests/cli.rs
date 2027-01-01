@@ -192,6 +192,18 @@ fn says_by_its_status_why_it_couldnt_describe_a_file() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A host tells from the version whether the build converts Dolby Vision profile 5.
+#[test]
+fn the_version_says_whether_profile_5_is_built_in() {
+    let version = String::from_utf8(pieria(&["--version".as_ref()]).stdout).unwrap();
+    let built_with = match cfg!(feature = "dolby-vision-5") {
+        true => "+dolby-vision-5",
+        false => "",
+    };
+    let number = env!("CARGO_PKG_VERSION");
+    assert_eq!(version, format!("pieria {number}{built_with}\n"));
+}
+
 #[test]
 fn prints_a_video_streams_keyframes() {
     let path = file("pieria-ts", "hevc-ac3.m2ts");

@@ -143,6 +143,9 @@ struct Host<'g> {
     /// What each picture is processed with, by its tag; without processing, none.
     processes: Processes,
     overlays: Option<Box<dyn Overlays + 'g>>,
+    /// What each picture the Vulkan device processes is taken by, where it is Dolby Vision profile 5.
+    #[cfg(feature = "dolby-vision-5")]
+    reshaping: Option<Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>>,
     /// The processor, and the settings and processing it was opened for.
     shader: Option<(PictureProcessor<'g>, Settings, Process)>,
     /// The pictures put out so far.
@@ -166,13 +169,15 @@ impl<'g> Hosted<'g> {
                 buffers: None,
                 processes: Processes::default(),
                 overlays: None,
+                #[cfg(feature = "dolby-vision-5")]
+                reshaping: None,
                 shader: None,
                 shown: 0,
             },
         }
     }
 
-    /// `inner`, a decoder on the processor, its pictures processed at `place`.
+    /// `inner`, a decoder on the processor or VA-API's, its pictures processed at `place`.
     pub(crate) fn placed(
         inner: Decoder<'g>,
         vulkan: &'g OnceCell<Gpu>,
@@ -237,17 +242,22 @@ impl<'g> Hosted<'g> {
         self.host.processes.of(tag)
     }
 
-    /// Has the processor take each picture as Dolby Vision profile 5 by what `reshaping` gives for it;
-    /// refused where a GPU processes them, whose pass takes its own decoder's pictures.
+    /// Has each picture taken as Dolby Vision profile 5 by what `reshaping` gives for it, by the
+    /// processor or the Vulkan device, whichever processes them; a VA-API driver refuses.
     #[cfg(feature = "dolby-vision-5")]
     pub(crate) fn set_reshaping(
         &mut self,
         reshaping: Box<dyn pieria_gpu::picture::dovi::Reshaping + 'g>,
     ) -> Result<(), DecodeError> {
-        let Some(scaling) = self.host.scaling.as_mut() else {
+        let host = &mut self.host;
+        if host.driver.is_some() {
             return Err(DecodeError::Unsupported(super::dovi::NO_PASS.to_owned()));
+        }
+        let held = match host.scaling.as_mut() {
+            Some(scaling) => &mut scaling.reshaping,
+            None => &mut host.reshaping,
         };
-        scaling.reshaping = Some(reshaping);
+        *held = Some(reshaping);
         Ok(())
     }
 
@@ -396,6 +406,11 @@ impl<'g> Host<'g> {
         let Some((processor, ..)) = self.shader.as_mut() else {
             return Err(failure(DecodeError::Internal("no picture processor")).into());
         };
+        #[cfg(feature = "dolby-vision-5")]
+        if let Some(reshaping) = self.reshaping.as_mut() {
+            let step = reshaping.step(frame.tag).map_err(failure)?;
+            processor.set_reshaped(Some(&step)).map_err(failure)?;
+        }
         processor
             .queue(frame, &bitmaps, sink)
             .map_err(|e| failure(e).into())

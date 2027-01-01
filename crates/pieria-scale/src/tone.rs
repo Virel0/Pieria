@@ -65,7 +65,7 @@ impl<const OCTAVES: i32, const STEPS: i32> ByBits<OCTAVES, STEPS> {
 
     /// The table of the straight lines that meet `of` at both ends of each place: what each is at 0
     /// and how it rises. The first place, which all below it have too, and the last are level.
-    fn lines(of: impl Fn(f64) -> f64) -> Vec<[f32; 2]> {
+    pub(crate) fn lines(of: impl Fn(f64) -> f64) -> Vec<[f32; 2]> {
         let places = (0..Self::LAST).map(|place| {
             let [first, next] = Self::span(place);
             let [low, high] = [first, next].map(&of);
@@ -103,7 +103,7 @@ fn pq_eotf(e: f64) -> f64 {
 }
 
 /// Its inverse.
-fn pq_inverse(y: f64) -> f64 {
+pub(crate) fn pq_inverse(y: f64) -> f64 {
     let p = y.clamp(0.0, 1.0).powf(M1);
     ((C1 + C2 * p) / (1.0 + C3 * p)).powf(M2)
 }
@@ -239,7 +239,7 @@ pub struct Coding {
 /// Why pictures aren't taken as a [`Coding`] says.
 pub(crate) const NOT_CODED: Error = Error::Unsupported {
     at: 0,
-    what: "another coding of pictures than PQ ones that are tone-mapped",
+    what: "another coding of pictures than PQ ones that are tone-mapped or put out as HDR10",
 };
 
 /// [`Coding`] over samples and places.
@@ -254,7 +254,7 @@ pub(crate) struct Coded {
 
 impl Coded {
     /// `coding` of samples of which `one` is 1, over the `lines` of one before it if there was one.
-    fn new(coding: &Coding, one: f64, before: Option<Self>) -> Result<Self, Error> {
+    pub(crate) fn new(coding: &Coding, one: f64, before: Option<Self>) -> Result<Self, Error> {
         let numbers = coding.signals.iter().chain(&coding.light).flatten();
         if !numbers.chain(&coding.zeros).all(|n| n.abs() <= 65_536.0) {
             return Err(Error::Invalid {
@@ -294,7 +294,7 @@ impl Coded {
     }
 
     /// The light of `samples`, as [`Tone::signal`] takes it.
-    fn rgb(&self, samples: &[Lanes<i16>; 3]) -> [Lanes<f32>; 3] {
+    pub(crate) fn rgb(&self, samples: &[Lanes<i16>; 3]) -> [Lanes<f32>; 3] {
         let light = self.places.map(|by| {
             let (mut at, mut places) = ([0.0; LANES], [0; LANES]);
             plain::coded(samples, by, (&mut at, &mut places));
@@ -443,9 +443,11 @@ impl Tone {
 
 /// A table with as many places as the next power of two, those after the last one unused, so that
 /// reading it needs no check.
-type Table<T, const ALL: usize> = Box<[T; ALL]>;
+pub(crate) type Table<T, const ALL: usize> = Box<[T; ALL]>;
 
-fn table<T: Copy + Default, const ALL: usize>(values: impl Iterator<Item = T>) -> Table<T, ALL> {
+pub(crate) fn table<T: Copy + Default, const ALL: usize>(
+    values: impl Iterator<Item = T>,
+) -> Table<T, ALL> {
     let mut table = Box::new([T::default(); ALL]);
     table.iter_mut().zip(values).for_each(|(at, v)| *at = v);
     table
@@ -453,7 +455,10 @@ fn table<T: Copy + Default, const ALL: usize>(values: impl Iterator<Item = T>) -
 
 /// What `table` has at each place.
 #[inline(always)]
-fn read<T: Copy + Default, const ALL: usize>(table: &[T; ALL], places: &Lanes<u16>) -> Lanes<T> {
+pub(crate) fn read<T: Copy + Default, const ALL: usize>(
+    table: &[T; ALL],
+    places: &Lanes<u16>,
+) -> Lanes<T> {
     places.map(|place| {
         table
             .get(usize::from(place) % ALL)
