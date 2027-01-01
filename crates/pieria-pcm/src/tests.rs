@@ -107,3 +107,29 @@ fn chunks_count_toward_the_element_limit() {
     };
     assert!(matches!(read(&bytes, &limits), Err(Error::TooLarge { .. })));
 }
+
+#[test]
+fn chunks_are_listed_past_the_sound_up_to_damage() {
+    let names = |bytes: &[u8]| -> Vec<[u8; 4]> {
+        let found = chunks(bytes, &Limits::default()).unwrap();
+        found.iter().map(|c| c.id).collect()
+    };
+    let mut bytes = wav(3);
+    bytes.extend(b"note\x01\0\0\0n\0last\xFF\0\0\0cut short");
+    assert_eq!(names(&bytes), [*b"fmt ", *b"data", *b"note", *b"last"]);
+    let last = chunks(&bytes, &Limits::default()).unwrap()[3];
+    assert_eq!((last.at, last.size), (bytes.len() as u64 - 9, 255));
+    // What isn't a name ends the list, as a limit does.
+    let at = bytes.len() - 27;
+    assert_eq!(&bytes[at..at + 4], b"note");
+    bytes[at] = 0;
+    assert_eq!(names(&bytes), [*b"fmt ", *b"data"]);
+    let limits = Limits {
+        max_elements: 1,
+        ..Limits::default()
+    };
+    assert_eq!(chunks(&bytes, &limits).unwrap().len(), 1);
+    for other in [&b"RIFF\0\0\0\0AVI LIST\0\0\0\0"[..], b"FORM", b""] {
+        assert!(names(other).is_empty());
+    }
+}

@@ -8,7 +8,8 @@
 //! `pieria_core::audio::Block` of `i32` at the stored width (8, 16, 24 or 32 bits), floats as a
 //! `pieria_core::audio::FloatBlock` of `f32`. A [`Decoder`] does the same for PCM from a
 //! container, given its encoding, which [`tracks`] finds for Matroska and QuickTime tracks;
-//! [`tracks::BluRayDecoder`] decodes Blu-ray's LPCM packets. `docs/decisions/pcm-files.md` says
+//! [`tracks::BluRayDecoder`] decodes Blu-ray's LPCM packets. [`chunks`] lists a file's chunks,
+//! for the tags some hold. `docs/decisions/pcm-files.md` says
 //! why.
 
 #![forbid(unsafe_code)]
@@ -24,6 +25,7 @@ use std::ops::ControlFlow;
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
+pub use chunks::Chunk;
 pub use format::{Container, Encoding, PcmFile, wave_order};
 pub use samples::{Audio, Decoder};
 
@@ -33,21 +35,39 @@ const READ_BYTES: usize = 128 * 1024;
 
 /// Reads the header of a WAV, RF64, BW64, AIFF or AIFF-C file, within `limits`.
 pub fn read<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<PcmFile, Error> {
+    match container(source)? {
+        Some(container @ (Container::Aiff | Container::AiffC)) => {
+            aiff::read(source, container, limits)
+        }
+        Some(container) => wave::read(source, container, limits),
+        None => Err(unsupported(0, "a file that isn't WAV or AIFF")),
+    }
+}
+
+/// The chunks of a WAV, RF64, BW64, AIFF or AIFF-C file, in its order, for what it holds beside
+/// its sound, such as tags; the sound's contents aren't read. Damage ends the list quietly with
+/// what came before, as `limits` do. None for other files.
+pub fn chunks<S: Source + ?Sized>(source: &S, limits: &Limits) -> Result<Vec<Chunk>, Error> {
+    match container(source) {
+        Ok(Some(container)) => chunks::all(source, container, limits),
+        Ok(None) | Err(Error::Truncated { .. }) => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The kind of file the 12-byte header of `source` names.
+fn container<S: Source + ?Sized>(source: &S) -> Result<Option<Container>, Error> {
     let mut header = [0u8; 12];
     read_exact_at(source, 0, &mut header)?;
     let [a, b, c, d, _, _, _, _, form @ ..] = header;
-    let container = match (&[a, b, c, d], &form) {
-        (b"RIFF", b"WAVE") => Container::Wave,
-        (b"RF64", b"WAVE") => Container::Rf64,
-        (b"BW64", b"WAVE") => Container::Bw64,
-        (b"FORM", b"AIFF") => Container::Aiff,
-        (b"FORM", b"AIFC") => Container::AiffC,
-        _ => return Err(unsupported(0, "a file that isn't WAV or AIFF")),
-    };
-    match container {
-        Container::Aiff | Container::AiffC => aiff::read(source, container, limits),
-        _ => wave::read(source, container, limits),
-    }
+    Ok(match (&[a, b, c, d], &form) {
+        (b"RIFF", b"WAVE") => Some(Container::Wave),
+        (b"RF64", b"WAVE") => Some(Container::Rf64),
+        (b"BW64", b"WAVE") => Some(Container::Bw64),
+        (b"FORM", b"AIFF") => Some(Container::Aiff),
+        (b"FORM", b"AIFC") => Some(Container::AiffC),
+        _ => None,
+    })
 }
 
 /// Reads the samples of the file `file` describes, calling `each` with every block in order

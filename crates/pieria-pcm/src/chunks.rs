@@ -3,12 +3,21 @@
 
 use pieria_core::{Error, Limits, Source, read_exact_at};
 
-/// One chunk's name, where its contents start, and their size as written.
+use crate::format::Container;
+use crate::wave::{data_size, ds64_size};
+
+/// The most chunks [`all`] lists: a real file has a few dozen, and each costs a read.
+const MOST: u64 = 1 << 16;
+
+/// One chunk of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Chunk {
-    pub(crate) id: [u8; 4],
-    pub(crate) at: u64,
-    pub(crate) size: u32,
+pub struct Chunk {
+    /// Its name.
+    pub id: [u8; 4],
+    /// Where its contents start.
+    pub at: u64,
+    /// Their size as written, which may be more than the file holds.
+    pub size: u32,
 }
 
 /// The chunks of a file, one after another from some byte.
@@ -78,4 +87,44 @@ pub(crate) fn contents<S: Source + ?Sized, const N: usize>(
     let n = usize::try_from(chunk.size).unwrap_or(N).min(N);
     read_exact_at(source, chunk.at, bytes.get_mut(..n).unwrap_or_default())?;
     Ok(bytes)
+}
+
+/// The chunks of a file of kind `container` after its 12-byte header, in its order, the sound
+/// stepped over, up to the file's end, the limits, or the first thing that can't be one: a name
+/// outside ASCII from space to `~`, as the specifications have them, or sound whose writer never
+/// filled in its size, which runs to the end.
+pub(crate) fn all<S: Source + ?Sized>(
+    source: &S,
+    container: Container,
+    limits: &Limits,
+) -> Result<Vec<Chunk>, Error> {
+    let big_endian = matches!(container, Container::Aiff | Container::AiffC);
+    let mut chunks = Chunks::new(12, big_endian, limits);
+    let mut out = Vec::new();
+    let mut ds64 = None;
+    while chunks.count < limits.max_elements.min(MOST) {
+        let Some(chunk) = chunks.next(source)? else {
+            break;
+        };
+        if !chunk.id.iter().all(|b| (b' '..=b'~').contains(b)) {
+            break;
+        }
+        out.push(chunk);
+        match &chunk.id {
+            b"ds64" if matches!(container, Container::Rf64 | Container::Bw64) => {
+                ds64 = match ds64_size(source, chunk) {
+                    Ok(size) => Some(size),
+                    Err(e @ Error::Read { .. }) => return Err(e),
+                    Err(_) => None,
+                };
+            }
+            b"data" if !big_endian => match data_size(chunk, ds64) {
+                None | Some(0) => break,
+                Some(size) => chunks.skip(chunk.at, size),
+            },
+            b"SSND" if big_endian && chunk.size == 0 => break,
+            _ => {}
+        }
+    }
+    Ok(out)
 }
