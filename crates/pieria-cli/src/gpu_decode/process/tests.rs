@@ -153,3 +153,29 @@ fn hdr_light_ends_with_its_sequence() {
     assert_eq!(lights, [own, own]);
     assert_eq!(stream.light, Light::default());
 }
+
+#[test]
+fn progressive_vc1_has_nothing_to_be_made_whole() {
+    let data = probe_file("vc1-advanced.mkv");
+    let report = pieria_probe::probe(&data[..], &Limits::default()).unwrap();
+    let details = report.streams.into_iter().map(|s| s.details);
+    let details = details.filter_map(|d| match d {
+        pieria_probe::Details::Video(video) => Some(video),
+        _ => None,
+    });
+    let [mut video] = details.collect::<Vec<_>>().try_into().unwrap();
+    assert_eq!(video.interlaced, Some(false));
+    let wanted = Wanted {
+        deinterlace: true,
+        ..Wanted::default()
+    };
+    let asks = |codec, video: &pieria_probe::Video| wanted.of(codec, video).deinterlace;
+    assert!(!asks(Codec::Vc1, &video));
+    // Of H.264 that is said of the first picture alone.
+    assert!(asks(Codec::H264, &video));
+    assert!(!asks(Codec::H265, &video));
+    for interlaced in [None, Some(true)] {
+        video.interlaced = interlaced;
+        assert!(asks(Codec::Vc1, &video));
+    }
+}
