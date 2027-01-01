@@ -314,6 +314,7 @@ fn fields(first: First, t: usize) -> [usize; 2] {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "so many pictures take it hours")]
 fn text_rolling_by_a_line_a_field_is_no_film() {
     let size = [160, 96];
     for first in [First::Top, First::Bottom] {
