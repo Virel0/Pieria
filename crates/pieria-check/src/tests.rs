@@ -325,3 +325,40 @@ fn files_whose_reader_steps_over_damage_silently_arent_called_whole() {
         assert_eq!(r.audio[0].silent, Some(false));
     }
 }
+
+/// A Matroska file whose cues read as an element nobody knows.
+fn without_cues(file: &[u8]) -> Vec<u8> {
+    let mut file = file.to_vec();
+    let found: Vec<usize> = (0..file.len() - 4)
+        .filter(|&i| file[i..i + 4] == [0x1C, 0x53, 0xBB, 0x6B])
+        .collect();
+    assert!(!found.is_empty());
+    for at in found {
+        file[at + 3] = 0x6C;
+    }
+    file
+}
+
+#[test]
+fn a_file_without_cues_is_still_sampled_and_its_lines_counted() {
+    let r = checked(&without_cues(file!("dubs.mkv")));
+    assert_eq!(pair(&r, 1, 2).same, Some(true));
+    assert_eq!(pair(&r, 1, 3).same, Some(false));
+    assert!(r.audio.iter().all(|a| a.passages.len() == 5));
+
+    let r = checked(&without_cues(file!("subtitles.mkv")));
+    let whole = r.subtitles.iter().all(|s| s.counted == Counted::Whole);
+    assert!(whole, "a small file");
+    let dialogue: Vec<_> = r.subtitles.iter().map(|s| (s.lines, s.dialogue)).collect();
+    assert_eq!(dialogue, [(82, Some(true)), (34, Some(false)), (20, None)]);
+}
+
+#[test]
+fn fonts_are_named_among_the_attachments() {
+    let r = checked(include_bytes!(
+        "../../pieria-subs/tests/files/text-tracks.mkv"
+    ));
+    // Two fonts and a text file.
+    assert_eq!(r.file.unwrap().attachments.len(), 3);
+    assert_eq!(r.fonts, [0, 1]);
+}
