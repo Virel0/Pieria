@@ -13,7 +13,7 @@
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 
-use pieria_audio::{Audio, each_block_at_cluster, each_block_from};
+use pieria_audio::{Audio, each_block_at_cluster, each_block_from, each_block_placed};
 use pieria_core::{Error, Limits};
 
 fn read(name: &str) -> Vec<u8> {
@@ -356,4 +356,51 @@ fn a_cluster_gives_the_blocks_that_follow_it() {
     }
     let other = from(&read("pcm-ramp.mp4"), 0);
     assert!(matches!(other, Err(Error::Unsupported { .. })), "{other:?}");
+}
+
+#[test]
+fn blocks_after_packets_that_are_lost_sit_where_their_times_put_them() {
+    let clean = include_bytes!("files/ac3.ts").as_slice();
+    let limits = Limits::default();
+    let placed = |file: &[u8]| {
+        let mut all = Vec::new();
+        each_block_placed(file, 0, &limits, 0, |audio, _, at| {
+            all.push((at, audio.len()));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        all
+    };
+    let mut counted = Vec::new();
+    each_block_from(
+        clean,
+        None,
+        &limits,
+        0,
+        |_| {},
+        |audio, _, at| {
+            counted.push((at, audio.len()));
+            Ok(ControlFlow::Continue(()))
+        },
+    )
+    .unwrap();
+    let whole = placed(clean);
+    assert_eq!(whole, counted, "one and the same where nothing is lost");
+    // The middle fifth, in whole packets.
+    let packets = clean.len() / 188;
+    let mut hole = clean.to_vec();
+    hole[packets * 2 / 5 * 188..packets * 3 / 5 * 188].fill(0);
+    let left = placed(&hole);
+    assert!(left.len() < whole.len());
+    assert_eq!(left.last(), whole.last());
+    let gaps = left.windows(2).filter(|w| w[1].0 > w[0].0 + w[0].1 as i64);
+    assert_eq!(gaps.count(), 1);
+    // Other files have no such times.
+    let other = include_bytes!("files/aac.aac").as_slice();
+    assert!(
+        each_block_placed(other, 0, &limits, 0, |_, _, _| Ok(
+            ControlFlow::Continue(())
+        ))
+        .is_err()
+    );
 }
