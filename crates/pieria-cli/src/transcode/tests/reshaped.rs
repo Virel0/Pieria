@@ -394,6 +394,41 @@ fn vaapi_and_a_vulkan_device_make_the_references_pictures_of_profile_5() {
     ]);
 }
 
+/// Without a Vulkan device the processor does the pass, for VA-API on both sides of it.
+#[test]
+#[ignore = "needs a GPU whose VA-API driver decodes H.265 Main 10 and encodes H.264 and H.265, and no \
+            Vulkan device (VK_DRIVER_FILES=/nonexistent)"]
+fn vaapi_alone_makes_the_processors_pictures_of_profile_5() {
+    let devices = pieria_gpu::capabilities(&Limits::default()).devices;
+    assert!(devices.is_empty(), "a Vulkan device");
+    let (input, ..) = with_rpus("hevc-main10-176x144.mkv");
+    for (codec, extra) in [("h264", "--tonemap sdr"), ("h265", "")] {
+        let made = |flags: &str| {
+            let (out, done) = run_to(codec, &input, "alone", &format!("{flags} {extra}"));
+            let summary = done.unwrap_or_else(|f| panic!("{flags} {codec}: {}", f.message));
+            let pictures = pictures(&out);
+            let _ = std::fs::remove_file(out);
+            let samples = pictures.into_iter().map(|(_, p)| match codec {
+                "h264" => p.into_iter().map(u16::from).collect(),
+                _ => ten_bits(&p),
+            });
+            let samples: Vec<Vec<u16>> = samples.collect();
+            ((summary.decode_api, summary.encode_api), samples)
+        };
+        let (_, here) = made(HERE);
+        for flags in ["--api auto --encoder auto", "--api vaapi --encoder vaapi"] {
+            let (apis, there) = made(flags);
+            assert_eq!(apis, ("vaapi", "vaapi"), "{flags} {codec}");
+            assert_eq!(here.len(), there.len());
+            for (n, (here, there)) in here.iter().zip(&there).enumerate() {
+                let (mean, furthest) = apart(here, there);
+                eprintln!("{flags} {codec}, {n}: {mean}, {furthest}");
+                assert!(mean < 1.5, "{flags} {codec}, {n}: {mean}, {furthest}");
+            }
+        }
+    }
+}
+
 #[test]
 #[ignore = "needs an NVIDIA GPU with NVDEC, NVENC and a Vulkan driver that decodes H.265 Main 10"]
 fn nvdec_and_a_vulkan_device_make_the_references_pictures_of_profile_5() {

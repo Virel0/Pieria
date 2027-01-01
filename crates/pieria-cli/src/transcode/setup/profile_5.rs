@@ -1,7 +1,7 @@
 //! Where Dolby Vision profile 5 is decoded and its pass runs (the `dolby-vision-5` feature,
 //! docs/decisions/dolby-vision-profile-5.md): Vulkan Video's decoder does both on its GPU; of
 //! VA-API's the pictures go through host memory to a Vulkan device on the same GPU, as NVDEC's and
-//! the processor's do.
+//! the processor's do, or to the processor where there is none.
 
 use pieria_core::Limits;
 use pieria_dolby_vision::{Mastering, Rpus};
@@ -17,17 +17,16 @@ use crate::transcode::options::Options;
 use crate::transcode::placement::Placement;
 
 /// The interface `auto` has it decoded through: Vulkan Video where its driver decodes H.265, on the
-/// device `--device` names if it does; VA-API where a driver does and there is a Vulkan device on
-/// its GPU; else the processor.
+/// device `--device` names if it does; VA-API where a driver does; else the processor.
 pub(crate) fn api(o: &Options) -> Api {
     let device = o.encoder.device;
     let vulkan = vaapi::vulkan_device_offers(device, Codec::H265, &Limits::default());
     // With a `--device`, that numbers Vulkan's.
-    let through_vaapi = || device.is_none() && node(o).is_some() && beside_node(o).is_ok();
+    let through_vaapi = || device.is_none() && node(o).is_some();
     settled(vulkan, &through_vaapi)
 }
 
-/// [`api`], where `vulkan` decodes it and where VA-API and a Vulkan device do.
+/// [`api`], where `vulkan` decodes it and where VA-API does.
 fn settled(vulkan: bool, through_vaapi: &dyn Fn() -> bool) -> Api {
     match vulkan {
         true => Api::Vulkan,

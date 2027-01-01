@@ -237,11 +237,15 @@ pub(crate) fn place(
     }
     let all_here = settled == (Api::Cpu, Some(Placement::Processor));
     let here = all_here || undecoded && processing.depth != Some(10);
-    let stays = processing.stays();
-    // Its pass takes a GPU less than the processor, where one encodes.
+    let stays = here && processing.stays();
+    // Its pass is a GPU's where a Vulkan device is beside the encoder or VA-API's decoder, which takes
+    // the machine less, and the processor's for any of them where none is.
     #[cfg(feature = "dolby-vision-5")]
-    let stays = stays && (all_here || !processing.dolby_vision);
-    let place = match here && stays {
+    let (here, stays) = match processing.dolby_vision {
+        true => (true, all_here && stays),
+        false => (here, stays),
+    };
+    let place = match stays {
         true => Some(cpu::Place::Here),
         false => match processed_on(o, processing, settled) {
             Err(f) if f.code == 4 && here && processing.on_processor() => Some(cpu::Place::Here),
