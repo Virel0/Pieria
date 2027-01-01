@@ -4,7 +4,7 @@
 use std::io;
 
 use pieria_core::{Error, Limits, Source};
-use pieria_mkv::{FoundCluster, Matroska, cluster_after};
+use pieria_mkv::{FoundCluster, Matroska, cluster_after, past_filling};
 use pieria_probe::{Container, Report};
 
 use crate::clock::Clock;
@@ -41,10 +41,10 @@ const CLIP_MS: u64 = 60_000;
 const WEIGHED: usize = 4096;
 
 /// The most clusters of a clip gone through for the one a place is in.
-const STEPS: usize = 256;
+const STEPS: usize = 4096;
 
 /// What may come after the last cluster, by its ID: Cues, Tags, Chapters, Attachments and a second
-/// SeekHead (RFC 9559, section 5.1), and by its first byte Void and CRC-32 (RFC 8794, section 11.3).
+/// SeekHead (RFC 9559, section 5.1).
 const AFTER: [u32; 5] = [
     0x1C53_BB6B,
     0x1254_C367,
@@ -52,7 +52,6 @@ const AFTER: [u32; 5] = [
     0x1941_A469,
     0x114D_9B74,
 ];
-const FILLING: [u8; 2] = [0xEC, 0xBF];
 
 /// One place, and how to read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,10 +244,10 @@ impl<'a> Places<'a> {
         } else {
             self.length_ms
         };
-        let richest = len.saturating_mul(RICHER);
+        let richest = len.saturating_mul(RICHER).min(size - from);
         Place {
             at_ms: (duration as f64 * share) as u64,
-            way: Way::Stretch(from, held, richest.min(bytes).min(size - from)),
+            way: Way::Stretch(from, held, richest.min(bytes)),
             settle_ms: SETTLE_MS,
             length_ms,
             scant: bytes < richest,
@@ -284,7 +283,8 @@ impl<'a> Places<'a> {
             return Ok(Err(Unreached::Missing));
         };
         if known(&found) {
-            return Ok(Err(if clip {
+            // One that doesn't say where it ends may not be what the place is in.
+            return Ok(Err(if clip && found.end.is_some() {
                 Unreached::Repeated
             } else if whole {
                 Unreached::NoIndex
@@ -360,34 +360,47 @@ fn holding<S: Source + ?Sized>(
     limits: &Limits,
 ) -> Result<Option<FoundCluster>, Error> {
     let mut held: Option<FoundCluster> = None;
+    let mut over = false;
     for _ in 0..STEPS {
-        let at = held.and_then(|h| h.end).unwrap_or(0);
-        let Some(next) = cluster_after(source, mkv, at, 1, limits)? else {
+        let (at, within) = match held {
+            None => (0, 1),
+            Some(FoundCluster { end: Some(end), .. }) => (past_filling(source, end)?, 1),
+            // One that doesn't say where it ends goes on up to the next.
+            Some(FoundCluster { at, .. }) => (at.saturating_add(1), REACH),
+        };
+        let next = cluster_after(source, mkv, at, within, limits)?;
+        let Some(next) = next.filter(|next| held.is_none() || next.at <= from) else {
+            if next.is_some() {
+                return Ok(held);
+            }
+            over = true;
             break;
         };
-        if held.is_some() && next.at > from {
-            return Ok(held);
-        }
         held = Some(next);
-        if next.end.is_none_or(|end| end <= next.at) {
-            return Ok(held);
-        }
     }
-    let Some(end) = held.and_then(|h| h.end) else {
+    let Some(last) = held else {
         return Ok(None);
     };
-    let over = mkv.segment_end().or(source.size());
-    if from < end || over.is_some_and(|over| end >= over) {
+    let Some(end) = last.end else {
+        return Ok(held.filter(|_| over));
+    };
+    if from < end {
+        return Ok(held);
+    }
+    let after = past_filling(source, end)?;
+    if mkv
+        .segment_end()
+        .or(source.size())
+        .is_some_and(|end| after >= end)
+    {
         return Ok(held);
     }
     let mut id = [0; 4];
-    match pieria_core::read_exact_at(source, end, &mut id) {
+    match pieria_core::read_exact_at(source, after, &mut id) {
         Ok(()) | Err(Error::Truncated { .. }) => {}
         Err(e) => return Err(e),
     }
-    let after =
-        AFTER.contains(&u32::from_be_bytes(id)) || FILLING.iter().any(|f| id.starts_with(&[*f]));
-    Ok(held.filter(|_| after))
+    Ok(held.filter(|_| AFTER.contains(&u32::from_be_bytes(id))))
 }
 
 /// Part of a source, as a source of its own.

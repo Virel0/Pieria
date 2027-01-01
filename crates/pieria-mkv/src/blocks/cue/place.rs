@@ -124,6 +124,22 @@ pub fn cluster_after<S: Source + ?Sized>(
     Ok(None)
 }
 
+/// The most elements without meaning passed over in one place.
+const FILLING: usize = 64;
+
+/// Where what stands at `at` goes on, past Void and CRC-32 elements, which hold nothing.
+pub fn past_filling<S: Source + ?Sized>(source: &S, at: u64) -> Result<u64, Error> {
+    let mut at = at;
+    for _ in 0..FILLING {
+        let filling = header_at(source, at)?.filter(|h| matches!(h.id, ids::VOID | ids::CRC_32));
+        let Some(end) = filling.and_then(|h| h.end()) else {
+            break;
+        };
+        at = end;
+    }
+    Ok(at)
+}
+
 /// The cluster at `at` and its timestamp, if one is there.
 fn cluster_start<S: Source + ?Sized>(
     source: &S,
