@@ -84,21 +84,69 @@ tags() {
   ffprobe -v error -show_entries format_tags:stream_tags -of flat "$1" |
     sed -E -n 's/^(format|streams\.stream\.0)\.tags\.([^=]*)="(.*)"$/\2=\3/p'
 }
-for source in tags.flac tags-taggers.flac tags.mp3 tags-v23.mp3 tags.m4a tags.opus; do
-  echo "$source"
-  tags "$source"
-  for target in flac:flac alac:ipod aac:ipod mp3:mp3 opus:ogg; do
-    codec=${target%:*} container=${target#*:}
-    [ "$codec" = mp3 ] && codec=libmp3lame
-    [ "$codec" = opus ] && codec=libopus
-    out=$(mktemp)
-    # shellcheck disable=SC2086
-    ffmpeg $quiet -i "$source" -map 0:a:0 -map_metadata 0 -vn -c:a "$codec" -f "$container" "$out"
-    echo "$source -> ${target%:*}"
-    tags "$out"
-    rm -f "$out"
+converted() {
+  for source; do
+    echo "$source"
+    tags "$source"
+    for target in flac:flac alac:ipod aac:ipod mp3:mp3 opus:ogg; do
+      codec=${target%:*} container=${target#*:}
+      [ "$codec" = mp3 ] && codec=libmp3lame
+      [ "$codec" = opus ] && codec=libopus
+      out=$(mktemp)
+      # shellcheck disable=SC2086
+      ffmpeg $quiet -i "$source" -map 0:a:0 -map_metadata 0 -vn -c:a "$codec" -f "$container" "$out"
+      echo "$source -> ${target%:*}"
+      tags "$out"
+      rm -f "$out"
+    done
   done
-done > tags-ffprobe.txt
+}
+converted tags.flac tags-taggers.flac tags.mp3 tags-v23.mp3 tags.m4a tags.opus > tags-ffprobe.txt
+
+# Tags in files without a container of their own for them: a WAV file's `INFO` list before its
+# sound and, by hand, after sound of an odd length with an ID3v2.3 tag behind it; ffmpeg's RF64
+# file; an AIFF file's text chunks, and an ID3v2 tag in its chunk; and a WavPack file's APE tag
+# from WavPack's tool, and an ID3v1 tag alone. Then what ffprobe reads, as above.
+set -- -metadata "title=Tést 漢字" -metadata "artist=Some Artist" -metadata "album=An Album" \
+  -metadata "track=3/12" -metadata "date=2024-05-01" -metadata "genre=Ambient" \
+  -metadata "comment=A comment" -metadata "copyright=No one" -metadata "album_artist=Album Artist"
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a pcm_s16le "$@" tags.wav
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a pcm_s16le -rf64 always "$@" tags-rf64.wav
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a pcm_s16be "$@" tags.aiff
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a pcm_s16be -write_id3v2 1 "$@" tags-id3.aiff
+python3 - <<'PY'
+import struct
+def chunk(name, body, big=False):
+    return name + struct.pack(">I" if big else "<I", len(body)) + body + b"\0" * (len(body) % 2)
+mp3 = open("tags-v23.mp3", "rb").read()
+tag = mp3[:10 + sum((b & 0x7F) << s for b, s in zip(mp3[6:10], (21, 14, 7, 0)))]
+body = b"WAVE" + b"".join([
+    chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 8000, 8000, 1, 8)),
+    chunk(b"data", bytes(128 + i % 9 for i in range(1601))),
+    chunk(b"LIST", b"INFO" + chunk(b"ISBJ", b"A subject") + chunk(b"IKEY", b"Am\0")),
+    chunk(b"id3 ", tag),
+])
+open("tags-id3.wav", "wb").write(chunk(b"RIFF", body))
+PY
+plain=$(mktemp -d)
+# shellcheck disable=SC2086
+ffmpeg $quiet -f lavfi -i "$tone" -c:a pcm_s16le -bitexact "$plain/plain.wav"
+wavpack -q -y -w "Title=Tést 漢字" -w "Artist=Some Artist" -w "Disc=1/2" \
+  -w "Track=3/12" -w "Year=2024" -w "REPLAYGAIN_TRACK_GAIN=-6.50 dB" "$plain/plain.wav" -o tags.wv
+wavpack -q -y "$plain/plain.wav" -o tags-id3v1.wv
+python3 - >> tags-id3v1.wv <<'PY'
+import sys
+fields = [b"Tone Title".ljust(30), b"Some Artist".ljust(30, b"\0"), b"An Album".ljust(30, b"\0"), b"2024",
+          b"A comment".ljust(29, b"\0"), bytes([3, 80])]
+sys.stdout.buffer.write(b"TAG" + b"".join(fields))
+PY
+rm -r "$plain"
+converted tags.wav tags-rf64.wav tags-id3.wav tags.aiff tags-id3.aiff tags.wv tags-id3v1.wv \
+  > tags-chunks-ffprobe.txt
 
 # VC-1: an Advanced profile byte stream (annex E) of two entry points, each before an I-frame
 # and four P-frames, and a Main profile stream serialized as annex L lays it out. The frames

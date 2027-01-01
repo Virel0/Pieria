@@ -1,7 +1,7 @@
 //! The tags a host gives, as ffmpeg's `ipod` muxer writes the metadata of the same names
 //! (`docs/observations/m4a-writing.md`): in its order, text as it is, a track or disc number
 //! with its total after a slash, a flag as a number; names it doesn't write, and numbers it
-//! can't read, left out. The encoder tag is always Pieria. [`Given`] gathers a command's tags:
+//! can't read, left out, as is an empty text. The encoder tag is always Pieria. [`Given`] gathers a command's tags:
 //! with `--copy-tags`, the source's, as `pieria_probe::tags` reads them (ffmpeg's
 //! `-map_metadata 0`), then those given with `--tag`, which win for the same name.
 
@@ -128,7 +128,8 @@ pub(crate) fn tags(given: &[(String, String)]) -> Vec<Tag> {
                 .find(|(n, _)| n.eq_ignore_ascii_case(name))
                 .map(|(_, v)| v.as_str())
         };
-        let Some(value) = value else {
+        // An empty text would have a player show nothing, not the file's name.
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
             continue;
         };
         let tag = match &kind {
@@ -192,6 +193,12 @@ mod tests {
                 Tag::Position(*b"trkn", 3, 12),
             ]
         );
+    }
+
+    #[test]
+    fn an_empty_text_is_left_out() {
+        let tags = tags(&given(&[("title", "Tone"), ("title", ""), ("album", "")]));
+        assert_eq!(tags, [Tag::Text(*b"\xA9too", "Pieria".into())]);
     }
 
     #[test]

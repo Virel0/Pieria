@@ -9,9 +9,11 @@
 
 /// Frame IDs and the names ffmpeg gives them.
 mod chapters;
+mod genres;
 mod pictures;
 
 pub(crate) use chapters::chapters;
+pub(super) use genres::name as genre_name;
 pub(super) use pictures::pictures;
 
 const NAMES: [(&[u8; 4], &str); 20] = [
@@ -58,90 +60,6 @@ const SHORT: [(&[u8; 3], &[u8; 4]); 19] = [
     (b"TDA", b"TDAT"),
     (b"TXX", b"TXXX"),
     (b"COM", b"COMM"),
-];
-
-/// ID3v1's genres, as ffmpeg names them (numbers 0 to 79).
-const GENRES: [&str; 80] = [
-    "Blues",
-    "Classic Rock",
-    "Country",
-    "Dance",
-    "Disco",
-    "Funk",
-    "Grunge",
-    "Hip-Hop",
-    "Jazz",
-    "Metal",
-    "New Age",
-    "Oldies",
-    "Other",
-    "Pop",
-    "R&B",
-    "Rap",
-    "Reggae",
-    "Rock",
-    "Techno",
-    "Industrial",
-    "Alternative",
-    "Ska",
-    "Death Metal",
-    "Pranks",
-    "Soundtrack",
-    "Euro-Techno",
-    "Ambient",
-    "Trip-Hop",
-    "Vocal",
-    "Jazz+Funk",
-    "Fusion",
-    "Trance",
-    "Classical",
-    "Instrumental",
-    "Acid",
-    "House",
-    "Game",
-    "Sound Clip",
-    "Gospel",
-    "Noise",
-    "AlternRock",
-    "Bass",
-    "Soul",
-    "Punk",
-    "Space",
-    "Meditative",
-    "Instrumental Pop",
-    "Instrumental Rock",
-    "Ethnic",
-    "Gothic",
-    "Darkwave",
-    "Techno-Industrial",
-    "Electronic",
-    "Pop-Folk",
-    "Eurodance",
-    "Dream",
-    "Southern Rock",
-    "Comedy",
-    "Cult",
-    "Gangsta",
-    "Top 40",
-    "Christian Rap",
-    "Pop/Funk",
-    "Jungle",
-    "Native American",
-    "Cabaret",
-    "New Wave",
-    "Psychedelic",
-    "Rave",
-    "Showtunes",
-    "Trailer",
-    "Lo-Fi",
-    "Tribal",
-    "Acid Punk",
-    "Acid Jazz",
-    "Polka",
-    "Retro",
-    "Musical",
-    "Rock & Roll",
-    "Hard Rock",
 ];
 
 /// The whole tag's size, header included, if `head` starts one.
@@ -347,8 +265,8 @@ fn genre(value: &str) -> String {
     number
         .parse::<usize>()
         .ok()
-        .and_then(|n| GENRES.get(n))
-        .map_or_else(|| value.to_owned(), |name| (*name).to_owned())
+        .and_then(genres::name)
+        .map_or_else(|| value.to_owned(), str::to_owned)
 }
 
 /// A text frame's first string.

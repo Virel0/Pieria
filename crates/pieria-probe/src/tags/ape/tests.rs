@@ -75,6 +75,12 @@ fn a_name_given_again_replaces_the_first() {
 }
 
 #[test]
+fn an_item_without_a_name_is_left_out() {
+    let items = [item("", 0, b"One"), item("Artist", 0, b"Two")];
+    assert_eq!(texts(&file(&items, 2)), pairs(&[("Artist", "Two")]));
+}
+
+#[test]
 fn the_footer_says_how_many_items_there_are() {
     let items = [item("A1", 0, b"1"), item("A2", 0, b"2")];
     assert_eq!(texts(&file(&items, 1)), pairs(&[("A1", "1")]));
@@ -116,4 +122,25 @@ fn damage_ends_the_items() {
     assert!(read(&huge).is_none());
     assert!(read(b"MAC ").is_none());
     assert!(read(&whole[..whole.len() - 1]).is_none());
+}
+
+#[test]
+fn a_wavpack_files_id3v1_tag_gives_what_its_ape_tag_leaves_out() {
+    let mut old = [0u8; 128];
+    old[..9].copy_from_slice(b"TAGCut of");
+    old[33..39].copy_from_slice(b"Artist");
+    old[127] = 255;
+    let items = [item("Title", 0, b"Cut off no more"), item("ARTIST", 0, b"")];
+    let wavpack = |tags: &[&[u8]]| {
+        let file = [b"wvpk and the blocks", &tags.concat()[..]].concat();
+        crate::tags::read(file.as_slice(), &Limits::default()).unwrap()
+    };
+    let tag = &file(&items, 2)[21..];
+    let expected = pairs(&[("artist", "Artist"), ("Title", "Cut off no more")]);
+    assert_eq!(wavpack(&[tag, &old]), expected);
+    let expected = pairs(&[("Title", "Cut off no more"), ("ARTIST", "")]);
+    assert_eq!(wavpack(&[tag]), expected);
+    let expected = pairs(&[("title", "Cut of"), ("artist", "Artist")]);
+    assert_eq!(wavpack(&[&old]), expected);
+    assert!(wavpack(&[]).is_empty());
 }

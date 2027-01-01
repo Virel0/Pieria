@@ -38,18 +38,15 @@ pub(crate) fn read<S: Source + ?Sized>(
     while let Some(chunk) = chunks.next(source)? {
         match &chunk.id {
             b"ds64" if container != Container::Wave => {
-                let [.., d0, d1, d2, d3, d4, d5, d6, d7] =
-                    contents::<_, 16>(source, chunk, 24, "a ds64 chunk shorter than 24 bytes")?;
-                ds64_data = Some(u64::from_le_bytes([d0, d1, d2, d3, d4, d5, d6, d7]));
+                ds64_data = Some(ds64_size(source, chunk)?);
             }
             b"fmt " => format = Some(parse_fmt(source, chunk)?),
             b"data" => {
-                let size = match ds64_data {
-                    Some(size) if chunk.size == u32::MAX => size,
-                    _ if chunk.size == u32::MAX && container != Container::Wave => {
+                let size = match data_size(chunk, ds64_data) {
+                    None if container != Container::Wave => {
                         return Err(invalid(chunk.at, "a data chunk sized by a missing ds64"));
                     }
-                    _ => u64::from(chunk.size),
+                    size => size.unwrap_or(u64::from(chunk.size)),
                 };
                 chunks.skip(chunk.at, size);
                 data = Some((chunk.at, size));
@@ -75,6 +72,23 @@ pub(crate) fn read<S: Source + ?Sized>(
         data_at,
         frames: data_frames(source, data_at, size, frame),
     })
+}
+
+/// The size of the samples a `ds64` chunk gives.
+pub(crate) fn ds64_size<S: Source + ?Sized>(source: &S, chunk: Chunk) -> Result<u64, Error> {
+    let [.., d0, d1, d2, d3, d4, d5, d6, d7] =
+        contents::<_, 16>(source, chunk, 24, "a ds64 chunk shorter than 24 bytes")?;
+    Ok(u64::from_le_bytes([d0, d1, d2, d3, d4, d5, d6, d7]))
+}
+
+/// The size of the samples in the data chunk `chunk`, which the `ds64` chunk's size `ds64` may
+/// give in its place; `None` where neither says.
+pub(crate) fn data_size(chunk: Chunk, ds64: Option<u64>) -> Option<u64> {
+    if chunk.size == u32::MAX {
+        ds64
+    } else {
+        Some(u64::from(chunk.size))
+    }
 }
 
 /// Reads a `fmt ` chunk: `WAVEFORMATEX`, or `WAVEFORMATEXTENSIBLE` with its valid bits, channel

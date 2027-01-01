@@ -1,6 +1,6 @@
 //! Runs `pieria convert --copy-tags` on `pieria-probe`'s tagged music files to every format, as
 //! Melete converts music, and checks the tags it wrote, read back by `pieria_probe::tags`, against
-//! what ffprobe read of ffmpeg's conversions (`tags-ffprobe.txt`); and that FLAC keeps every
+//! what ffprobe read of ffmpeg's conversions (`tags-ffprobe.txt`, `tags-chunks-ffprobe.txt`); and that FLAC keeps every
 //! sample.
 
 #![allow(
@@ -43,8 +43,8 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn reference() -> BTreeMap<String, BTreeMap<String, String>> {
-    let text = std::fs::read_to_string(probe_file("tags-ffprobe.txt")).unwrap();
+fn reference(file: &str) -> BTreeMap<String, BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(probe_file(file)).unwrap();
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut heading = String::new();
     for line in text.lines() {
@@ -90,9 +90,18 @@ fn convert(source: &Path, out: &Path, to: &str, extra: &[&str]) {
     );
 }
 
+/// The formats converted to, and their files' endings.
+const TARGETS: [(&str, &str); 5] = [
+    ("flac", "flac"),
+    ("alac", "m4a"),
+    ("aac", "m4a"),
+    ("mp3", "mp3"),
+    ("opus", "opus"),
+];
+
 #[test]
 fn copies_tags_as_ffmpeg_does() {
-    let reference = reference();
+    let reference = reference("tags-ffprobe.txt");
     let dir = scratch("copy");
     for source in [
         "tags.flac",
@@ -102,13 +111,7 @@ fn copies_tags_as_ffmpeg_does() {
         "tags.m4a",
         "tags.opus",
     ] {
-        for (to, ext) in [
-            ("flac", "flac"),
-            ("alac", "m4a"),
-            ("aac", "m4a"),
-            ("mp3", "mp3"),
-            ("opus", "opus"),
-        ] {
+        for (to, ext) in TARGETS {
             let out = dir.join(format!("{source}.{ext}"));
             convert(&probe_file(source), &out, to, &["--copy-tags"]);
             // ffmpeg reads an Ogg file's tags as its stream's, which `-map_metadata 0` doesn't
@@ -119,6 +122,29 @@ fn copies_tags_as_ffmpeg_does() {
                 source
             };
             let want = &reference[&format!("{like} -> {to}")];
+            assert_eq!(&tags_of(&out), want, "{source} to {to}");
+        }
+    }
+}
+
+#[test]
+fn copies_wav_aiff_and_wavpack_tags_as_ffmpeg_does() {
+    let reference = reference("tags-chunks-ffprobe.txt");
+    let dir = scratch("copy-chunks");
+    for source in [
+        "tags.wav",
+        "tags-rf64.wav",
+        "tags-id3.wav",
+        "tags.aiff",
+        "tags-id3.aiff",
+        "tags.wv",
+        "tags-id3v1.wv",
+    ] {
+        for (to, ext) in TARGETS {
+            let out = dir.join(format!("{source}.{ext}"));
+            convert(&probe_file(source), &out, to, &["--copy-tags"]);
+            let want = &reference[&format!("{source} -> {to}")];
+            assert!(want.len() >= 3, "{source} to {to}");
             assert_eq!(&tags_of(&out), want, "{source} to {to}");
         }
     }

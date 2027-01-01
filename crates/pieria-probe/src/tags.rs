@@ -13,6 +13,8 @@
 //! - **AVI files:** the `INFO` list's texts (`pieria_avi`).
 //! - **Monkey's Audio and Musepack files:** the APE tag at the end, or without one
 //!   the ID3v2 tag at the start.
+//! - **WavPack files:** the APE tag at the end, and the ID3v1 tag after it for what it leaves out.
+//! - **WAV and AIFF files:** their text chunks and the ID3v2 tag in a chunk of its own.
 //!
 //! Other files give none. An encoder's own name isn't a tag (the writer puts its own), nor are
 //! pictures, which ffmpeg reads as streams, nor a channel mask, which it reads as the layout.
@@ -29,11 +31,14 @@ mod asf;
 mod avi;
 mod chapter_tags;
 mod id3;
+mod id3v1;
 mod ilst;
 pub(crate) mod matroska;
+mod pcm;
 pub(crate) mod pictures;
 #[cfg(test)]
 mod tests;
+mod text;
 mod vorbis;
 
 /// The tags of the music file in `source`, as (name, value) pairs in the file's order, within
@@ -49,6 +54,18 @@ pub fn read<S: Source + ?Sized>(
     let got = read_up_to(source, 0, &mut head)?;
     let head = head.get(..got).unwrap_or_default();
     let id3 = id3::tag_size(head);
+    match crate::RawFile::of(head) {
+        Some(crate::RawFile::Pcm) => {
+            return pcm::tags(source, head.starts_with(b"FORM"), limits);
+        }
+        Some(crate::RawFile::WavPack) => {
+            let mut tags = id3v1::tags(source)?;
+            let ape = ape::Tag::read(source, limits)?;
+            tags.extend(ape.map(|t| t.texts()).unwrap_or_default());
+            return Ok(last_told(tags));
+        }
+        _ => {}
+    }
     if ape::ends(source)? {
         let tags = ape::Tag::read(source, limits)?.map(|t| t.texts());
         if let Some(tags) = tags.filter(|tags| !tags.is_empty()) {
@@ -198,6 +215,18 @@ fn last_of_each(mut tags: Vec<(String, String)>) -> Vec<(String, String)> {
     tags.retain(|(name, _)| seen.insert(name.to_lowercase()));
     tags.reverse();
     tags
+}
+
+/// `tags` with the last of each name alone, letter case aside, as [`last_of_each`], but that an
+/// empty value doesn't take the place of one that isn't.
+fn last_told(mut tags: Vec<(String, String)>) -> Vec<(String, String)> {
+    let told: HashSet<String> = tags
+        .iter()
+        .filter(|(_, value)| !value.is_empty())
+        .map(|(name, _)| name.to_lowercase())
+        .collect();
+    tags.retain(|(name, value)| !value.is_empty() || !told.contains(&name.to_lowercase()));
+    last_of_each(tags)
 }
 
 /// Reads up to `buf.len()` bytes at `at`, as many as the source holds there.

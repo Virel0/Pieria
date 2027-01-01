@@ -1,4 +1,4 @@
-//! Reads any bytes as a WAV or AIFF file and reads all its samples, decodes them as interleaved
+//! Reads any bytes as a WAV or AIFF file, reads all its samples and lists its chunks, decodes them as interleaved
 //! PCM of every encoding, as a container's track gives them, and as a Blu-ray LPCM packet.
 //! Nothing panics, and every block holds what it says: its channels, whole, and integers within
 //! their width.
@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
 use pieria_pcm::tracks::BluRayDecoder;
-use pieria_pcm::{Audio, Decoder, Encoding, each_block, read};
+use pieria_pcm::{Audio, Decoder, Encoding, chunks, each_block, read};
 
 /// Checks what every block promises.
 fn check(block: &Audio, channels: u8) {
@@ -55,6 +55,9 @@ fuzz_target!(|data: &[u8]| {
             })
         });
     }
+    let listed = chunks(data, &limits).unwrap();
+    assert!(listed.iter().all(|c| c.at >= 20 && c.at <= data.len() as u64));
+    assert!(listed.is_sorted_by(|a, b| a.at < b.at));
     let mut bluray = BluRayDecoder::new(limits);
     if let Ok(block) = bluray.decode(data) {
         assert!(matches!(block.bits_per_sample, 16 | 24));
