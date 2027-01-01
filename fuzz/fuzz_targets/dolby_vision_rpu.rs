@@ -5,7 +5,7 @@
 //! reads, with its residual off. Each RPU that reads also goes through profile 5's composer and
 //! conversion on a small picture made of the same bytes: whatever it refuses, nothing panics,
 //! and what it makes are 10-bit codes of the picture's size. The quick composer gives the same luma,
-//! and what the processor's tone mapping makes of its picture is whole.
+//! and what the processor makes of its picture, tone-mapped or as HDR10, is whole.
 //!
 //! Bytes that start with [`STRUCTURED`] instead fill an RPU that is valid by construction (any
 //! depths, denominator, pivots, piece kinds, orders and coefficients within CCM's ranges, any
@@ -93,21 +93,38 @@ fn quick(step: &Step, bl: &Picture) {
     assert_eq!((one.len(), &one[..luma]), (exact.len(), &exact[..luma]));
 
     let parts = step.conversion.parts();
-    let settings = pieria_scale::Settings {
+    let toned = pieria_scale::Colour::ToneMap {
+        transfer: pieria_scale::Transfer::Pq,
+        range: [0.0, 1000.0],
+        target: 203.0,
+    };
+    let settings = |colour| pieria_scale::Settings {
         input: bl.size,
         output: [4, 4],
         depth,
         full_range: false,
         siting: [[0.0, 0.5]; 2],
         filter: pieria_scale::Filter::Bicubic,
-        colour: pieria_scale::Colour::ToneMap {
-            transfer: pieria_scale::Transfer::Pq,
-            range: [0.0, 1000.0],
-            target: 203.0,
-        },
+        colour,
     };
+    for (colour, bytes) in [(toned, 24), (pieria_scale::Colour::Hdr10, 48)] {
+        let made = converted(&settings(colour), (&parts, &one));
+        assert!(made.iter().all(|m| m.len() == bytes && *m == made[0]));
+        if bytes == 48 {
+            let low = made[0].chunks(2).map(|s| u16::from_le_bytes([s[0], s[1]]) & 63);
+            assert!(low.into_iter().all(|bits| bits == 0));
+        }
+    }
+}
+
+/// `picture`, composed, by each twin of the scaler `settings` describe, its colours as `parts` say.
+fn converted(
+    settings: &pieria_scale::Settings,
+    (parts, picture): (&pieria_dolby_vision::ConversionParts, &[u8]),
+) -> Vec<Vec<u8>> {
+    let limits = Limits::default();
     let mut made = Vec::new();
-    for mut scaler in pieria_scale::twins::scalers(&settings, &limits).unwrap() {
+    for mut scaler in pieria_scale::twins::scalers(settings, &limits).unwrap() {
         let coding = pieria_scale::Coding {
             zeros: parts.offset.map(|o| o * parts.scale),
             signals: parts.ycc,
@@ -115,10 +132,10 @@ fn quick(step: &Step, bl: &Picture) {
         };
         scaler.code(&coding).unwrap();
         let mut out = Vec::new();
-        scaler.picture(&one, &mut out).unwrap();
+        scaler.picture(picture, &mut out).unwrap();
         made.push(out);
     }
-    assert!(made.iter().all(|m| m.len() == 24 && *m == made[0]));
+    made
 }
 
 /// The first byte of an input for the structured mode.
