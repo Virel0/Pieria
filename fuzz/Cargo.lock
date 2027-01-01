@@ -289,7 +289,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "pieria-aac"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -298,7 +298,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-ac3"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -306,14 +306,14 @@ dependencies = [
 
 [[package]]
 name = "pieria-alac"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-ape"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -321,7 +321,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-asf"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-avi",
  "pieria-core",
@@ -330,7 +330,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-ass"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "harfrust",
  "pieria-core",
@@ -342,7 +342,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-audio"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-aac",
  "pieria-ac3",
@@ -369,11 +369,11 @@ dependencies = [
 
 [[package]]
 name = "pieria-av1-tables"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "pieria-av1dec"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-av1-tables",
  "pieria-core",
@@ -382,7 +382,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-av1enc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-av1-tables",
  "pieria-core",
@@ -391,7 +391,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-avi"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -399,25 +399,25 @@ dependencies = [
 
 [[package]]
 name = "pieria-bits"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-compress"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-core"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "pieria-dolby-vision"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -425,7 +425,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-downmix"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -433,7 +433,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-dts"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -441,7 +441,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-flac"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-fmp4"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -519,7 +519,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-gpu"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ash",
  "pieria-core",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-h264"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-h264enc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-videnc",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-headers"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -552,7 +552,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-hevc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -560,7 +560,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-hevcenc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-videnc",
@@ -568,7 +568,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-identify"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-ape",
  "pieria-asf",
@@ -590,21 +590,21 @@ dependencies = [
 
 [[package]]
 name = "pieria-inflate"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-jpeg"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-loudness"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "ebur128",
  "pieria-audio",
@@ -614,7 +614,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-mkv"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-inflate",
@@ -622,21 +622,21 @@ dependencies = [
 
 [[package]]
 name = "pieria-mp3"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-mp4"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-mpc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -645,14 +645,14 @@ dependencies = [
 
 [[package]]
 name = "pieria-mpeg2"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-mpeg4"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-mpeg2",
@@ -661,7 +661,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-nvenc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libloading 0.9.1",
  "pieria-core",
@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-ogg"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-opus"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -689,7 +689,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-pcm"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -697,11 +697,11 @@ dependencies = [
 
 [[package]]
 name = "pieria-planes"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "pieria-probe"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-aac",
  "pieria-alac",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-quality"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-vorbis",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-remux"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-asf",
  "pieria-avi",
@@ -749,7 +749,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-resample"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "rubato",
@@ -757,21 +757,21 @@ dependencies = [
 
 [[package]]
 name = "pieria-scale"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-silence"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]
 
 [[package]]
 name = "pieria-subs"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -780,7 +780,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-truehd"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-ts"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-bits",
  "pieria-core",
@@ -798,7 +798,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-vaapi"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "libloading 0.9.1",
  "pieria-core",
@@ -809,7 +809,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-vc1"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -817,11 +817,11 @@ dependencies = [
 
 [[package]]
 name = "pieria-videnc"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "pieria-vorbis"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-vp8"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -839,7 +839,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-vp9"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
  "pieria-headers",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "pieria-wavpack"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "pieria-core",
 ]

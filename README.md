@@ -5,10 +5,12 @@ A media engine in Rust for [Melete](https://github.com/Virel0/Melete),
 from the published specifications. It reads, repackages, decodes and encodes the media those apps
 use, and nothing more.
 
-Pieria is in development. Its [command-line tool](crates/pieria-cli/src/main.rs) can
-describe a file, list keyframes, remux streams into HLS or Matroska, convert audio and
-transcode video. Support varies by container, codec and hardware. The move from ffprobe
-to Pieria in Melete is [tracked here](https://github.com/Virel0/Pieria/issues/473).
+Version 0.1.0 is the first release ([`CHANGELOG.md`](CHANGELOG.md)). The
+[command-line tool](crates/pieria-cli/src/main.rs) can describe a file, list keyframes, remux
+streams into HLS or Matroska, convert audio and transcode video. Before 1.0 its commands and
+their output may change between minor versions. Support varies by container, codec and
+hardware. The move from ffprobe to Pieria in Melete is
+[tracked here](https://github.com/Virel0/Pieria/issues/473).
 
 For example, `pieria probe FILE` prints a JSON report of the file and its streams.
 `pieria keyframes FILE` lists the seek points for its first video stream. The
