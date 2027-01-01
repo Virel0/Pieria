@@ -108,7 +108,7 @@ enum Muxer {
 }
 
 impl<'a> Hls<'a> {
-    /// Segments in `dir`, the first numbered `first`, each starting at its time in `starts_ns`.
+    /// Segments in `dir` from number `first` on, number n starting at the n-th of `starts_ns`.
     pub(crate) fn new(
         dir: &'a Path,
         (first, starts_ns): (usize, &[i64]),
@@ -119,7 +119,7 @@ impl<'a> Hls<'a> {
         Ok(Self {
             dir,
             out: Segments::new(dir, first, starts_ns, CLOCK, fmp4),
-            last: (first + starts_ns.len()).saturating_sub(1),
+            last: starts_ns.len().saturating_sub(1),
             offset_ns,
             video: None,
             audio: None,
