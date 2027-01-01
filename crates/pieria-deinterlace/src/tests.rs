@@ -42,7 +42,7 @@ fn made(
     let mut first: Option<Option<Vec<u8>>> = None;
     for at in simd::sets() {
         let mut out = vec![1, 2, 3];
-        let mut deinterlacer = Deinterlacer::at(at, &Limits::default());
+        let mut deinterlacer = Deinterlacer::at(at, Threads::ONE, &Limits::default());
         let changed = deinterlacer.picture(shape(size, depth), now, near, &mut out);
         let got = match changed.unwrap() {
             true => Some(out),
@@ -213,6 +213,32 @@ fn every_size_has_its_lines() {
                     let got = made((size, 10), (&deep(&now, 1), first), near);
                     assert!(got.is_none() || h > 1, "{size:?}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "pictures large enough to share take it hours")]
+fn every_count_of_threads_makes_the_same_picture() {
+    let scene = waves(2);
+    for size in [[1281, 821], [1600, 1311]] {
+        let whole = |t: usize| woven(size, [t, t], &scene);
+        let [before, now] = [2, 4].map(|t| woven(size, [t, t + 1], &scene));
+        // Filtered, and a telecine's, which takes the lines of the picture before.
+        for (now, before) in [(now, before), (woven(size, [2, 3], &scene), whole(2))] {
+            let mut first = None;
+            for threads in [1, 2, 3, 4] {
+                let limits = Limits::default();
+                let mut deinterlacer = Deinterlacer::threaded(Threads::new(threads), &limits);
+                let (given, mut out) = ((&now[..], First::Top), Vec::new());
+                let near = Near::Before(&before[..]);
+                let made = deinterlacer.picture(shape(size, 8), given, near, &mut out);
+                assert!(made.unwrap());
+                assert!(
+                    *first.get_or_insert_with(|| out.clone()) == out,
+                    "{threads}"
+                );
             }
         }
     }
