@@ -19,6 +19,10 @@ use crate::tables::ac_q;
 pub(crate) const KEY_SHARE: f64 = 4.0;
 /// Over how many frames the buffer's surplus or shortfall is paid back.
 pub(crate) const HORIZON: f64 = 8.0;
+/// [`KEY_SHARE`] and [`HORIZON`] for [`crate::Preset::LIVE`]: with the buffer paid back
+/// over more frames the quantizer moves less from one to the next, and with both the same
+/// bytes scored higher on film (`docs/decisions/av1-encoder.md`).
+const LIVE_PACE: (f64, f64) = (3.0, 48.0);
 /// The most an inter frame's quantizer index moves from the frame before.
 pub(crate) const MAX_STEP: u8 = 24;
 /// How much of a new measurement replaces the model's old one.
@@ -33,6 +37,15 @@ const MAX_SLOPE: f64 = 8.0;
 /// the two frames' bits to say how they fall with it: nearer, and the frames' own
 /// differences outweigh the step's.
 const MOVED: f64 = 0.05;
+
+/// The first quantizer whose AC step at `bit_depth` is `factor` times that of `quantizer`
+/// or more.
+pub(crate) fn scaled(bit_depth: u8, quantizer: u8, factor: f64) -> u8 {
+    let step = f64::from(ac_q(bit_depth, quantizer)) * factor;
+    (1..=u8::MAX)
+        .find(|&q| f64::from(ac_q(bit_depth, q)) >= step)
+        .unwrap_or(u8::MAX)
+}
 
 /// How a sequence picks each frame's quantizer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +77,9 @@ pub(crate) struct Controller {
     /// Samples in a luma plane.
     samples: f64,
     bit_depth: u8,
+    /// How many inter frames' bits a key frame's share is worth, and over how many frames
+    /// the buffer is paid back.
+    pace: (f64, f64),
     /// Whether the controller is steep ([`Controller::steep`]).
     steep: bool,
     /// The power of the step that inter frames' bits were last seen to fall as, 1 or more.
@@ -102,6 +118,7 @@ impl Controller {
             last: quantizer,
             samples: samples as f64,
             bit_depth,
+            pace: (KEY_SHARE, HORIZON),
             steep: false,
             slope: 1.0,
             before: None,
@@ -116,11 +133,20 @@ impl Controller {
         self.steep = steep;
     }
 
+    /// Paces the controller as [`crate::Preset::LIVE`]'s if `live`, else as the others'.
+    pub(crate) fn pace(&mut self, live: bool) {
+        self.pace = if live {
+            LIVE_PACE
+        } else {
+            (KEY_SHARE, HORIZON)
+        };
+    }
+
     /// The bits a frame should take: a key frame's share if `key`, else an inter frame's, in
     /// sequences of a key frame every `interval` frames.
     pub(crate) fn share(&self, key: bool, interval: u32) -> f64 {
         let n = f64::from(interval.max(1));
-        let key_share = KEY_SHARE.min(n);
+        let key_share = self.pace.0.min(n);
         let unit = self.per_frame * n / (key_share + n - 1.0);
         if key { unit * key_share } else { unit }
     }
@@ -128,7 +154,7 @@ impl Controller {
     /// The bits the next frame aims for.
     pub(crate) fn target(&self, key: bool, interval: u32) -> f64 {
         let share = self.share(key, interval);
-        (share - self.buffer / HORIZON).clamp(share / 4.0, share * 2.0)
+        (share - self.buffer / self.pace.1).clamp(share / 4.0, share * 2.0)
     }
 
     /// The quantizer for the next frame, a key frame if `key`.
@@ -203,6 +229,12 @@ impl Controller {
         if let Some(slot) = self.hardness.get_mut(usize::from(!key)) {
             *slot = Some(slot.map_or(measured, |h| h + LEARN * (measured - h)));
         }
+    }
+
+    /// Counts `bits` more than frames were counted with, or fewer if negative, where they
+    /// were counted before all were coded.
+    pub(crate) fn owe(&mut self, bits: f64) {
+        self.buffer += bits;
     }
 
     /// Counts a frame, a key frame if `key`, coded at `quantizer` in `bits`, against its

@@ -1,6 +1,7 @@
 //! AV1 on the processor: `pieria-av1enc` given the pictures [`super`] is, and its temporal units
-//! made what a container holds. Each picture is coded as it comes, predicted from the one before
-//! alone, so none is put out in another order.
+//! made what a container holds. Each unit shows one picture, in the order they came, and holds
+//! the hidden frames coded before it, where pictures are coded in groups ([`BETWEEN`]); a unit
+//! may then come out some pictures after its own went in.
 
 use std::collections::VecDeque;
 
@@ -24,6 +25,12 @@ const FIRST_QUANTIZER: u8 = 110;
 /// decoders read so. How many there are hangs on the picture's size alone, so that a run gives the
 /// same bytes on any number of threads.
 const TILED: u64 = 500_000;
+
+/// The most pictures coded as one group, the last first and the rest between two others. One:
+/// each picture is coded as it comes. The encoder is ready for 2
+/// (`docs/benchmarks/2026-12-31-av1-between.md`), which gives a unit some pictures after its own
+/// went in.
+const BETWEEN: u32 = 1;
 
 /// `seq_level_idx` 31, which claims no level's limits.
 const NO_LEVEL: u8 = 31;
@@ -113,7 +120,8 @@ impl Settings {
             })
             .with_threads(threads)
             .with_rate(self.rate)?
-            .with_signal(signal)?;
+            .with_signal(signal)?
+            .with_between(BETWEEN);
         Ok(Encoder {
             header: gop.encoder().sequence_header(),
             light: av1_light_obus(&light(&self.described)),
@@ -237,7 +245,32 @@ impl Codes for Encoder {
             self.gop.start_group();
         }
         let [y, u, v] = &self.planes;
-        let mut data = self.gop.encode(&Picture { y, u, v })?.data;
+        let units = self.gop.push(&Picture { y, u, v })?;
+        // A key picture's unit is the last of those its push gives: the ones before it show
+        // the pictures that were held back.
+        let last = units.len().saturating_sub(1);
+        for (n, unit) in units.into_iter().enumerate() {
+            self.unit(unit.data, key && n == last)?;
+        }
+        // A shared picture has no buffer to give back.
+        Ok(picture.shared.is_none().then_some(picture.data))
+    }
+
+    fn take(&mut self) -> Option<Coded> {
+        self.coded.pop_front()
+    }
+
+    fn finish(&mut self) -> Result<(), Error> {
+        for unit in self.gop.flush()? {
+            self.unit(unit.data, false)?;
+        }
+        Ok(())
+    }
+}
+
+impl Encoder {
+    /// Takes the temporal unit `data`, which shows the next picture, a key picture if `key`.
+    fn unit(&mut self, mut data: Vec<u8>, key: bool) -> Result<(), Error> {
         // Every unit of the encoder's has the sequence header, which a container's says key
         // pictures by: theirs keep it, and the light goes after it.
         let header = DELIMITER..DELIMITER + self.header.len();
@@ -258,15 +291,6 @@ impl Codes for Encoder {
             key,
         });
         self.pushed += 1;
-        // A shared picture has no buffer to give back.
-        Ok(picture.shared.is_none().then_some(picture.data))
-    }
-
-    fn take(&mut self) -> Option<Coded> {
-        self.coded.pop_front()
-    }
-
-    fn finish(&mut self) -> Result<(), Error> {
         Ok(())
     }
 }

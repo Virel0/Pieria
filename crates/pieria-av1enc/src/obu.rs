@@ -3,10 +3,12 @@
 //! OBU and a tile group OBU for each group of tiles.
 //!
 //! The sequence header turns off every tool the encoder doesn't use: 64 × 64 superblocks, no
-//! filter intra or intra edge filter, no compound, warped or dual-filter tools and no order
-//! hints (so no motion field from earlier frames and no skip mode), no screen content tools, no
-//! superres, no film grain; CDEF and loop restoration only when they are among the tools
-//! asked for. Each frame is shown: a key frame, or an
+//! filter intra or intra edge filter, no masked compound, warped or dual-filter tools, no
+//! screen content tools, no superres, no film grain; CDEF and loop restoration only when
+//! they are among the tools asked for; order hints only for streams whose frames are coded
+//! out of order or name their references by slot (`crate::order`), and then without the
+//! motion field from earlier frames or distance weights. Without them each frame is shown: a
+//! key frame, or an
 //! inter frame predicting from the frame before, which every reference slot names and only
 //! slot 0 is refreshed with. A key frame starts from the default CDFs; an inter frame too,
 //! unless its tiling carries CDFs, when it loads those of the frame before; a frame saves its
@@ -17,6 +19,7 @@
 
 use crate::bits::{BitWriter, leb128};
 use crate::frame::ALLOW_HIGH_PRECISION_MV;
+use crate::order::HINT_BITS;
 use crate::signal::Signal;
 use crate::tiles::{Layout, TileLimits};
 use crate::tools::{Filters, Tools};
@@ -82,11 +85,23 @@ pub(crate) fn sequence_header(stream: &Stream, tools: Tools) -> Vec<u8> {
 /// The payload of a sequence header OBU (5.5) for `stream` at `seq_level_idx` `level`,
 /// enabling the in-loop filters of `tools` that need it and saying what `signal` does of the
 /// pictures' samples.
+#[cfg(test)]
 pub(crate) fn sequence_header_at(
     stream: &Stream,
     tools: Tools,
     level: u32,
     signal: &Signal,
+) -> Vec<u8> {
+    sequence_header_with(stream, tools, level, (signal, false))
+}
+
+/// [`sequence_header_at`] of a stream with order hints if `ordered`, so that frames may be
+/// coded in another order than they are shown, and predict from two others.
+pub(crate) fn sequence_header_with(
+    stream: &Stream,
+    tools: Tools,
+    level: u32,
+    (signal, ordered): (&Signal, bool),
 ) -> Vec<u8> {
     let mut w = BitWriter::new();
     w.f(3, 0); // seq_profile: Main, 8 or 10 bits 4:2:0.
@@ -114,9 +129,16 @@ pub(crate) fn sequence_header_at(
     w.flag(false); // enable_masked_compound
     w.flag(false); // enable_warped_motion
     w.flag(false); // enable_dual_filter
-    w.flag(false); // enable_order_hint
+    w.flag(ordered); // enable_order_hint
+    if ordered {
+        w.flag(false); // enable_jnt_comp
+        w.flag(false); // enable_ref_frame_mvs
+    }
     w.flag(false); // seq_choose_screen_content_tools
     w.flag(false); // seq_force_screen_content_tools
+    if ordered {
+        w.f(3, HINT_BITS - 1); // order_hint_bits_minus_1
+    }
     w.flag(false); // enable_superres
     w.flag(tools.cdef); // enable_cdef
     w.flag(tools.restoration); // enable_restoration
@@ -199,6 +221,7 @@ pub(crate) fn frame(stream: &Stream, base_q_idx: u8, filters: &Filters, tile: &[
     };
     let header = Header {
         base_q_idx,
+        chroma_delta: 0,
         inter: false,
         filters,
         layout: &layout,
@@ -223,6 +246,8 @@ const REFS_PER_FRAME: usize = 7;
 pub(crate) struct Header<'a> {
     /// `base_q_idx`.
     pub(crate) base_q_idx: u8,
+    /// `DeltaQUDc` and `DeltaQUAc`.
+    pub(crate) chroma_delta: i32,
     /// An inter frame, not a key frame.
     pub(crate) inter: bool,
     /// The in-loop filters' parameters.
@@ -243,16 +268,23 @@ pub(crate) struct Header<'a> {
 pub(crate) fn frame_header(h: &Header<'_>) -> BitWriter {
     let inter = h.inter;
     let mut w = BitWriter::new();
-    w.flag(false); // show_existing_frame
-    w.f(2, u32::from(inter)); // frame_type: KEY_FRAME or INTER_FRAME
-    w.flag(true); // show_frame
-    if inter {
-        w.flag(false); // error_resilient_mode
+    let order = h.filters.order.as_ref();
+    if let Some(order) = order {
+        order.start(inter, &mut w);
+    } else {
+        w.flag(false); // show_existing_frame
+        w.f(2, u32::from(inter)); // frame_type: KEY_FRAME or INTER_FRAME
+        w.flag(true); // show_frame
+        if inter {
+            w.flag(false); // error_resilient_mode
+        }
+        w.flag(false); // disable_cdf_update
+        w.flag(false); // frame_size_override_flag
+        // order_hint takes no bits without order hints.
     }
-    w.flag(false); // disable_cdf_update
-    w.flag(false); // frame_size_override_flag
-    // order_hint takes no bits without order hints.
-    if inter {
+    if let (Some(order), true) = (order, inter) {
+        order.references(&mut w);
+    } else if inter {
         // primary_ref_frame: slot 0 through ref_frame_idx[ 0 ], or none.
         w.f(3, if h.primary_ref { 0 } else { PRIMARY_REF_NONE });
         w.f(8, 1); // refresh_frame_flags: slot 0, which every reference names.
@@ -275,8 +307,13 @@ pub(crate) fn frame_header(h: &Header<'_>) -> BitWriter {
     // quantization_params( ) (5.9.12).
     w.f(8, u32::from(h.base_q_idx));
     w.flag(false); // DeltaQYDc: delta_coded
-    w.flag(false); // DeltaQUDc: delta_coded
-    w.flag(false); // DeltaQUAc: delta_coded
+    // DeltaQUDc, then DeltaQUAc; V takes U's without separate_uv_delta_q.
+    for _ in 0..2 {
+        w.flag(h.chroma_delta != 0); // delta_coded
+        if h.chroma_delta != 0 {
+            w.su(7, h.chroma_delta); // delta_q
+        }
+    }
     w.flag(false); // using_qmatrix
     w.flag(false); // segmentation_enabled
     if h.base_q_idx > 0 {
@@ -290,7 +327,9 @@ pub(crate) fn frame_header(h: &Header<'_>) -> BitWriter {
         lr_params(lr, &mut w);
     }
     w.flag(false); // tx_mode_select: TX_MODE_LARGEST
-    if inter {
+    if let (Some(order), true) = (order, inter) {
+        order.reference_mode(&mut w);
+    } else if inter {
         w.flag(false); // reference_select
         // skip_mode_present isn't coded without reference_select, nor allow_warped_motion
         // without enable_warped_motion.

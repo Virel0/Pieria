@@ -2,6 +2,7 @@
 
 mod apart;
 mod buffers;
+mod described;
 pub(crate) mod flow;
 mod symbols;
 mod tiled;
@@ -15,9 +16,10 @@ use crate::deblock::{self, Area, LoopFilter};
 use crate::forward::Forward;
 use crate::frame::FrameState;
 use crate::inter::Reference;
-use crate::obu::{self, Stream, fits_one_tile, kind};
+use crate::obu::{self, fits_one_tile, kind};
 use crate::plane::Plane;
 use crate::preset::Preset;
+use crate::quant::chroma_delta;
 use crate::restore;
 use crate::signal::Signal;
 use crate::tiles::{Layout, Tiling};
@@ -100,6 +102,11 @@ pub struct Encoder {
     reconstruction: bool,
     /// Buffers kept between frames.
     spare: buffers::Spare,
+    /// Whether the stream has order hints, its frames coded in another order than shown.
+    pub(crate) ordered: bool,
+    /// What the header of the next frame coded step by step says of its place, in such a
+    /// stream.
+    pub(crate) order: Option<crate::order::Order>,
 }
 
 /// What an inter frame predicts from: the reconstruction of the frame before and, where the
@@ -169,6 +176,8 @@ impl Encoder {
             preset: Preset::SLOWEST,
             reconstruction: false,
             spare: buffers::Spare::default(),
+            ordered: false,
+            order: None,
         })
     }
 
@@ -230,45 +239,19 @@ impl Encoder {
         self.preset.effort().fast
     }
 
+    /// How many threads a frame is coded on.
+    pub(crate) fn thread_count(&self) -> usize {
+        self.threads.get()
+    }
+
+    /// Whether the encoder searches with [`Preset::LIVE`].
+    pub(crate) fn live(&self) -> bool {
+        self.preset.effort().live
+    }
+
     /// Whether each frame's CDFs carry to the next.
     pub(crate) fn carries_cdfs(&self) -> bool {
         self.layout.carry
-    }
-
-    fn stream(&self) -> Stream {
-        Stream {
-            width: self.settings.width,
-            height: self.settings.height,
-            bit_depth: self.settings.bit_depth,
-        }
-    }
-
-    /// The sequence header OBU's payload.
-    fn header(&self) -> Vec<u8> {
-        obu::sequence_header_at(&self.stream(), self.tools, self.level, &self.signal)
-    }
-
-    /// The sequence header OBU, as an AV1 configuration record's `configOBUs` carry it.
-    pub fn sequence_header(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        obu::obu(kind::SEQUENCE_HEADER, &self.header(), &mut out);
-        out
-    }
-
-    /// The AV1 configuration record MP4's `av1C` box and Matroska's `CodecPrivate` hold (AV1
-    /// Codec ISO Media File Format Binding, 2.3.3): marker and version, the sequence header's
-    /// profile, level, tier, bit depth and chroma format, no presentation delay, and the
-    /// sequence header OBU as its `configOBUs`.
-    pub fn config_record(&self) -> Vec<u8> {
-        let high_bitdepth = u8::from(self.settings.bit_depth > 8);
-        let level = self.level as u8;
-        // seq_profile 0 and seq_level_idx_0 as the sequence header has it; seq_tier_0 0,
-        // high_bitdepth, twelve_bit 0, monochrome 0, chroma_subsampling_x and _y 1,
-        // chroma_sample_position.
-        let depth_and_chroma = (high_bitdepth << 6) | 0b1100 | self.signal.chroma_position;
-        let mut out = vec![0x81, level & 0x1f, depth_and_chroma, 0];
-        out.extend_from_slice(&self.sequence_header());
-        out
     }
 
     /// Encodes `picture` as a key frame. A frame whose OBUs would be more than
@@ -399,6 +382,7 @@ impl Encoder {
             filters: &filters,
             cdfs: &cdfs,
             bound: self.bound(),
+            chroma_delta: chroma_delta(qindex, self.live()),
             inter: reference.is_some(),
             carried,
             threads,
@@ -436,24 +420,6 @@ impl Encoder {
         (encoded, saved, planes)
     }
 
-    /// Keeps the buffers of `frame`, which is coded or given up, for a later frame.
-    fn keep_frame(&self, frame: FrameState) {
-        let FrameState {
-            source,
-            recon,
-            grid,
-            ..
-        } = frame;
-        for planes in [source, recon] {
-            if planes.iter().any(|p| p.width() > 0) {
-                self.spare.keep(planes);
-            }
-        }
-        if grid.dims() != (0, 0) {
-            self.spare.keep_grid(grid);
-        }
-    }
-
     /// Chooses the in-loop filters' parameters for `frame`, whose blocks are all decided and
     /// reconstructed, and filters its reconstruction with them as a decoder will; with CDEF,
     /// also the set of strengths of each 64 × 64 block, and with loop restoration each unit's
@@ -461,7 +427,7 @@ impl Encoder {
     /// part of the way.
     fn filter(&self, frame: &mut FrameState) -> Result<Filters, Error> {
         let lf = if self.tools.deblock && self.preset.effort().fast {
-            deblock::by_quantizer(frame.qindex)
+            deblock::levels_for(frame.qindex, self.live())
         } else if self.tools.deblock {
             deblock::choose_to(frame, self.preset.effort().deblock_step)
         } else {
@@ -473,6 +439,7 @@ impl Encoder {
         }
         let mut filters = Filters {
             lf,
+            order: self.order,
             ..Filters::default()
         };
         let deblocked = self.tools.restoration.then(|| frame.recon.clone());

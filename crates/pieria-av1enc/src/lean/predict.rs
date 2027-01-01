@@ -100,6 +100,48 @@ fn second<T: Sample>(rows: &[i16], (w, h): (usize, usize), fy: usize, out: &mut 
     }
 }
 
+/// One frame's part of a prediction from two frames (7.11.3.4 with `InterRound1` 7): the
+/// `w` × `h` block at column `at.1` of row `at.2` of the plane numbered `at.0`, moved by
+/// `mv` in `reference`, at sixteen times a sample's scale, into `out` by rows.
+pub(crate) fn predict_wide<T: Sample>(
+    reference: &Plane<T>,
+    at: (usize, usize, usize),
+    (w, h): (usize, usize),
+    mv: Mv,
+    out: &mut [i16],
+    passes: &mut Passes,
+) {
+    let ((ix, fx), (iy, fy)) = place(at, mv);
+    if fy == 0 {
+        // The second filter is `{ 0, 0, 0, 128, 0, 0, 0, 0 }`, which its rounding undoes.
+        first(reference, (ix, fx), (iy, h), w, out);
+        return;
+    }
+    first(reference, (ix, fx), (iy - 3, h + 7), w, &mut passes.rows);
+    let taps = taps_16(if h <= 4 { 4 } else { 0 }, fy).map(i32::from);
+    for (r, line) in out.chunks_mut(w).take(h).enumerate() {
+        let from = passes.rows.get(r * w..(r + 8) * w).unwrap_or(&[]);
+        let mut sums = [0i32; 64];
+        for (row, t) in from.chunks(w).zip(taps) {
+            for (s, &v) in sums.iter_mut().zip(row) {
+                *s += i32::from(v) * t;
+            }
+        }
+        for (d, s) in line.iter_mut().zip(sums) {
+            *d = ((s + 64) >> 7) as i16;
+        }
+    }
+}
+
+/// The mean of two frames' parts as [`predict_wide`] makes them, rounded and clipped to
+/// the depth (7.11.3.1, `COMPOUND_AVERAGE`), into `out`.
+pub(crate) fn average<T: Sample>(a: &[i16], b: &[i16], out: &mut [T]) {
+    let max = i32::from(most::<T>());
+    for (d, (&a, &b)) in out.iter_mut().zip(a.iter().zip(b)) {
+        *d = T::of(((i32::from(a) + i32::from(b) + 16) >> 5).clamp(0, max) as u16);
+    }
+}
+
 /// The first pass of a luma block's prediction, kept for vectors that differ in their row
 /// component alone.
 pub(crate) struct Column {

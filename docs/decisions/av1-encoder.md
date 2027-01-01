@@ -716,6 +716,32 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   at the same SSIM. A choice that moves the bytes by more than a few in a hundred is
   measured at a bit rate: against another encoder's curve at constant quantizers, spending
   more bytes alone shows as a gain.
+
+  Where its bits go (decided 2026-12-31, `docs/benchmarks/2026-12-31-av1-weigh.md`), each
+  step measured at bit rates on four clips of film against SVT-AV1 at preset 10:
+  - chroma is coded 25 quantizer indices finer than luma (`DeltaQUDc` and `DeltaQUAc`, which
+    hold for V too), because half to three quarters of its blocks had no level; its
+    deblocking levels are half as strong again;
+  - a lone last level of ±1 must save 9 bits' worth of error, not 3.5, and a block with
+    residual must beat the one without by 20 bits, because both took fewer bytes at the same
+    VMAF, SSIM and luma PSNR;
+  - rate control gives a key frame three shares, not four, and pays its buffer back over 48
+    frames, not 8, because a steadier quantizer scored higher at the same bytes;
+  - which planes of a block get a transform tried follows from sums of the differences over
+    squares of 8 × 8 (`crate::lean::left`) and no longer from the sum of absolute
+    differences: the sums tell a block whose levels won't pay from one whose will far
+    better, because noise nearly vanishes from them. Fine detail does too, so a plane with
+    more than 0.03 of a squared step of error a sample is always tried;
+  - a vector is refined to quarter samples past a sixth of the step, not a twelfth, and a
+    64 × 64 square goes whole within a thirty-second, not a twenty-fourth.
+
+  Together, in the bytes that give SVT-AV1's score: 3.6 points fewer by VMAF, 0.9 by luma
+  SSIM, 4.2 by luma PSNR and 63 by chroma PSNR, for 11 % fewer instructions.
+  Measured and not taken: a quantizer for each superblock, finer where the picture is flat
+  (1 point by SSIM for 1 by VMAF) or where later pictures inherit it (1.3 points by VMAF and
+  2.8 by SSIM with four pictures held back, for a search about as dear as the one there is);
+  a quantizer for chroma that closes the gap to SVT-AV1 whole, which costs more by the other
+  scores than it is worth.
 - **No pyramid** (decided 2026-12-30). Frames coded out of their shown order were built and
   measured, and are not in the code: groups of 2 to 16 pictures with order hints, the last
   coded first and hidden (`show_existing_frame` at its turn), the ones between predicting
@@ -734,6 +760,56 @@ the configuration record, the AV1 Codec ISO Media File Format Binding.
   without reordering took 3 to 6 % more bytes by VMAF. What would change it: skip mode,
   vectors taken from frames already coded, and cheaper frames far from their reference
   (`docs/benchmarks/2026-12-30-av1-live.md`).
+- **Preset `LIVE` in groups, the pictures between from two others** (decided 2026-12-31,
+  `docs/benchmarks/2026-12-31-av1-between.md`). This takes the place of the pyramid tried
+  and taken out the day before, whose syntax it keeps. `Gop::with_between` has a sequence
+  at `LIVE` code its pictures in groups of up to 2, 4 or 8; `Gop::push` then takes pictures
+  and gives the temporal units that are ready, each showing one picture in the order they
+  came, and `Gop::flush` codes what waits. `Gop::start_group` still puts a key picture
+  where it is asked for: the pictures held back are coded first, in smaller groups. A
+  sequence without groups codes the bytes it did, and only streams with groups have order
+  hints in their sequence header.
+  - A group's last picture is coded first, from the last of the group before, and hidden
+    (`showable_frame`); the pictures between are coded from the frame shown before them
+    and the frame shown after, halfway first; the hidden frames are shown in their turn
+    (`show_existing_frame`). A unit holds the hidden frames coded before the picture it
+    shows. The frames others predict from take three reference slots in turn and one for
+    each level between; a frame nothing predicts from refreshes none.
+  - A block of a frame between predicts from `LAST_FRAME`, from `BWDREF_FRAME` or from
+    both with their predictions averaged (7.11.3.1, each rounded with `InterRound1` 7),
+    its reference frames, compound mode and vectors coded with the contexts of 8.3.2 and
+    the stack of 7.10.2 for two frames, without the motion field of earlier frames. A
+    block that takes both with the stack's first vectors and has no residual is coded in
+    skip mode (`skip_mode_present`), which the tile's writer decides as it decides modes.
+  - Each coded frame keeps the vector of every 8 × 8 block. A block of a frame between
+    starts from the vector at its place, scaled by the frames' distances, the stack's first
+    pair, its parent's vectors and zero, tried on both frames and on their mean; each frame
+    is searched only where none predicts within a sixteenth of the step a sample.
+  - A frame nothing predicts from is coded at 1.4 times the step of its group's last
+    frame, and one between that others predict from at 1.15. What the first leaves out is
+    not carried on, so its bounds are looser: a 64 × 64 square whole within a twelfth of
+    the step a sample, the transform untried within an eighth, intra blocks tried past
+    three steps. The encoder doesn't filter it and makes no small copies or borders of it,
+    unless its reconstruction is asked for; the stream says its filters as for any frame.
+  - Such frames wait for the first frame of the next group and are coded beside it, on
+    threads of their own: a third as many more as the sequence was given, which the first
+    frame leaves idle part of the time. Units so come out a group later. One thread codes
+    them in turn. Every thread count codes the same stream.
+  - The rate's state picks one quantizer a group, counts the group at once with the
+    frames still to code at the share of the first frame's bits such frames last took, and
+    settles the difference once they are coded.
+  - A group's size follows its pictures. Where the search leaves a sample of a group's last
+    picture more than 2.0 at 8 bits (the 64 × 64 blocks' sums of absolute differences over
+    the picture's samples), the next group holds half as many pictures, and under 1.2
+    twice as many, up to the size asked for; after a key picture at most 2. Pictures full
+    of grain are so coded each from the one before, which measured better for them.
+  - Measured on two film clips against each picture from the one before: 9 to 11 % fewer
+    cycles on one thread, 3 to 10 % less wall time on 12, the bytes at the same luma SSIM 18 points nearer SVT-AV1's, at
+    the same chroma PSNR 42 points, at the same VMAF 7 points further. Two clips with grain
+    stayed within 2 points on VMAF and gained 1 to 16 on the others. Groups of 4 and 8
+    measured no better than 2. `transcode` still codes each picture as it comes: its tests
+    take a unit for every picture pushed, and whether it holds pictures back is the app's
+    to decide.
 - **Later stages,** as planned: (3) the deblocking filter, CDEF and loop restoration, and rate
   control; (4) tiles, threads, SIMD with safe twins and speed presets; then quality and speed
   against SVT-AV1. The speed rule (`speed-and-memory.md`) holds: apps keep CPU AV1 encoding

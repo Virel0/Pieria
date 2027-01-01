@@ -3,6 +3,7 @@
 
 use crate::cdef::{Cdef, Choices};
 use crate::deblock::LoopFilter;
+use crate::order::Order;
 use crate::restore::Restoration;
 
 /// Which in-loop filters frames use. [`crate::Encoder::new`] and [`crate::Gop::new`] start
@@ -42,6 +43,9 @@ pub(crate) struct Filters {
     pub(crate) cdef: Option<(Cdef, Choices)>,
     /// `lr_params( )` and every unit's filter, if the sequence enables loop restoration.
     pub(crate) lr: Option<Restoration>,
+    /// The frame's place among the others, in a stream with order hints: what its header says
+    /// of that, which the filters' parameters travel with.
+    pub(crate) order: Option<Order>,
 }
 
 impl Filters {

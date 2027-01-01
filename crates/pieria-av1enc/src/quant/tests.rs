@@ -1,4 +1,4 @@
-use super::{Quantizer, end_of_block};
+use super::{Quantizer, chroma_delta, end_of_block};
 
 #[test]
 fn the_steps_come_from_the_lookups() {
@@ -185,4 +185,26 @@ fn only_the_rows_that_can_hold_a_level_need_quantizing() {
             }
         }
     }
+}
+
+#[test]
+fn only_the_live_preset_codes_chroma_finer_and_never_without_loss() {
+    for qindex in 0..=255u8 {
+        assert_eq!(chroma_delta(qindex, false), 0);
+        let delta = chroma_delta(qindex, true);
+        // Within the 7 bits of su( 7 ), and an index that isn't 0 stays so.
+        assert!((-63..=0).contains(&delta));
+        assert!(i32::from(qindex) + delta >= i32::from(qindex.min(1)));
+        for depth in [8, 10] {
+            let [luma, chroma] = Quantizer::live(depth, qindex);
+            let plain = Quantizer::new(depth, qindex);
+            assert_eq!((luma.dc(), luma.ac()), (plain.dc(), plain.ac()));
+            let finer = Quantizer::new(depth, (i32::from(qindex) + delta) as u8);
+            assert_eq!((chroma.dc(), chroma.ac()), (finer.dc(), finer.ac()));
+        }
+    }
+    assert_eq!(
+        [1, 2, 26, 27, 255].map(|q| chroma_delta(q, true)),
+        [0, -1, -25, -25, -25]
+    );
 }

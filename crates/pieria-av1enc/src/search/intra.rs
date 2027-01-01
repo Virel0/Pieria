@@ -24,6 +24,7 @@ impl Search<'_> {
             skip,
             levels: [luma, u, v],
             inter: None,
+            second: Default::default(),
         };
         self.frame.grid.store(&block);
         (

@@ -1,12 +1,16 @@
 //! The motion vector stack of 7.10.2 (`find_mv_stack`) for a block predicted from
-//! `LAST_FRAME` alone, as the frames here are coded: no compound prediction, global motion
-//! of type `IDENTITY` (so `GlobalMvs[ 0 ]` is zero), no motion field from earlier frames
-//! (`use_ref_frame_mvs` 0, which the sequence header's lack of order hints implies), every
-//! `RefFrameSignBias` 0 and `force_integer_mv` 0. The stack gives the candidates `NEARESTMV`,
+//! `LAST_FRAME`, from `BWDREF_FRAME` or from both, as the frames here are coded: global
+//! motion of type `IDENTITY` (so `GlobalMvs` are zero), no motion field from earlier frames
+//! (`use_ref_frame_mvs` 0), `RefFrameSignBias` 0 for `LAST_FRAME` and 1 for `BWDREF_FRAME`,
+//! which a block names only where that frame is shown after its own, and
+//! `force_integer_mv` 0. The stack gives the candidates `NEARESTMV`,
 //! `NEARMV` and `NEWMV` start from, and the contexts of `new_mv`, `zero_mv`, `ref_mv` and
 //! `drl_mode`.
 
-use crate::frame::{Entry, Grid, Inter, Mv, TileRect, inter_mode};
+use crate::frame::{Entry, Grid, Inter, Mv, Refs, TileRect, inter_mode};
+
+mod extra;
+mod pair;
 
 /// `REF_CAT_LEVEL`: the bonus weight of the candidates next to the block.
 const REF_CAT_LEVEL: u32 = 640;
@@ -20,6 +24,8 @@ const MV_BORDER: i32 = 128;
 pub(crate) struct Stack {
     /// `RefStackMv[ idx ][ 0 ]`: the first `found` entries, and at least two.
     mvs: [Mv; MAX_STACK],
+    /// `RefStackMv[ idx ][ 1 ]`, of a block with two reference frames.
+    seconds: [Mv; MAX_STACK],
     weights: [u32; MAX_STACK],
     /// `NumMvFound`.
     pub(crate) found: usize,
@@ -120,14 +126,26 @@ pub(crate) fn find_with<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool
     grid: &Grid,
     (written, new): (F, N),
     tile: TileRect,
-    (r, c, bsl): (usize, usize, u32),
+    at: (usize, usize, u32),
     allow_hp: bool,
+) -> Stack {
+    find_for(grid, (written, new), tile, at, (Refs::Last, allow_hp))
+}
+
+/// [`find_with`] for a block predicted from the reference frames `refs`.
+pub(crate) fn find_for<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool>(
+    grid: &Grid,
+    (written, new): (F, N),
+    tile: TileRect,
+    (r, c, bsl): (usize, usize, u32),
+    (refs, allow_hp): (Refs, bool),
 ) -> Stack {
     let (cols, rows) = grid.dims();
     let mut f = Finder {
         grid,
         written,
         new,
+        refs,
         tile,
         r: r as isize,
         c: c as isize,
@@ -147,6 +165,8 @@ struct Finder<'a, F, N> {
     grid: &'a Grid,
     written: F,
     new: N,
+    /// The reference frames of the block the stack is for.
+    refs: Refs,
     tile: TileRect,
     r: isize,
     c: isize,
@@ -272,30 +292,23 @@ impl<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool> Finder<'_, F, N> 
         }
     }
 
-    /// The add reference motion vector process (7.10.2.7) and the search stack process
-    /// (7.10.2.8): a candidate predicted from `LAST_FRAME` adds its vector or its weight.
+    /// The add reference motion vector process (7.10.2.7) and the search stack processes
+    /// (7.10.2.8 and 7.10.2.9): a candidate predicted from the block's reference frame, or
+    /// from both of a block with two, adds its vectors or its weight.
     fn add(&mut self, mr: isize, mc: isize, weight: u32) {
         let e = self.entry(mr, mc);
         if !e.inter {
             return;
         }
-        let mv = self.lower(e.mv);
+        let Some((mv, second)) = self.candidate(mr, mc, e.mv) else {
+            return;
+        };
         let any = e.y_mode == inter_mode::ANY && (self.new)(mr as usize, mc as usize);
-        if e.y_mode == inter_mode::NEWMV || any {
+        if inter_mode::has_new(e.y_mode) || any {
             self.new_count += 1;
         }
         self.found_match = true;
-        let s = &mut self.stack;
-        if let Some(i) = s.mvs.iter().take(s.found).position(|&m| m == mv) {
-            if let Some(w) = s.weights.get_mut(i) {
-                *w += weight;
-            }
-        } else if s.found < MAX_STACK {
-            if let (Some(m), Some(w)) = (s.mvs.get_mut(s.found), s.weights.get_mut(s.found)) {
-                (*m, *w) = (mv, weight);
-            }
-            s.found += 1;
-        }
+        self.stack.push(mv, second, weight);
     }
 
     /// The lower precision process (7.10.2.10).
@@ -320,6 +333,7 @@ impl<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool> Finder<'_, F, N> 
                 if a < b {
                     self.stack.weights.swap(idx - 1, idx);
                     self.stack.mvs.swap(idx - 1, idx);
+                    self.stack.seconds.swap(idx - 1, idx);
                     new_end = idx;
                 }
             }
@@ -329,40 +343,6 @@ impl<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool> Finder<'_, F, N> 
 
     fn weight(&self, idx: usize) -> u32 {
         self.stack.weights.get(idx).copied().unwrap_or(0)
-    }
-
-    /// The extra search process (7.10.2.12) and the add extra MV candidate process
-    /// (7.10.2.13) for single prediction, then the global (zero) vectors up to two entries.
-    fn extra_search(&mut self) {
-        let w4 = self.n4.min(16).min(self.cols - self.c);
-        let h4 = self.n4.min(16).min(self.rows - self.r);
-        let num4x4 = w4.min(h4);
-        for pass in 0..2 {
-            let mut idx = 0;
-            while idx < num4x4 && self.stack.found < 2 {
-                let (mr, mc) = if pass == 0 {
-                    (self.r - 1, self.c + idx)
-                } else {
-                    (self.r + idx, self.c - 1)
-                };
-                if !self.inside(mr, mc) {
-                    break;
-                }
-                let e = self.entry(mr, mc);
-                let s = &mut self.stack;
-                if e.inter && !s.mvs.iter().take(s.found).any(|&m| m == e.mv) {
-                    if let (Some(m), Some(w)) = (s.mvs.get_mut(s.found), s.weights.get_mut(s.found))
-                    {
-                        (*m, *w) = (e.mv, 2);
-                    }
-                    s.found += 1;
-                }
-                idx += 1 << e.size;
-            }
-        }
-        for m in self.stack.mvs.iter_mut().take(2).skip(self.stack.found) {
-            *m = [0, 0];
-        }
     }
 
     /// The context and clamping process (7.10.2.14).
@@ -388,7 +368,9 @@ impl<F: Fn(usize, usize) -> bool, N: Fn(usize, usize) -> bool> Finder<'_, F, N> 
         let to_bottom = (self.rows - self.n4 - self.r) as i32 * 32;
         let to_left = -(self.c as i32 * 32);
         let to_right = (self.cols - self.n4 - self.c) as i32 * 32;
-        for m in self.stack.mvs.iter_mut().take(found) {
+        let s = &mut self.stack;
+        let firsts = s.mvs.iter_mut().take(found);
+        for m in firsts.chain(s.seconds.iter_mut().take(found)) {
             m[0] = m[0].clamp(to_top - border, to_bottom + border);
             m[1] = m[1].clamp(to_left - border, to_right + border);
         }

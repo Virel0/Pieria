@@ -4,6 +4,12 @@
 
 use crate::plane::Plane;
 
+mod decoded;
+pub(crate) mod second;
+
+pub(crate) use decoded::Decoded;
+pub(crate) use second::{Refs, Second};
+
 /// A superblock's side in 4 × 4 blocks (`use_128x128_superblock` is 0).
 pub(crate) const SB4: usize = 16;
 
@@ -23,6 +29,24 @@ pub(crate) mod inter_mode {
     pub(crate) const GLOBALMV: u8 = 16;
     /// `NEWMV`: a candidate plus a coded difference.
     pub(crate) const NEWMV: u8 = 17;
+    /// The modes of a block with two reference frames, each naming how its two vectors
+    /// are coded: `NEAREST_NEARESTMV` and the seven after it, in the order of
+    /// `compound_mode`.
+    pub(crate) const NEAREST_NEARESTMV: u8 = 18;
+    /// See [`NEAREST_NEARESTMV`].
+    pub(crate) const NEAR_NEARMV: u8 = 19;
+    /// See [`NEAREST_NEARESTMV`].
+    pub(crate) const NEAREST_NEWMV: u8 = 20;
+    /// See [`NEAREST_NEARESTMV`].
+    pub(crate) const NEW_NEARESTMV: u8 = 21;
+    /// See [`NEAREST_NEARESTMV`].
+    pub(crate) const GLOBAL_GLOBALMV: u8 = 24;
+    /// See [`NEAREST_NEARESTMV`].
+    pub(crate) const NEW_NEWMV: u8 = 25;
+    /// `has_newmv( mode )`: whether a vector of the mode is coded as a difference.
+    pub(crate) fn has_new(mode: u8) -> bool {
+        matches!(mode, NEWMV | NEAREST_NEWMV..=23 | NEW_NEWMV)
+    }
     /// Not a mode a stream holds: whichever mode codes the block's vector with the motion
     /// vector stack it has when it is written, for a search that doesn't build the stack.
     pub(crate) const ANY: u8 = 255;
@@ -61,6 +85,8 @@ pub(crate) struct Block {
     pub(crate) levels: [Vec<i32>; 3],
     /// The prediction of an inter block; none for an intra block.
     pub(crate) inter: Option<Inter>,
+    /// What an inter block adds in a frame with two reference frames.
+    pub(crate) second: Second,
 }
 
 /// A partition of a square: one block, four quarters, or nothing (outside the frame).
@@ -139,6 +165,8 @@ pub(crate) struct Grid {
     width: usize,
     height: usize,
     entries: Vec<Entry>,
+    /// What each entry's block adds in a frame with two reference frames.
+    seconds: Vec<Second>,
 }
 
 impl Grid {
@@ -158,6 +186,7 @@ impl Grid {
             width,
             height,
             entries: vec![Entry::default(); width * height],
+            seconds: vec![Second::default(); width * height],
         }
     }
 
@@ -166,6 +195,7 @@ impl Grid {
         let whole = (self.cols, self.rows, self.col0, self.row0) == (cols, rows, 0, 0)
             && (self.width, self.height) == (cols, rows);
         self.entries.fill(Entry::default());
+        self.seconds.fill(Second::default());
         whole.then_some(self)
     }
 
@@ -214,6 +244,7 @@ impl Grid {
             written: true,
         };
         self.fill(block.r, block.c, 1 << block.bsl, entry);
+        self.fill_second(block.r, block.c, 1 << block.bsl, block.second);
     }
 
     /// The rows and columns of the square of `n` 4 × 4 blocks at `r`, `c` that the grid
@@ -234,8 +265,8 @@ impl Grid {
         let (rows, cols) = self.square(r, c, n);
         for r in rows {
             for c in cols.clone() {
-                if let Some(e) = self.index(r, c).and_then(|i| self.entries.get_mut(i)) {
-                    *e = entry;
+                if let Some(i) = self.index(r, c) {
+                    self.put(i, entry);
                 }
             }
         }
@@ -287,12 +318,11 @@ impl Grid {
             if let (Some(dst), Some(line)) = (dst, line) {
                 dst.copy_from_slice(line);
             }
+            let from = i * tile.width.max(1) + first - tile.col0;
+            self.merge_seconds(tile, from, start, end - first);
         }
     }
 }
-
-mod decoded;
-pub(crate) use decoded::Decoded;
 
 /// The source and reconstruction of a frame, and its coding state so far.
 #[derive(Debug, Clone)]

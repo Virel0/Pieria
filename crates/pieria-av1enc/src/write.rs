@@ -3,6 +3,7 @@
 //! of the search, with the contexts of 8.3.2.
 
 mod inter;
+mod refs;
 pub(crate) mod row;
 
 use std::ops::Range;
@@ -32,6 +33,14 @@ pub(crate) struct TileWriter<'a, W = SymbolWriter> {
     frame: Frame,
     /// Whether this is an inter frame.
     inter: bool,
+    /// Whether its blocks may predict from a frame shown after it, alone or with the one
+    /// before (`reference_select`).
+    two: bool,
+    /// `skip_mode_present`.
+    skip_mode: bool,
+    /// Which 4 × 4 blocks were written in skip mode, as `new_mvs` is laid out; empty until
+    /// one is.
+    skip_modes: Vec<bool>,
     /// The tile's bounds.
     tile: TileRect,
     /// The 4 × 4 block rows this writer writes: the tile's, or one superblock row's, the
@@ -103,6 +112,9 @@ impl<'a, W: Sink> TileWriter<'a, W> {
             grid,
             frame,
             inter,
+            two: false,
+            skip_mode: false,
+            skip_modes: Vec::new(),
             tile,
             done: vec![false; across * rows.len()],
             rows,
@@ -117,6 +129,13 @@ impl<'a, W: Sink> TileWriter<'a, W> {
     /// The writer for a frame with loop restoration, of `area`.
     pub(crate) fn with_restoration(mut self, lr: &'a Restoration, area: Area) -> Self {
         self.lr = Some((lr, area));
+        self
+    }
+
+    /// The writer for a frame whose header says `order` of its references.
+    pub(crate) fn with_order(mut self, order: Option<&crate::order::Order>) -> Self {
+        self.two = order.is_some_and(|order| order.two);
+        self.skip_mode = order.is_some_and(|order| order.two && order.skip_mode);
         self
     }
 
@@ -262,8 +281,19 @@ impl<'a, W: Sink> TileWriter<'a, W> {
         // read_skip( ), whose context is the same in every frame.
         let skip_ctx = usize::from(r > self.tile.row_start && self.grid.skip(r - 1, c))
             + usize::from(c > self.tile.col_start && self.grid.skip(r, c - 1));
-        self.w
-            .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
+        let skip_mode = self.skip_mode && self.in_skip_mode(b);
+        if self.skip_mode {
+            let ctx = usize::from(r > self.tile.row_start && self.skip_moded(r - 1, c))
+                + usize::from(c > self.tile.col_start && self.skip_moded(r, c - 1));
+            let cdf = at(&mut self.cdfs.inter.skip_mode, ctx, 3)?;
+            self.w.symbol(usize::from(skip_mode), cdf);
+        }
+        if skip_mode {
+            self.mark_skip_mode(b);
+        } else {
+            self.w
+                .symbol(usize::from(b.skip), at(&mut self.cdfs.skip, skip_ctx, 3)?);
+        }
         // read_cdef( ): the superblock's set, at its first block that isn't skipped.
         if let Some((bits, choices)) = self.cdef
             && !b.skip
@@ -273,7 +303,9 @@ impl<'a, W: Sink> TileWriter<'a, W> {
             self.w.literal(u32::from(bits), idx);
             self.cdef_coded = true;
         }
-        if self.inter {
+        if skip_mode {
+            // Nothing more: both frames, moved as the stack's first entry says.
+        } else if self.inter {
             self.inter_frame_mode_info(b)?;
         } else {
             self.intra_frame_modes(b)?;

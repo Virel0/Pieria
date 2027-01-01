@@ -85,6 +85,8 @@ pub(super) struct Coding<'a> {
     pub(super) cdfs: &'a Cdfs,
     /// The most bytes the frame's OBUs may take.
     pub(super) bound: usize,
+    /// `DeltaQUDc` and `DeltaQUAc`.
+    pub(super) chroma_delta: i32,
     /// An inter frame, not a key frame.
     pub(super) inter: bool,
     /// Whether the frame loaded its CDFs from the frame before.
@@ -139,6 +141,7 @@ impl Coding<'_> {
         let size_bytes = size_bytes(self.layout, &tiles)?;
         let header = Header {
             base_q_idx: self.frame.qindex,
+            chroma_delta: self.chroma_delta,
             inter: self.inter,
             filters: self.filters,
             layout: self.layout,
@@ -163,7 +166,8 @@ impl Coding<'_> {
             qindex: frame.qindex,
         };
         let start = (tile, self.cdfs.clone());
-        let mut writer = TileWriter::of_tile(&frame.grid, coded, start, self.bound, self.inter);
+        let mut writer = TileWriter::of_tile(&frame.grid, coded, start, self.bound, self.inter)
+            .with_order(self.filters.order.as_ref());
         if let Some((cdef, choices)) = &self.filters.cdef {
             writer = writer.with_cdef(cdef.bits, choices);
         }

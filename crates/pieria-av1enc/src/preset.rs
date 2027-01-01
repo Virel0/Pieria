@@ -109,12 +109,23 @@ pub(crate) struct Effort {
 /// something about it without coding it both ways: each bound is the divisor of the
 /// quantizer's step that the mean absolute difference a sample is held against, so a larger
 /// one asks for a nearer prediction.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Bounds {
     /// For a 64 × 64 square to be coded whole, without residual.
     pub(crate) whole_64: u64,
     /// For a smaller square to be coded whole without looking at its quarters.
     pub(crate) whole: u64,
+    /// How many times wider the bounds are within which a plane goes without its transform
+    /// tried (`lean::left`).
+    pub(crate) spare: f64,
+    /// In a frame between two others: for a search to stop, and for vectors found without a
+    /// search to do; and how many steps a sample a block tried again as an intra block is
+    /// past.
+    pub(crate) enough: u64,
+    /// See `enough`.
+    pub(crate) early: u64,
+    /// See `enough`.
+    pub(crate) retry: u64,
 }
 
 impl Effort {
@@ -124,13 +135,34 @@ impl Effort {
     pub(crate) fn bounds(&self) -> Bounds {
         match self.live {
             true => Bounds {
-                whole_64: 24,
+                whole_64: 32,
                 whole: 1,
+                spare: 1.0,
+                enough: 16,
+                early: 16,
+                retry: 1,
             },
             false => Bounds {
                 whole_64: 8,
                 whole: 8,
+                spare: 1.0,
+                enough: 16,
+                early: 16,
+                retry: 1,
             },
+        }
+    }
+
+    /// [`Effort::bounds`] for a frame between two others that nothing predicts from: what
+    /// it leaves out goes no further, so a 64 × 64 square is coded whole within a twelfth
+    /// of the step a sample, a plane goes without its transform tried within three times
+    /// as much, and a block is tried again as an intra block past three steps.
+    pub(crate) fn bounds_between(&self) -> Bounds {
+        Bounds {
+            whole_64: 12,
+            spare: 3.0,
+            retry: 3,
+            ..self.bounds()
         }
     }
 

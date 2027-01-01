@@ -405,7 +405,8 @@ impl Coding<'_> {
         let top = tile.rect.row_start + k * SB4;
         let refs = tile.refs.get(k).copied().unwrap_or_default();
         let start = (places.clone(), refs);
-        let mut writer = TileWriter::of_row(grid, coded, (tile.rect, top), start, self.inter);
+        let mut writer = TileWriter::of_row(grid, coded, (tile.rect, top), start, self.inter)
+            .with_order(self.filters.order.as_ref());
         if let Some((cdef, choices)) = &self.filters.cdef {
             writer = writer.with_cdef(cdef.bits, choices);
         }

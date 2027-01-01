@@ -13,6 +13,7 @@ publish.workspace = true
 twins = []
 
 [dependencies]
+pieria-av1-tables = { path = "../pieria-av1-tables" }
 pieria-core = { path = "../pieria-core" }
 
 [dev-dependencies]

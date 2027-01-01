@@ -14,10 +14,10 @@ use crate::transform::{inverse_2d_alone, inverse_2d_first};
 pub(crate) struct Tools<'a> {
     /// The forward DCT.
     pub(crate) quick: &'a Quick,
-    /// The frame's quantizer.
-    pub(crate) quantizer: Quantizer,
-    /// How its coefficients become levels.
-    pub(crate) steps: Steps,
+    /// The frame's quantizer for luma, and how its coefficients become levels.
+    pub(crate) luma: (Quantizer, Steps),
+    /// The same for chroma.
+    pub(crate) chroma: (Quantizer, Steps),
     /// What a bit is worth in squared error.
     pub(crate) lambda: f64,
 }
@@ -99,7 +99,7 @@ pub(crate) fn error<T: Sample>(
 /// last block the room's forward transform made, into `recon`; false, with `recon` of no
 /// use, if the inverse transform leaves the ranges 7.13.2 requires.
 fn inverse<T: Sample>(
-    tools: &Tools<'_>,
+    quantizer: &Quantizer,
     (tx, end, rows): (usize, usize, usize),
     (levels, pred): (&[i32], &[T]),
     recon: &mut [T],
@@ -107,7 +107,7 @@ fn inverse<T: Sample>(
 ) -> bool {
     let w = 4usize << tx;
     let n = w * w;
-    let (dc, ac) = (tools.quantizer.dc(), tools.quantizer.ac());
+    let (dc, ac) = (quantizer.dc(), quantizer.ac());
     if end > 1 && tx > 0 {
         let turned = Turned {
             levels: room.forward.turned(),
@@ -127,7 +127,7 @@ fn inverse<T: Sample>(
             // Only the rows that hold levels are read, in eights.
             let used = (rows.next_multiple_of(8) * w).min(n);
             if let (Some(some), Some(into)) = (levels.get(..used), dequant.get_mut(..used)) {
-                tools.quantizer.dequantize(some, tx, into);
+                quantizer.dequantize(some, tx, into);
             }
             inverse_2d_first(dequant, (tx, rows), DCT_DCT, T::DEPTH, inverse)
         }
@@ -139,21 +139,25 @@ fn inverse<T: Sample>(
     inverted
 }
 
-/// Codes the transform block `4 << tx` wide whose samples are `source` and whose
+/// Codes the transform block of `plane`, `4 << tx` wide, whose samples are `source` and whose
 /// prediction is `pred`, of which `shown` columns and rows lie in the frame: its levels
 /// into `levels`, which must hold zeros, and its reconstruction into `recon`, both by rows.
 pub(crate) fn trial<T: Sample>(
     tools: &Tools<'_>,
     (source, pred): (Rows<'_, T>, &[T]),
-    (tx, shown): (usize, (usize, usize)),
+    (plane, tx, shown): (usize, usize, (usize, usize)),
     (levels, recon): (&mut [i32], &mut [T]),
     room: &mut Room,
 ) -> Tried {
     let w = 4usize << tx;
     let block = Block { source, pred };
-    let made = (tools.quick).levels_of(&block, tx, &tools.steps, levels, &mut room.forward);
+    let (quantizer, steps) = match plane {
+        0 => &tools.luma,
+        _ => &tools.chroma,
+    };
+    let made = (tools.quick).levels_of(&block, tx, steps, levels, &mut room.forward);
     let (mut end, rows) = (made.end, made.rows);
-    if end > 0 && !inverse(tools, (tx, end, rows), (levels, pred), recon, room) {
+    if end > 0 && !inverse(quantizer, (tx, end, rows), (levels, pred), recon, room) {
         // Coefficients whose inverse transform leaves the ranges 7.13.2 requires aren't
         // sent: the block is coded without them, as its prediction.
         levels.fill(0);

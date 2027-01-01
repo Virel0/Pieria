@@ -18,6 +18,23 @@ const ROUND_AC: f64 = 0.42;
 const BITS_ONE: f64 = 1.6;
 /// The same of one that is, which moves the end of block too.
 const BITS_LAST: f64 = 3.5;
+/// [`BITS_LAST`] for [`crate::Preset::LIVE`]: of 2 to 20 bits, 9 took the fewest bytes on
+/// film at the same VMAF, SSIM and PSNR (`docs/decisions/av1-encoder.md`).
+const LIVE_LAST: f64 = 9.0;
+
+/// How much finer than luma [`crate::Preset::LIVE`] codes chroma, in quantizer indices: at
+/// luma's own quantizer its chroma fell far behind another encoder's on film, whose blocks
+/// mostly had no chroma level at all (`docs/decisions/av1-encoder.md`).
+const LIVE_CHROMA: u8 = 25;
+
+/// `DeltaQUDc` and `DeltaQUAc`, which hold for V too, of a frame at `qindex`, for
+/// [`crate::Preset::LIVE`] if `live`: chroma's own quantizer index stays 1 or more.
+pub(crate) fn chroma_delta(qindex: u8, live: bool) -> i32 {
+    match live {
+        true => -i32::from(LIVE_CHROMA.min(qindex.saturating_sub(1))),
+        false => 0,
+    }
+}
 
 /// The quantizer steps of one frame.
 #[derive(Debug, Clone, Copy)]
@@ -25,16 +42,28 @@ pub(crate) struct Quantizer {
     dc: i32,
     ac: i32,
     bit_depth: u8,
+    /// The bits a level of ±1 is taken to cost as a block's last.
+    last: f64,
 }
 
 impl Quantizer {
-    /// The steps of `qindex` at `bit_depth`, every plane alike (no delta quantizers).
+    /// The steps of `qindex` at `bit_depth`, every plane alike.
     pub(crate) fn new(bit_depth: u8, qindex: u8) -> Self {
         Self {
             dc: dc_q(bit_depth, qindex),
             ac: ac_q(bit_depth, qindex),
             bit_depth,
+            last: BITS_LAST,
         }
+    }
+
+    /// Luma's and chroma's steps in a frame of [`crate::Preset::LIVE`] at `qindex`.
+    pub(crate) fn live(bit_depth: u8, qindex: u8) -> [Self; 2] {
+        let chroma = i32::from(qindex) + chroma_delta(qindex, true);
+        [qindex, chroma.clamp(0, 255) as u8].map(|q| Self {
+            last: LIVE_LAST,
+            ..Self::new(bit_depth, q)
+        })
     }
 
     /// The DC step, in the units of the coefficients.
@@ -147,7 +176,7 @@ impl Quantizer {
             gain: gain(tx),
             worth: 0.0,
         };
-        (self.rule(tx, lambda), first, lambda * BITS_LAST)
+        (self.rule(tx, lambda), first, lambda * self.last)
     }
 
     /// [`Quantizer::quantize_trimmed`] over the first `used` coefficients, the rest left as
@@ -174,7 +203,7 @@ impl Quantizer {
                 break;
             };
             if *level != 0 {
-                if level.abs() != 1 || p == 0 || rule.saved(x.abs()) >= lambda * BITS_LAST {
+                if level.abs() != 1 || p == 0 || rule.saved(x.abs()) >= lambda * self.last {
                     break;
                 }
                 *level = 0;

@@ -43,6 +43,8 @@ pub struct Gop {
     lean: Option<Lean>,
     /// Whether `lean` holds the frame before this one.
     fresh: bool,
+    /// The groups of pictures coded out of order, where there are any.
+    between: between::Between,
 }
 
 /// A frame to predict from in planes of its samples' own size: bytes at 8 bits.
@@ -106,6 +108,7 @@ impl Gop {
             live: false,
             lean: None,
             fresh: false,
+            between: between::Between::default(),
         })
     }
 
@@ -122,7 +125,7 @@ impl Gop {
     /// first).
     pub fn with_tools(mut self, tools: Tools) -> Self {
         self.encoder = self.encoder.with_tools(tools);
-        self
+        self.settle()
     }
 
     /// The sequence coding each frame on up to `threads` threads, as
@@ -136,7 +139,7 @@ impl Gop {
     pub fn with_preset(mut self, preset: Preset) -> Self {
         self.live = preset.effort().live;
         self.encoder = self.encoder.with_preset(preset);
-        self
+        self.settle()
     }
 
     /// The sequence giving each frame's reconstruction, as [`Encoder::with_reconstruction`]
@@ -165,7 +168,20 @@ impl Gop {
 
     /// Encodes the next picture: a key frame at the start of each interval, else an inter
     /// frame. A picture that fails to code changes nothing, so the next one takes its place.
+    /// A sequence that codes its pictures in groups ([`Gop::with_between`]) takes them
+    /// through [`Gop::push`] and refuses them here.
     pub fn encode(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
+        if self.encoder.ordered {
+            return Err(Error::Invalid {
+                at: 0,
+                what: "AV1 encoder: pictures coded in groups are pushed",
+            });
+        }
+        self.encode_one(picture)
+    }
+
+    /// [`Gop::encode`], for a sequence with groups its key frames.
+    pub(crate) fn encode_one(&mut self, picture: &Picture<'_>) -> Result<Encoded, Error> {
         if self.fresh && self.since_key < self.key_interval {
             return self.encode_lean(picture);
         }
@@ -236,11 +252,12 @@ impl Gop {
         let quantizer = match state.as_mut() {
             Some(state) => {
                 state.steep(encoder.fast());
+                state.pace(encoder.live());
                 state.quantizer(false, self.key_interval)
             }
             None => encoder.settings().quantizer,
         };
-        let (coded, cdfs) = match self.lean.as_mut() {
+        let (coded, cdfs, _) = match self.lean.as_mut() {
             Some(Lean::Eight(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
             Some(Lean::Ten(kept)) => encoder.encode_lean(picture, kept, cdfs, quantizer)?,
             None => {
@@ -278,6 +295,7 @@ fn sized(
     let key = previous.is_none();
     let mut state = rate.clone();
     state.steep(encoder.fast());
+    state.pace(encoder.live());
     let mut coded = encoder.encode_at(picture, previous, state.quantizer(key, interval))?;
     let bits = |c: &Coded| c.0.data.len() as f64 * 8.0;
     state.learn(key, coded.0.quantizer, bits(&coded));
@@ -294,6 +312,8 @@ fn sized(
     *rate = state;
     Ok(coded)
 }
+
+mod between;
 
 #[cfg(test)]
 mod tests;

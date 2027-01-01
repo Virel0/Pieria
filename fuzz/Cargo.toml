@@ -443,6 +443,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "av1_between"
+path = "fuzz_targets/av1_between.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "av1_encode"
 path = "fuzz_targets/av1_encode.rs"
 test = false

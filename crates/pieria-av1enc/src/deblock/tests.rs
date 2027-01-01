@@ -382,3 +382,17 @@ fn threads_filter_as_one_does() {
         }
     }
 }
+
+#[test]
+fn the_live_preset_filters_chroma_half_as_strongly_again() {
+    use super::{by_quantizer, levels_for};
+    for qindex in 0..=255u8 {
+        let plain = by_quantizer(qindex);
+        assert_eq!(levels_for(qindex, false), plain);
+        let live = levels_for(qindex, true);
+        assert_eq!(live.level[..2], plain.level[..2]);
+        let level = plain.level[2] * 3 / 2;
+        assert_eq!(live.level[2..], [level.min(63); 2]);
+        assert_eq!(live.sharpness, plain.sharpness);
+    }
+}

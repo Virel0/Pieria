@@ -88,6 +88,7 @@ impl Search<'_> {
             skip,
             levels,
             inter: None,
+            second: Default::default(),
         };
         self.frame.grid.store(&block);
         Node::Block(Box::new(block))
