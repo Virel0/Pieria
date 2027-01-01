@@ -223,7 +223,7 @@ fn from_source(o: &Options, source: Media<'_>, started: Instant) -> Result<Summa
         audio_samples: None,
     };
     let start = start(source, &file, (stream, codec, &tracks), o)?;
-    let mut processing = o.processing.of(codec);
+    let mut processing = o.processing.of(codec, details);
     let first = (&tracks, start.map(|s| s.0));
     let bits = source_depth((source, &file), first, (codec, details))?;
     let depth = target_depth(o, bits.unwrap_or(8));
