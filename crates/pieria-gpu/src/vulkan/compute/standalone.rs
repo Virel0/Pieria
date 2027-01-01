@@ -49,9 +49,9 @@ pub(crate) struct Processor<'v> {
     pipeline: Pipeline,
     /// The composite after the shader, where bitmaps are burned in.
     overlay: Option<Overlay>,
-    /// Dolby Vision profile 5's pass, and whether it runs on the next pictures.
+    /// Dolby Vision profile 5's pass, and its parameters for the next pictures where it runs on them.
     #[cfg(feature = "dolby-vision-5")]
-    dovi: Option<(super::dovi::Dovi, bool)>,
+    dovi: Option<(super::dovi::Dovi, Option<Vec<u8>>)>,
     memory: vk::PhysicalDeviceMemoryProperties,
     /// The device's `maxStorageBufferRange`.
     max_range: u64,

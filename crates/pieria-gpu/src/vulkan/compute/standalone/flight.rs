@@ -97,6 +97,8 @@ impl Processor<'_> {
         }
         let input = self.pipeline.plan().input;
         self.fill_upload(slot, &input, picture.data)?;
+        #[cfg(feature = "dolby-vision-5")]
+        self.stage_dovi(slot)?;
         let staged = self.stage(slot, bitmaps)?;
         self.submit(slot, staged.as_ref())?;
         self.pending.push_back(Pending {

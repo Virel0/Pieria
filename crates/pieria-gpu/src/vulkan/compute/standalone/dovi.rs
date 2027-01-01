@@ -4,43 +4,50 @@ use ash::vk;
 use pieria_dolby_vision::Step;
 
 use super::Processor;
+use super::flight::IN_FLIGHT;
 use crate::decode::DecodeError;
 use crate::picture::dovi::params;
 use crate::vulkan::compute::dovi::Dovi;
 
 impl Processor<'_> {
     /// Has the pass turn the next pictures, each a 10-bit profile 5 base layer, into HDR10 as
-    /// `step` says before the shader; `None` stops.
+    /// `step` says before the shader; `None` stops. The pictures on the GPU keep what they were
+    /// given.
     pub(crate) fn set_reshaped(&mut self, step: Option<&Step>) -> Result<(), DecodeError> {
         let Some(step) = step else {
-            if let Some((_, on)) = self.dovi.as_mut() {
-                *on = false;
+            if let Some((_, next)) = self.dovi.as_mut() {
+                *next = None;
             }
             return Ok(());
         };
         self.refuse_broken()?;
-        self.wait_all()?;
         let bytes = params(step)?;
-        if self.dovi.is_none() {
-            let pass = Dovi::new(&self.device, &self.memory, &self.pipeline, 1)?;
-            self.dovi = Some((pass, false));
+        if let Some((_, next)) = self.dovi.as_mut() {
+            *next = Some(bytes);
+            return Ok(());
         }
-        let (pass, on) = self
-            .dovi
-            .as_mut()
-            .ok_or(DecodeError::Internal("no Dolby Vision pass"))?;
-        // SAFETY: every submission was just waited for (the wait fails if one didn't finish), so none reads the parameter buffer.
-        unsafe { pass.stage(0, &bytes)? };
-        *on = true;
+        let pass = Dovi::new(&self.device, &self.memory, &self.pipeline, IN_FLIGHT)?;
+        self.dovi = Some((pass, Some(bytes)));
         Ok(())
     }
 
-    /// Records the pass, where it runs, after the picture is copied in; gives whether it does. The
-    /// pictures on the GPU at once share its parameters, which change only between them
-    /// ([`Processor::set_reshaped`]).
-    pub(super) fn record_dovi(&self, commands: vk::CommandBuffer) -> bool {
-        if let Some((pass, true)) = &self.dovi {
-            pass.record(&self.device, commands, 0);
+    /// Puts what the next picture's RPU says where the pass reads it for the picture in `slot`, one
+    /// no picture on the GPU holds.
+    pub(super) fn stage_dovi(&mut self, slot: usize) -> Result<(), DecodeError> {
+        let Some((pass, Some(bytes))) = self.dovi.as_mut() else {
+            return Ok(());
+        };
+        // SAFETY: no picture on the GPU holds the slot, its last submission having been waited for
+        // before its picture was handed on, and only that slot's submissions read this buffer.
+        unsafe { pass.stage(slot, bytes) }
+    }
+
+    /// Records the pass for the picture in `slot`, where it runs, after the picture is copied in;
+    /// gives whether it does. Each slot has parameters of its own; the pass's images and queue are
+    /// shared, as the pipeline's are, by pictures the GPU does one after another.
+    pub(super) fn record_dovi(&self, commands: vk::CommandBuffer, slot: usize) -> bool {
+        if let Some((pass, Some(_))) = &self.dovi {
+            pass.record(&self.device, commands, slot);
             return true;
         }
         false

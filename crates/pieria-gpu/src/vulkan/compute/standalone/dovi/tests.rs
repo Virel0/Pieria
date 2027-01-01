@@ -247,3 +247,60 @@ fn queued_and_in_place_conversions_agree() {
         assert!(outputs[0] == outputs[2], "no queue at all");
     });
 }
+
+/// Needs a GPU whose Vulkan driver runs compute shaders. Pictures on the GPU at once each keep their
+/// own RPU: queued a few at a time, each with another one, they come out as processed one by one.
+#[test]
+#[ignore = "needs a GPU whose Vulkan driver runs compute shaders"]
+fn pictures_queued_together_keep_their_own_rpus() {
+    crate::vulkan::on_gpu_thread(|| {
+        let gpu = crate::vulkan::shared_gpu();
+        let size = [256, 128];
+        let layout = Layout {
+            size,
+            bit_depth: 10,
+            full_range: false,
+            siting: Siting::Left,
+        };
+        let settings = Settings {
+            input: layout,
+            output: layout,
+            filter: Filter::Bicubic,
+            colour: Colour::Keep,
+        };
+        let mut processor = match open(&gpu.0, None, &settings, &Limits::default()) {
+            Ok(p) => p,
+            Err(DecodeError::Unsupported(why)) => panic!("no device runs the shaders: {why}"),
+            Err(e) => panic!("{e}"),
+        };
+        let bl = p010(&narrow_noise(&mut Rng(0x2545_F491_4F6C_DD1D), size));
+        // The same picture each time, which only its RPU tells apart.
+        let steps: Vec<_> = (0..8).map(|n| fixture(n, n % 2 == 0)).collect();
+        let (mut alone, mut together) = (Vec::new(), Vec::new());
+        for step in &steps {
+            processor.set_reshaped(Some(step)).unwrap();
+            let mut sink = |f: &Frame<'_>| {
+                alone.push(f.data.to_vec());
+                Ok(())
+            };
+            processor.process(&bl, 0, &mut sink).unwrap();
+        }
+        let mut sink = |f: &Frame<'_>| {
+            together.push(f.data.to_vec());
+            Ok(())
+        };
+        for (order, step) in (0..).zip(&steps) {
+            processor.set_reshaped(Some(step)).unwrap();
+            let picture = Frame {
+                size,
+                data: &bl,
+                order,
+                tag: None,
+            };
+            processor.queue(&picture, &[], &mut sink).unwrap();
+        }
+        processor.finish(&mut sink).unwrap();
+        assert!(alone[0] != alone[1], "the RPUs make no difference");
+        assert!(alone == together);
+    });
+}

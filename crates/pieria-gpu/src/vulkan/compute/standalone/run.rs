@@ -107,7 +107,7 @@ impl Processor<'_> {
         }
         self.pipeline.record_upload(d, commands, held.upload.buffer);
         #[cfg(feature = "dolby-vision-5")]
-        let reshaped = self.record_dovi(commands);
+        let reshaped = self.record_dovi(commands, slot);
         #[cfg(not(feature = "dolby-vision-5"))]
         let reshaped = false;
         let skip = self.pipeline.skips(burn.is_some(), reshaped);
