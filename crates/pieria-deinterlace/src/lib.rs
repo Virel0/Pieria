@@ -4,7 +4,7 @@
 //! An interlaced picture holds two fields, each of every other line, taken one after the other. A
 //! [`Deinterlacer`] keeps the lines of the field shown first and makes the other half of the
 //! picture as it was at that moment, so there is one picture out for each one in. It looks at the
-//! picture itself and the one before it, never further:
+//! picture itself and one near it, the one before as a rule:
 //!
 //! - **Still places** keep the other field's lines: nothing of their detail is lost.
 //! - **Moving places** are made of the lines above and below, along an edge where one runs there,
@@ -19,6 +19,7 @@
 
 mod film;
 mod plain;
+mod repeats;
 mod share;
 #[allow(unsafe_code)]
 mod simd;
@@ -125,6 +126,9 @@ impl<'a, S> Mirrored<'a, S> {
     }
 }
 
+/// What is said of a picture of another size than its shape.
+const SIZE: &str = "a picture to deinterlace isn't of the size it's said to be";
+
 impl Deinterlacer {
     /// One for pictures that `limits` allow.
     pub fn new(limits: &Limits) -> Self {
@@ -157,10 +161,7 @@ impl Deinterlacer {
     ) -> Result<bool, Error> {
         let bytes = self.limits.allocation(shape.bytes(), 0)?;
         if now.len() != bytes || near.get().is_some_and(|near| near.len() != bytes) {
-            return Err(Error::Invalid {
-                at: 0,
-                what: "a picture to deinterlace isn't of the size it's said to be",
-            });
+            return Err(Error::Invalid { at: 0, what: SIZE });
         }
         match shape.depth {
             8 => {
@@ -177,6 +178,31 @@ impl Deinterlacer {
                 what: "deinterlacing at other than 8 or 10 bits",
             }),
         }
+    }
+
+    /// Whether the pictures `a` and `b` of `shape` show the same but for what coding them left, and, given
+    /// `other`, are much nearer to each other than `b` is to that: then one of them only repeats the
+    /// other, whose two fields may well differ.
+    pub fn alike(
+        &self,
+        shape: Shape,
+        [a, b]: [&[u8]; 2],
+        other: Option<&[u8]>,
+    ) -> Result<bool, Error> {
+        let bytes = self.limits.allocation(shape.bytes(), 0)?;
+        if [Some(a), Some(b), other]
+            .iter()
+            .flatten()
+            .any(|p| p.len() != bytes)
+        {
+            return Err(Error::Invalid { at: 0, what: SIZE });
+        }
+        let apart = repeats::apart(self.level, shape, [a, b], repeats::ALIKE);
+        if apart > repeats::ALIKE {
+            return Ok(false);
+        }
+        let least = apart * repeats::NEARER;
+        Ok(other.is_none_or(|other| repeats::apart(self.level, shape, [b, other], least) > least))
     }
 
     /// Does `job` into `out`, seen as samples by `samples`; `now` is the picture's bytes.

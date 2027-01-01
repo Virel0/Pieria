@@ -54,7 +54,9 @@ fuzz_target!(|data: &[u8]| {
             kept(luma, made_luma, row, first);
             kept(chroma, made_chroma, chroma_row, first);
         }
-        let got = (made, out);
+        let alike = deinterlacer.alike(shape, [&now, &beside], None);
+        let repeats = deinterlacer.alike(shape, [&now, &beside], Some(&picture(1)));
+        let got = (made, out, alike, repeats);
         assert!(*told.get_or_insert_with(|| got.clone()) == got);
     }
 });

@@ -1,9 +1,11 @@
 //! Interlaced pictures decoded on the processor made whole there, before anything else is done to
 //! them (`docs/decisions/deinterlacing.md`).
 //!
-//! Each is made from itself and the one before it. The first of a segment is made without what came
+//! Each is made from itself and the one before it, or the last one that differs where that one only
+//! repeats: nothing else tells what moves in it. The first of a segment is made without what came
 //! before, which a run from that segment doesn't have: it waits for the one after it, and is made
-//! from that. So a later run makes the pictures a run from the first segment does.
+//! from that, and where that repeats it, both wait for the next. So a later run makes the pictures a
+//! run from the first segment does.
 
 use pieria_core::Limits;
 use pieria_deinterlace::{Deinterlacer, First, Near, Shape};
@@ -30,14 +32,23 @@ pub(super) struct Deinterlacing {
     /// When segments start, in nanoseconds, in order, and what tells when a picture is shown.
     starts: Vec<i64>,
     times: Option<Times>,
-    /// The picture before.
+    /// The picture before, unless it is still to be made.
     before: Option<Kept>,
-    /// The field shown first of that one where it is still to be made, from the one after it.
-    waiting: Option<First>,
-    /// Room for the next picture, and for the one made.
-    now: Vec<u8>,
+    /// The last picture of its segment before that one, which differs from it, and how many pictures
+    /// since have only repeated that one.
+    older: Option<Kept>,
+    repeated: usize,
+    /// The first pictures of a segment while they are still to be made, from the one after them, each
+    /// with its field shown first: one, and those that repeat it.
+    waiting: Vec<(Kept, First)>,
+    /// Room for the next pictures, and for the one made.
+    spare: Vec<Vec<u8>>,
     made: Vec<u8>,
 }
+
+/// How many times a picture may be repeated before it is taken to stand still, as a title does: its
+/// two fields are then of one moment.
+const REPEATS: usize = 3;
 
 /// A picture as it was decoded.
 struct Kept {
@@ -49,6 +60,11 @@ struct Kept {
 }
 
 impl Kept {
+    /// Whether the picture `next` is of the same shape and segment.
+    fn beside(&self, next: &Self) -> bool {
+        (self.shape, self.segment) == (next.shape, next.segment)
+    }
+
     fn frame<'a>(&self, data: &'a [u8]) -> Frame<'a> {
         Frame {
             size: self.shape.size,
@@ -68,8 +84,10 @@ impl Deinterlacing {
             starts,
             times: None,
             before: None,
-            waiting: None,
-            now: Vec::new(),
+            older: None,
+            repeated: 0,
+            waiting: Vec::new(),
+            spare: Vec::new(),
             made: Vec::new(),
         }
     }
@@ -100,7 +118,7 @@ impl Deinterlacing {
                 depth,
             },
             segment: self.segment(frame.tag),
-            data: std::mem::take(&mut self.now),
+            data: self.spare.pop().unwrap_or_default(),
             order: frame.order,
             tag: frame.tag,
         };
@@ -111,42 +129,105 @@ impl Deinterlacing {
                 now.data.extend_from_slice(frame.data);
             }
         }
-        let before = self.before.take();
-        let beside = |b: &Kept| (b.shape, b.segment) == (now.shape, now.segment);
-        let follows = before.as_ref().is_some_and(beside);
-        if let Some(before) = &before {
-            let near = match follows {
-                true => Near::After(now.data.as_slice()),
-                false => Near::Alone,
-            };
-            self.waited(before, near, to)?;
-        }
-        match (first, before.as_ref().filter(|_| follows)) {
-            (None, _) => to(frame, held)?,
-            (Some(first), Some(before)) => {
-                self.make(&now, first, Near::Before(before.data.as_slice()), to)?;
+        if let Some((last, _)) = self.waiting.last() {
+            let follows = last.beside(&now);
+            if let Some(first) = first
+                && follows
+                && self.waiting.len() <= REPEATS
+                && self.alike([last, &now], None)?
+            {
+                self.waiting.push((now, first));
+                return Ok(());
             }
-            (Some(_), None) => self.waiting = first,
+            self.settle(follows.then_some(&now), to)?;
         }
-        self.now = before.map(|b| b.data).unwrap_or_default();
-        self.before = Some(now);
+        if !self
+            .before
+            .as_ref()
+            .is_some_and(|before| before.beside(&now))
+        {
+            self.forget();
+        }
+        let repeats = match (&self.before, &self.older) {
+            (Some(before), Some(older)) if first.is_some() && self.repeated < REPEATS => {
+                self.alike([&now, before], Some(older))?
+            }
+            _ => false,
+        };
+        let near = if repeats {
+            self.older.take()
+        } else {
+            self.before.take()
+        };
+        match (first, &near) {
+            (None, _) => to(frame, held)?,
+            (Some(first), Some(near)) => self.make(&now, first, Near::Before(&near.data), to)?,
+            (Some(first), None) => {
+                self.waiting.push((now, first));
+                return Ok(());
+            }
+        }
+        let gone = match repeats {
+            true => self.before.replace(now),
+            false => self.before.replace(now).or(self.older.take()),
+        };
+        self.repeated = if repeats { self.repeated + 1 } else { 0 };
+        self.older = near;
+        self.spare.extend(gone.map(|gone| gone.data));
         Ok(())
     }
 
-    /// Hands on the picture that still waits for one after it, if one does.
+    /// Hands on the pictures that still wait for one after them, if any do.
     pub(super) fn finish(&mut self, to: &mut To<'_>) -> Result<(), Stopped> {
-        match self.before.take() {
-            Some(before) => self.waited(&before, Near::Alone, to),
-            None => Ok(()),
-        }
+        self.settle(None, to)?;
+        self.forget();
+        Ok(())
     }
 
-    /// Makes `before` from `near`, if it waited for it.
-    fn waited(&mut self, before: &Kept, near: Near<&[u8]>, to: &mut To<'_>) -> Result<(), Stopped> {
-        match self.waiting.take() {
-            Some(first) => self.make(before, first, near, to),
-            None => Ok(()),
+    /// Whether `a` and `b` show the same, and much more so than `b` and `other`.
+    fn alike(&self, [a, b]: [&Kept; 2], other: Option<&Kept>) -> Result<bool, Stopped> {
+        let other = other.map(|other| other.data.as_slice());
+        let alike = self.deinterlacer.alike(a.shape, [&a.data, &b.data], other);
+        Ok(alike.map_err(crate::failure)?)
+    }
+
+    /// Lets go of the pictures before.
+    fn forget(&mut self) {
+        let gone = [self.before.take(), self.older.take()];
+        self.spare
+            .extend(gone.into_iter().flatten().map(|gone| gone.data));
+        self.repeated = 0;
+    }
+
+    /// Makes the pictures that wait, `next` being the one after them in their segment.
+    fn settle(&mut self, next: Option<&Kept>, to: &mut To<'_>) -> Result<(), Stopped> {
+        let mut waiting = std::mem::take(&mut self.waiting);
+        let repeats = match (waiting.as_slice(), next) {
+            ([.., (before, _), (last, _)], Some(next)) => self.alike([before, last], Some(next))?,
+            _ => false,
+        };
+        for (n, (picture, first)) in waiting.iter().enumerate() {
+            let before = n.checked_sub(1).and_then(|n| waiting.get(n));
+            let after = waiting.get(n + 1).map(|(after, _)| after);
+            let near = match (before, after.or(next)) {
+                (_, Some(_)) if repeats => next.map(Near::After),
+                (Some((before, _)), _) => Some(Near::Before(before)),
+                (None, after) => after.map(Near::After),
+            };
+            let near = match near {
+                Some(Near::Before(near)) => Near::Before(near.data.as_slice()),
+                Some(Near::After(near)) => Near::After(near.data.as_slice()),
+                Some(Near::Alone) | None => Near::Alone,
+            };
+            self.make(picture, *first, near, to)?;
         }
+        self.before = waiting.pop().map(|(last, _)| last);
+        // Where they repeat one another, the one after them is compared with none before.
+        let older = waiting.pop().filter(|_| !repeats).map(|(older, _)| older);
+        self.older = older;
+        self.spare
+            .extend(waiting.into_iter().map(|(gone, _)| gone.data));
+        Ok(())
     }
 
     /// Makes `picture` whole, its field `first` shown first, and hands it on.
