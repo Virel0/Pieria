@@ -157,6 +157,63 @@ pub fn each_block_at_cluster<S: Source + Sync + ?Sized>(
     )
 }
 
+/// Blocks' own times leave the count of samples only past this many seconds, as packets' times are
+/// rounded, and up to this many: further away is another recording that follows on the first.
+const SLIP: f64 = 0.003;
+const SPLICE: f64 = 60.0;
+
+/// Decodes audio stream `stream` of the transport or program stream in `source` as
+/// [`each_block_from`] does, but has blocks sit where their packets' times put them: where frames
+/// were lost, those after them come as much later, rather than at once. Refused for other
+/// containers.
+pub fn each_block_placed<S: Source + Sync + ?Sized>(
+    source: &S,
+    stream: usize,
+    limits: &Limits,
+    from_ns: u64,
+    mut each: impl FnMut(&Audio<'_>, &[u32], i64) -> Result<ControlFlow<()>, Error>,
+) -> Result<Decoded, Error> {
+    let (chosen, _) = crate::choose(source, Some(stream), limits)?;
+    if !chosen.has_packet_times() {
+        return Err(crate::unsupported("packets' times in such a file"));
+    }
+    let (told, timed) = (Cell::new(0), Cell::new(None));
+    let seek = Seek {
+        timed: Some(&timed),
+        ..Seek::telling(from_ns, &told)
+    };
+    // Where the packets' times count from, and how far what's lost moved the count of samples.
+    let mut from: Option<f64> = None;
+    let mut moved = 0i64;
+    let mut each = |audio: &Audio<'_>, speakers: &[u32]| {
+        let rate = match audio {
+            Audio::Int(b) => b.sample_rate,
+            Audio::Float(b) => b.sample_rate,
+        };
+        let counted = told.get().saturating_add(moved);
+        if let Some(timed) = timed.get() {
+            let base = *from.get_or_insert(counted as f64 - timed.at);
+            let off = base + timed.at - counted as f64;
+            let seconds = off.abs() / f64::from(rate.max(1));
+            if seconds > SPLICE {
+                from = Some(counted as f64 - timed.at);
+            } else if seconds > SLIP {
+                moved = moved.saturating_add(off.round() as i64);
+            }
+        }
+        each(audio, speakers, told.get().saturating_add(moved))
+    };
+    decode(
+        source,
+        Some(stream),
+        limits,
+        Threads::ONE,
+        &seek,
+        &mut |_| {},
+        &mut each,
+    )
+}
+
 /// Decodes as [`each_block`](crate::each_block) does, or with `from_ns` from a little before that
 /// time as [`each_block_from`] does, telling `each` with every block where its container's own time
 /// for it puts it ([`Timed`]): in a Matroska block, an MP4 sample or a transport stream's PES

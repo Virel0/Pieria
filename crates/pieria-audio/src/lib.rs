@@ -77,7 +77,7 @@ use pieria_probe::{AudioProfile, Codec, Container, Details, Report};
 pub use sink::Timed;
 pub use speakers::alac_order;
 use window::Seek;
-pub use window::{each_block_at_cluster, each_block_from, each_block_timed};
+pub use window::{each_block_at_cluster, each_block_from, each_block_placed, each_block_timed};
 
 use crate::native::Native;
 use crate::sink::{Harm, Sink};
@@ -98,6 +98,9 @@ pub struct Decoded {
     /// may need to find its feet. Counted in containers and raw streams of frames; FLAC,
     /// WavPack, Monkey's Audio, Musepack and Ogg files of their own say nothing here.
     pub breaks: u64,
+    /// Whether the last of them had no sound after it: the stream ends there, or a part of a file
+    /// that was cut out does, in the middle of a frame.
+    pub ends_broken: bool,
 }
 
 /// Decodes audio stream `stream` of the file in `source` (its place in `pieria_probe`'s report;
@@ -247,6 +250,12 @@ impl Chosen {
     fn has_clusters(&self) -> bool {
         matches!(self, Self::Contained { report, .. }
             if matches!(report.container, Container::Matroska | Container::WebM))
+    }
+
+    /// Whether the file is a transport or a program stream, whose packets say when they play.
+    fn has_packet_times(&self) -> bool {
+        matches!(self, Self::Contained { report, .. }
+            if matches!(report.container, Container::MpegTs | Container::MpegPs))
     }
 
     /// Whether the stream's decoder reads and decodes on threads of its own when given more

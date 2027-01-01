@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pieria_core::Error;
 use pieria_core::audio::{Block, FloatBlock};
@@ -26,10 +26,12 @@ pub(crate) struct Harm {
     damaged: AtomicU64,
     /// Places where frames after one that decoded didn't.
     breaks: AtomicU64,
+    /// Whether nothing was handed out since the last of them.
+    open: AtomicBool,
 }
 
 impl Harm {
-    /// What was counted so far: of damaged frames and of breaks.
+    /// What was counted as a block is handed out: of damaged frames and of breaks.
     pub(crate) fn so_far(&self) -> [u64; 2] {
         [&self.damaged, &self.breaks].map(|n| n.load(Ordering::Relaxed))
     }
@@ -39,6 +41,7 @@ impl Harm {
     pub(crate) fn back_to(&self, [damaged, breaks]: [u64; 2]) {
         self.damaged.store(damaged, Ordering::Relaxed);
         self.breaks.store(breaks, Ordering::Relaxed);
+        self.open.store(false, Ordering::Relaxed);
     }
 
     /// What a decode says of itself at its end.
@@ -48,6 +51,7 @@ impl Harm {
             samples,
             damaged: self.damaged.into_inner(),
             breaks: self.breaks.into_inner(),
+            ends_broken: self.open.into_inner(),
         }
     }
 }
@@ -231,6 +235,7 @@ impl<'a, 'f> Sink<'a, 'f> {
     pub(crate) fn broken(&mut self, here: bool) {
         if let Some(harm) = self.harm.filter(|_| here) {
             harm.breaks.fetch_add(1, Ordering::Relaxed);
+            harm.open.store(true, Ordering::Relaxed);
         }
     }
 
@@ -422,6 +427,9 @@ impl<'a, 'f> Sink<'a, 'f> {
         if taken > 0 {
             if let Some(told) = self.told {
                 told.set(position.saturating_add(dropped as i64));
+            }
+            if let Some(harm) = self.harm {
+                harm.open.store(false, Ordering::Relaxed);
             }
             let flow = if dropped == 0 && taken == whole {
                 (self.each)(audio, speakers)?
