@@ -87,8 +87,9 @@ fn line_params(bs: u8, qp_av: i32, offsets: (i8, i8)) -> ((i16, i16), (i16, i16)
 /// Its inner edges lie on its own lines, a field macroblock's every other line of its pair, and
 /// are filtered as a frame's macroblock's are. So is an outer edge whose macroblock across is
 /// the one beside it in the grid, line for line: the left one beside a pair of its own kind,
-/// and a frame macroblock's top one under a frame macroblock. The strengths of all of those are
-/// worked out together ([`strength::macroblock`]); the other outer edges go line by line or
+/// a frame macroblock's top one under a frame macroblock, and a field macroblock's under the
+/// field macroblock of its parity. The strengths of all of those are
+/// worked out together ([`strength::macroblock_under`]); the other outer edges go line by line or
 /// field by field ([`left_edge`], [`top_edge`]). `table` holds the thresholds of the last
 /// macroblock's slice.
 fn macroblock<S: Kept>(
@@ -115,8 +116,16 @@ fn macroblock<S: Kept>(
     // A pair of the macroblock's own kind to its left: each line's sample to the left lies in
     // the macroblock of that pair in the same place, at the same line of it.
     let left_alike = column != 0 && pic.mb((row & !1) * w + column - 1).field == m.field;
-    // A frame macroblock under a frame macroblock, of its own pair or the last of the pair above.
-    let top_alike = !m.field && (bottom || (row >= 2 && !pic.mb(g - 2 * w).field));
+    // A frame macroblock under a frame macroblock, of its own pair or the last of the pair
+    // above; or a field macroblock under the one of its parity in a field pair, two rows up in
+    // the grid, whose lines are the ones before its own.
+    let over_field = row >= 2 && pic.mb((row & !1) * w + column - 2 * w).field;
+    let top_alike = if m.field {
+        over_field
+    } else {
+        bottom || (row >= 2 && !over_field)
+    };
+    let up = if m.field { 2 } else { 1 };
     // Where nothing filters at the macroblock's QPs its inner edges are left out, and so is such
     // an outer edge where nothing does at those of the macroblock across either.
     let quiet = table.idle(&m);
@@ -129,9 +138,10 @@ fn macroblock<S: Kept>(
     };
     let outer = [
         across(left_alike, g.wrapping_sub(1)),
-        across(top_alike, g.wrapping_sub(w)),
+        across(top_alike, g.wrapping_sub(up * w)),
     ];
-    let mut bs = strength::macroblock(pic, (&m, (4 * column, 4 * row)), outer);
+    let above = (4 * row).wrapping_sub(4 * up - 3);
+    let mut bs = strength::macroblock_under(pic, (&m, (4 * column, 4 * row), above), outer);
     if quiet {
         bs = bs.map(|[first, ..]| [first, [0; 4], [0; 4], [0; 4]]);
     }
