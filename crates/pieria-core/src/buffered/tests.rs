@@ -85,3 +85,40 @@ fn fills_the_window_from_a_source_that_reads_little_at_a_time() {
     assert_eq!(b.read_at(5_000, &mut buf).unwrap(), 12);
     assert_eq!(buf[..], data[5_000..5_012]);
 }
+
+/// Asks for small windows, as a source whose every byte counts.
+struct Sparing<'a>(Counting<'a>);
+
+impl Source for Sparing<'_> {
+    fn size(&self) -> Option<u64> {
+        self.0.size()
+    }
+
+    fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize> {
+        assert!(buf.len() <= 512, "no more than it asked for");
+        self.0.read_at(offset, buf)
+    }
+
+    fn read_ahead(&self) -> usize {
+        512
+    }
+}
+
+#[test]
+fn reads_no_further_ahead_than_the_source_asks() {
+    let data = data();
+    let source = Sparing(Counting {
+        data: &data,
+        reads: Cell::new(0),
+    });
+    let inner = Buffered::new(&source);
+    let b = Buffered::new(&inner);
+    let mut buf = [0; 12];
+    for at in (0..1000).step_by(10) {
+        assert_eq!(b.read_at(at, &mut buf).unwrap(), 12);
+        assert_eq!(buf[0], data[usize::try_from(at).unwrap()]);
+    }
+    assert_eq!(source.0.reads.get(), 2);
+    assert_eq!(b.read_at(199_995, &mut buf).unwrap(), 5);
+    assert_eq!(b.read_at(199_998, &mut buf).unwrap(), 2, "from the window");
+}

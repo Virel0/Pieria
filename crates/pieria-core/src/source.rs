@@ -15,6 +15,13 @@ pub trait Source {
     /// means the source ends at `offset`, or `buf` is empty.
     fn read_at(&self, offset: u64, buf: &mut [u8]) -> io::Result<usize>;
 
+    /// How much a [`Buffered`](crate::Buffered) reader should read of this source at once: a
+    /// whole [`WINDOW`](crate::WINDOW) unless the source says less, as one whose every byte
+    /// counts does.
+    fn read_ahead(&self) -> usize {
+        crate::WINDOW
+    }
+
     /// A second file that completes this one, where a format keeps part of a stream apart:
     /// a WavPack correction (`.wvc`) file beside its `.wv` file. `None` unless the host knows
     /// of one, as a host that opened the file by name can (`docs/decisions/wavpack-hybrid.md`).
