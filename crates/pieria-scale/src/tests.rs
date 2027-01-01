@@ -2,6 +2,7 @@ use super::taps::{Along, Grid, MOST, PAD, Taps};
 use super::*;
 
 mod deep;
+mod hdr;
 mod shared;
 
 /// Pictures of `input` made `output`, 8 bits narrow range with chroma beside the left luma sample.
