@@ -26,7 +26,7 @@ impl Drop for Pic {
 }
 
 fn queue_of(pics: &[(u32, bool)]) -> Queue<Pic> {
-    let q = Queue::new(usize::MAX);
+    let q = Queue::new(usize::MAX, true);
     q.join();
     for &(n, alone) in pics {
         assert!(q.push(Pic(n, alone, None)));
@@ -79,7 +79,7 @@ fn a_second_picture_alone_waits_its_turn_while_one_is_ahead() {
 #[test]
 fn pictures_waiting_when_the_last_worker_stops_are_dropped_and_no_more_are_taken() {
     let dropped = Arc::new(AtomicUsize::new(0));
-    let q = Queue::new(usize::MAX);
+    let q = Queue::new(usize::MAX, true);
     q.join();
     q.join();
     for n in 0..3 {
@@ -107,7 +107,7 @@ fn a_worker_waiting_is_woken_by_a_picture_and_by_the_end() {
 
 #[test]
 fn no_more_pictures_are_taken_than_may_be_out_until_one_is_back() {
-    let q = Arc::new(Queue::new(2));
+    let q = Arc::new(Queue::new(2, true));
     q.join();
     for n in 0..4 {
         assert!(q.push(Pic(n, false, None)));
@@ -129,7 +129,7 @@ fn no_more_pictures_are_taken_than_may_be_out_until_one_is_back() {
 
 #[test]
 fn the_picture_ahead_counts_as_out_until_its_turn_though_it_is_back() {
-    let q = Queue::new(2);
+    let q = Queue::new(2, true);
     q.join();
     for (n, alone) in [(0, false), (1, false), (2, false), (3, true)] {
         assert!(q.push(Pic(n, alone, None)));
@@ -151,7 +151,7 @@ fn the_picture_ahead_counts_as_out_until_its_turn_though_it_is_back() {
 
 #[test]
 fn closing_lets_the_workers_take_what_is_left_with_nothing_back() {
-    let q = Queue::new(1);
+    let q = Queue::new(1, true);
     q.join();
     for n in 0..3 {
         assert!(q.push(Pic(n, false, None)));
@@ -161,4 +161,16 @@ fn closing_lets_the_workers_take_what_is_left_with_nothing_back() {
     assert_eq!(taken(&q), Some((1, false)));
     assert_eq!(taken(&q), Some((2, false)));
     assert_eq!(taken(&q), None);
+}
+
+#[test]
+fn a_queue_that_leads_none_keeps_the_order() {
+    let q = Queue::new(usize::MAX, false);
+    q.join();
+    for (n, alone) in [(0, false), (1, true), (2, false)] {
+        assert!(q.push(Pic(n, alone, None)));
+    }
+    assert_eq!(taken(&q), Some((0, false)));
+    assert_eq!(taken(&q), Some((1, false)));
+    assert_eq!(taken(&q), Some((2, false)));
 }

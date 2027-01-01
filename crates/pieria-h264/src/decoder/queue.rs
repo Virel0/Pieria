@@ -65,6 +65,8 @@ struct State<J> {
     most: usize,
     /// How many are, the picture ahead of its turn among them until its turn comes.
     out: usize,
+    /// Whether a picture may be taken ahead of its turn at all.
+    leads: bool,
     ahead: Option<Ahead>,
 }
 
@@ -89,8 +91,8 @@ impl<J: Waits> State<J> {
             return None;
         }
         let alone = match self.ahead {
-            None => self.jobs.iter().position(Waits::alone).filter(|&at| at > 0),
-            Some(_) => None,
+            None if self.leads => self.jobs.iter().position(Waits::alone).filter(|&at| at > 0),
+            _ => None,
         };
         let job = match alone {
             Some(at) => self.jobs.remove(at)?,
@@ -108,14 +110,16 @@ impl<J: Waits> State<J> {
 }
 
 impl<J: Waits> Queue<J> {
-    /// A queue no more than `most` of whose pictures are with the workers and not yet back.
-    pub(crate) fn new(most: usize) -> Self {
+    /// A queue no more than `most` of whose pictures are with the workers and not yet back;
+    /// `leads` says whether a picture may be taken ahead of its turn.
+    pub(crate) fn new(most: usize, leads: bool) -> Self {
         let state = State {
             jobs: VecDeque::new(),
             closed: false,
             workers: 0,
             most,
             out: 0,
+            leads,
             ahead: None,
         };
         Self {

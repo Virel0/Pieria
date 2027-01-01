@@ -39,8 +39,26 @@ pub(crate) struct Workers {
 /// picture that predicts from no other is looked for, to start it ahead of its turn
 /// ([`Queue`]). Such a picture takes as long as three or four of the others, more where it is
 /// large, and the other workers go through that many each meanwhile.
+/// Past eight workers it reads no further: each picture read ahead keeps its data, and the
+/// pictures it predicts from, until it is decoded.
+/// Two workers read one ahead, as before, and start none ahead of its turn: with one of them on
+/// such a picture the other alone went through the pictures before it, and the two took 1.6 %
+/// longer.
 fn ahead(workers: usize) -> usize {
-    3 * workers + 1
+    if workers < 3 {
+        return 1;
+    }
+    3 * workers.min(8) + 1
+}
+
+/// How many pictures may be taken by one of `workers` workers and not yet back with the calling
+/// thread: one for each and one more up to eight workers, as when none was read ahead, and one
+/// for every two workers past eight. Each such picture holds its samples, and with pictures
+/// read ahead the workers are never short of one to take: before, many workers were rarely all
+/// busy, and held fewer pictures than they might
+/// (`docs/benchmarks/2027-01-01-h264-cpu-ahead.md`).
+fn most(workers: usize) -> usize {
+    workers.min(8) + 1 + workers.saturating_sub(8) / 2
 }
 
 /// The most workers [`default_threads`] gives, as ffmpeg's H.264 decoder takes no more by default
@@ -82,9 +100,8 @@ pub fn decode_threaded<R>(
     std::thread::scope(|scope| {
         // One picture for each worker, and those read ahead of them.
         let window = threads.get() + ahead(threads.get());
-        // One picture for each worker and one more, as when none was read ahead.
-        let most = threads.get() + 1;
-        let queue = Arc::new(Queue::new(most));
+        let most = most(threads.get());
+        let queue = Arc::new(Queue::new(most, threads.get() >= 3));
         let (finished, done) = mpsc::sync_channel(window);
         let mut handles = Vec::new();
         for _ in 0..threads.get() {
