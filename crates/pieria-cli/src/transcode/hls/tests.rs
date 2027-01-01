@@ -167,13 +167,23 @@ fn a_large_segment_is_written_in_pieces_and_leaves_nothing_where_one_fails() {
 }
 
 /// Segments in a new folder for small H.264 pictures, and the parameter sets they're coded with.
-fn small<'a>(dir: &'a Path, fmp4: bool, offset_ns: i64) -> (Hls<'a>, ParameterSets) {
+fn small(dir: &Path, fmp4: bool, offset_ns: i64) -> (Hls<'_>, ParameterSets) {
+    small_from(dir, (0, &[0]), fmp4, offset_ns)
+}
+
+/// [`small`] for the segments from a number on, of those that start at the given times.
+fn small_from<'a>(
+    dir: &'a Path,
+    segments: (usize, &[i64]),
+    fmp4: bool,
+    offset_ns: i64,
+) -> (Hls<'a>, ParameterSets) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/h264-pyramid-176x144.h264");
     let mut sets = ParameterSets::default();
     let stream = std::fs::read(path).unwrap();
     crate::transcode::units::samples(VideoCodec::H264, &stream, &mut sets).unwrap();
     let _ = std::fs::remove_dir_all(dir);
-    let mut hls = Hls::new(dir, (0, &[0]), fmp4, offset_ns).unwrap();
+    let mut hls = Hls::new(dir, segments, fmp4, offset_ns).unwrap();
     let video = VideoSetup {
         aspect: None,
         codec: VideoCodec::H264,
@@ -273,5 +283,34 @@ fn a_segment_that_cant_be_put_in_place_leaves_nothing() {
     assert!(hls.write(&segment, &sets).is_err());
     drop(hls);
     assert!(!dir.join("seg0.ts.part").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_last_segment_is_listed_once_wherever_the_run_starts() {
+    let dir = std::env::temp_dir().join(format!("pieria-hls-last-{}", std::process::id()));
+    let list = dir.join("segments.m3u8");
+    let starts = [0, 1_000_000_000, 2_000_000_000];
+    for from in 0..starts.len() {
+        let (mut hls, sets) = small_from(&dir, (from, &starts), true, 0);
+        for (number, start) in starts.iter().enumerate().skip(from) {
+            assert!(number == from || list.exists());
+            let _ = std::fs::remove_file(&list);
+            let segment = Segment {
+                number,
+                pictures: &at(&[number as i64]),
+                end_ns: start + 1_000_000_000,
+                audio: &[],
+                ends: true,
+            };
+            hls.write(&segment, &sets).unwrap();
+        }
+        // The last one waits for the list that ends it.
+        assert!(!list.exists(), "from {from}");
+        Box::new(hls).finish().unwrap();
+        let text = std::fs::read_to_string(&list).unwrap();
+        assert_eq!(text.matches("#EXTINF").count(), starts.len() - from);
+        assert!(text.ends_with("#EXT-X-ENDLIST\n"));
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

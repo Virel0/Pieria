@@ -75,9 +75,26 @@ impl<'a> Output<'a> {
         self.close(Some(length))
     }
 
+    /// [`end`](Self::end) for the last segment, listed by the [`finish`](Self::finish) that
+    /// follows at once. A list put in place of one written a moment before waits for that one
+    /// to reach the disk: 10 ms on ext4.
+    pub(crate) fn end_last(&mut self, n: usize, bytes: &[u8], length: f64) -> Result<(), Failure> {
+        self.append(n, bytes)?;
+        self.place(Some(length))
+    }
+
     /// Finishes the segment being written: renames it into place and lists it, `length`
     /// seconds long, or by default from its start to the next one's.
     fn close(&mut self, length: Option<f64>) -> Result<(), Failure> {
+        if self.current.is_none() {
+            return Ok(());
+        }
+        self.place(length)?;
+        self.write_list(false)
+    }
+
+    /// [`close`](Self::close) without writing the list.
+    fn place(&mut self, length: Option<f64>) -> Result<(), Failure> {
         let Some((n, file, end)) = self.current.take() else {
             return Ok(());
         };
@@ -88,7 +105,7 @@ impl<'a> Output<'a> {
         let length =
             length.unwrap_or_else(|| self.starts.get(n + 1).copied().unwrap_or(end) - start);
         self.lengths.push((n, length.max(0.0)));
-        self.write_list(false)
+        Ok(())
     }
 
     /// Segment `n`'s file name.
@@ -102,7 +119,7 @@ impl<'a> Output<'a> {
     }
 
     pub(crate) fn finish(mut self) -> Result<(), Failure> {
-        self.close(None)?;
+        self.place(None)?;
         self.write_list(true)
     }
 
@@ -116,7 +133,7 @@ impl<'a> Output<'a> {
             .current
             .as_ref()
             .map(|&(n, _, end)| end - self.starts.get(n).copied().unwrap_or(0.0));
-        self.close(length)?;
+        self.place(length)?;
         self.write_list(true)
     }
 
