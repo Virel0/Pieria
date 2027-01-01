@@ -368,3 +368,39 @@ fn a_ticker_in_the_last_lines_of_a_film_is_seen() {
         }
     }
 }
+
+#[test]
+fn a_picture_that_only_repeats_another_is_told_from_one_that_moves_little() {
+    let scene = waves(3);
+    let of = |t: usize| woven(SIZE, [t, t + 1], &scene);
+    let coded: Vec<u8> = of(4)
+        .iter()
+        .zip(0..)
+        .map(|(&s, n)| s ^ (n % 5 == 0) as u8)
+        .collect();
+    let little = woven(SIZE, [4, 5], &|t, x, y| scene(t, x, y).saturating_add(3));
+    let less = woven(SIZE, [4, 5], &|t, x, y| scene(t, x, y).saturating_add(6));
+    for at in simd::sets() {
+        let deinterlacer = Deinterlacer::at(at, Threads::ONE, &Limits::default());
+        let alike = |depth, [a, b]: [&Vec<u8>; 2], other: Option<&Vec<u8>>| {
+            let other = other.map(Vec::as_slice);
+            deinterlacer
+                .alike(shape(SIZE, depth), [a, b], other)
+                .unwrap()
+        };
+        let (now, before) = (of(4), of(2));
+        for repeat in [&now, &coded] {
+            assert!(alike(8, [repeat, &now], None));
+            assert!(alike(8, [repeat, &now], Some(&before)));
+            let [repeat, now, before] = [repeat, &now, &before].map(|p| deep(p, 1));
+            assert!(alike(10, [&repeat, &now], Some(&before)));
+        }
+        assert!(!alike(8, [&now, &before], None));
+        // What moves as little as it did before repeats nothing, nor does what stands still.
+        assert!(alike(8, [&little, &now], None));
+        assert!(!alike(8, [&less, &little], Some(&now)));
+        assert!(!alike(8, [&now, &now], Some(&now)));
+        let short = deinterlacer.alike(shape(SIZE, 8), [&now, &now[1..]], None);
+        assert!(short.is_err());
+    }
+}

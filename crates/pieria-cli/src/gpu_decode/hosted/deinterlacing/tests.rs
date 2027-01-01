@@ -20,6 +20,17 @@ fn picture(n: usize) -> Vec<u8> {
 /// What is handed on of pictures with these first fields, each of 40 ms, in segments that start at
 /// `starts` in milliseconds; the first is picture `from`.
 fn run(firsts: &[Option<First>], starts: &[i64], from: usize) -> Vec<(u64, Vec<u8>)> {
+    let pictures = firsts.iter().enumerate();
+    let pictures: Vec<_> = pictures.map(|(n, first)| (*first, picture(n))).collect();
+    handed_on(&pictures, starts, from)
+}
+
+/// The same of any pictures, each given with its first field.
+fn handed_on(
+    pictures: &[(Option<First>, Vec<u8>)],
+    starts: &[i64],
+    from: usize,
+) -> Vec<(u64, Vec<u8>)> {
     let fields = Fields::default();
     let starts = starts.iter().map(|ms| ms * 1_000_000).collect();
     let mut stage = Deinterlacing::new(Rc::clone(&fields), starts, &Limits::default());
@@ -29,12 +40,11 @@ fn run(firsts: &[Option<First>], starts: &[i64], from: usize) -> Vec<(u64, Vec<u
         got.push((frame.tag.unwrap(), frame.data.to_vec()));
         Ok(())
     };
-    for (n, first) in firsts.iter().enumerate().skip(from) {
+    for (n, (first, data)) in pictures.iter().enumerate().skip(from) {
         fields.set(*first);
-        let data = picture(n);
         let frame = Frame {
             size: SIZE,
-            data: &data,
+            data,
             order: n as i32,
             tag: Some(n as u64),
         };
@@ -127,4 +137,55 @@ fn a_change_of_size_starts_anew() {
     assert!(stage.finish(&mut to).is_ok());
     let want = [[16, 16], [16, 16], [32, 16], [16, 16]].map(|s| (s, s[0] as usize * 24));
     assert_eq!(sizes, want);
+}
+
+/// Pictures with the top field first, these of [`picture`].
+fn repeating(of: &[usize]) -> Vec<(Option<First>, Vec<u8>)> {
+    of.iter().map(|&n| (Some(First::Top), picture(n))).collect()
+}
+
+#[test]
+fn a_picture_that_repeats_the_one_before_is_made_as_that_was() {
+    let mut pictures = repeating(&[0, 1, 1, 1, 2]);
+    // Coding left the last of them a little off.
+    pictures[3].1[100] ^= 1;
+    let got = handed_on(&pictures, &[0], 0);
+    let second = made(1, Near::Before(&picture(0)));
+    assert!(got[1].1 == second && got[2].1 == second);
+    let apart = got[3]
+        .1
+        .iter()
+        .zip(&second)
+        .map(|(a, b)| a.abs_diff(*b))
+        .max();
+    assert!(apart <= Some(1), "{apart:?}");
+    assert!(got[4].1 == made(2, Near::Before(&pictures[3].1)));
+}
+
+#[test]
+fn a_segment_that_starts_with_repeats_is_made_from_the_picture_after_them() {
+    let pictures = repeating(&[0, 1, 1, 1, 2, 3]);
+    let want = made(1, Near::After(&picture(2)));
+    for start in 1..3 {
+        let starts = [0, 40 * start as i64];
+        let whole = handed_on(&pictures, &starts, 0);
+        assert!(whole.iter().map(|(n, _)| *n).eq(0..6));
+        assert!(whole[start..4].iter().all(|(_, got)| *got == want));
+        assert!(whole[4].1 == made(2, Near::Before(&picture(1))));
+        assert!(handed_on(&pictures, &starts, start) == whole[start..]);
+    }
+}
+
+#[test]
+fn what_stands_still_keeps_all_its_lines_before_long() {
+    let still = picture(1);
+    for of in [vec![0, 1, 1, 1, 1, 1, 1, 2], vec![1, 1, 1, 1, 1, 1, 2]] {
+        let got = handed_on(&repeating(&of), &[0], 0);
+        assert!(got.iter().map(|(n, _)| *n).eq(0..of.len() as u64));
+        assert!(
+            got[of.len() - 3..of.len() - 1]
+                .iter()
+                .all(|(_, got)| *got == still)
+        );
+    }
 }
