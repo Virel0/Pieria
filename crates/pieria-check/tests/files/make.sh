@@ -39,6 +39,9 @@ $make -f lavfi -i "$picture:duration=32" -f lavfi -i "$(sound "$original" 32)" \
     $clusters $quiet dubs.mkv
 $make -i dubs.mkv -t 16 -map 0:v -map 0:1 -map 0:3 -c copy $quiet dubs.mp4
 $make -i dubs.mkv -t 16 -map 0:v -map 0:1 -map 0:3 -c copy $quiet dubs.ts
+# Five seconds of the original in fragments of one.
+$make -i dubs.mkv -t 5 -map 0:1 -c copy -frag_duration 1000000 -movflags empty_moov+delay_moov \
+    $quiet fragments.mp4
 
 # --- Silence, and a tone 50 dB down; sound only in the middle. ---
 $make -f lavfi -i "$picture:duration=10" -f lavfi -i 'anullsrc=r=48000:cl=mono:d=10' \

@@ -60,10 +60,12 @@ pub struct AudioTrack {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Passage {
-    /// Where it starts, from the film's start; nearly, in a transport stream.
+    /// Where its sound starts, from the film's start; nearly, in a transport stream.
     pub at_ms: u64,
-    /// How long it is.
+    /// How long its sound goes on for.
     pub length_ms: u64,
+    /// How much of that was heard: less where there are holes in it.
+    pub heard_ms: u64,
     /// Its largest sample in dB below full scale, or `None` if every one is 0.
     pub peak_db: Option<f32>,
     /// The mean level of its loudest channel, likewise.
@@ -144,7 +146,7 @@ pub struct SubtitleTrack {
 pub enum Counted {
     /// From the file's index, which has them all.
     Index,
-    /// By reading the whole file, a small one.
+    /// By reading the file through, a small one, as far as it can be read.
     Whole,
     /// Only those at the places the sound was heard at.
     Passages,
@@ -194,7 +196,7 @@ pub enum Reason {
     Time,
     /// Pieria doesn't decode the codec, or this form of it.
     Codec,
-    /// What's there doesn't decode.
+    /// What's there doesn't decode, or its index doesn't read.
     Damaged,
     /// The file has no index to find the places or the lines by, and is too large to read whole.
     NoIndex,
@@ -204,7 +206,7 @@ pub enum Reason {
     Empty,
     /// The film or what was heard is too short.
     Short,
-    /// The file has more tracks than are looked at.
+    /// The file has more tracks, or lines, than are looked at.
     TooMany,
     /// Damage would go unnoticed: the codec has nothing to tell it by, or its file's reader
     /// doesn't say.

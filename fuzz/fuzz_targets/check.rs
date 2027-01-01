@@ -9,7 +9,7 @@
 use std::time::Duration;
 
 use libfuzzer_sys::fuzz_target;
-use pieria_check::{Finds, Options, Report, check};
+use pieria_check::{Counted, Finds, Options, Report, check};
 use pieria_core::Limits;
 
 fn holds(report: &Report) {
@@ -30,6 +30,9 @@ fn holds(report: &Report) {
         told(Finds::Damaged, &[a.stream], a.damaged.is_some());
         told(Finds::CutOff, &[a.stream], a.cut_off.is_some());
     }
+    for p in report.audio.iter().flat_map(|a| &a.passages) {
+        assert!(p.heard_ms <= p.length_ms);
+    }
     for p in &report.alike {
         told(Finds::Same, &p.streams, p.same.is_some());
         assert!(p.likeness.is_none_or(f32::is_finite));
@@ -43,6 +46,16 @@ fn holds(report: &Report) {
     assert_eq!(back["schema"], report.schema);
 }
 
+/// A file that says it goes on past its end isn't called undamaged, silent, or without lines there.
+fn holds_back(report: &Report) {
+    for a in &report.audio {
+        assert!(a.damaged != Some(false) && a.silent != Some(true));
+    }
+    for s in &report.subtitles {
+        assert!(s.counted == Counted::Index || s.after_start != Some(false));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let limits = Limits {
         max_allocation: 1 << 22,
@@ -51,6 +64,9 @@ fuzz_target!(|data: &[u8]| {
     };
     let at = |i: usize| u64::from(data.get(i).copied().unwrap_or(0));
     let last = |i: usize| at(data.len().saturating_sub(i));
+    let mkv = pieria_mkv::read(data, &limits);
+    let ends = mkv.as_ref().ok().and_then(|mkv| mkv.segment_end());
+    let cut = ends.is_some_and(|end| end > data.len() as u64);
     for max_bytes in [1 << 24, last(1) * 1999] {
         let options = Options {
             max_bytes,
@@ -58,9 +74,12 @@ fuzz_target!(|data: &[u8]| {
         };
         if let Ok(report) = check(data, &options, &limits) {
             holds(&report);
+            if cut {
+                holds_back(&report);
+            }
         }
     }
-    let Ok(mkv) = pieria_mkv::read(data, &limits) else {
+    let Ok(mkv) = mkv else {
         return;
     };
     let cues = pieria_mkv::read_cues(data, &mkv, &limits).unwrap_or_default();
@@ -69,10 +88,10 @@ fuzz_target!(|data: &[u8]| {
     }
     for i in 1..4 {
         let (from, within) = (last(i) * data.len() as u64 / 256, last(i + 1) * 256);
-        if let Ok(Some((found, _))) = pieria_mkv::cluster_after(data, &mkv, from, within, &limits) {
-            assert!(found >= from);
-            let again = pieria_mkv::cluster_after(data, &mkv, found, 1, &limits);
-            assert!(matches!(again, Ok(Some((at, _))) if at == found));
+        if let Ok(Some(found)) = pieria_mkv::cluster_after(data, &mkv, from, within, &limits) {
+            assert!(found.at >= from);
+            let again = pieria_mkv::cluster_after(data, &mkv, found.at, 1, &limits);
+            assert!(matches!(again, Ok(Some(same)) if same == found));
         }
     }
 });

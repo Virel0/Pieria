@@ -6,6 +6,10 @@ use pieria_probe::Codec;
 
 use super::*;
 
+mod indexes;
+mod lost;
+mod packets;
+
 macro_rules! file {
     ($name:literal) => {
         include_bytes!(concat!("../tests/files/", $name)).as_slice()

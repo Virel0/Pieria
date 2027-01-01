@@ -151,13 +151,24 @@ impl Scan {
         if !(8_000..=192_000).contains(&rate) || !(1..=8).contains(&speakers.len()) {
             return Err(unsupported());
         }
-        let sample = |ms: u64| (ms * u64::from(rate)).div_ceil(1000);
+        // So far into a stream that a time in milliseconds can't be worked out from a sample is
+        // no time at all.
+        let sample = |ms: u64| Some(ms.checked_mul(u64::from(rate))?.div_ceil(1000));
+        let from = sample(window.start_ms);
+        let until = window
+            .start_ms
+            .checked_add(window.duration_ms)
+            .and_then(sample)
+            .filter(|until| until.checked_mul(1000).is_some());
+        let (Some(from), Some(until)) = (from, until) else {
+            return Err(invalid());
+        };
         Ok(Self {
             rate,
             speakers: speakers.to_vec(),
             channels: speakers.iter().map(|_| Channel::default()).collect(),
-            from: sample(window.start_ms),
-            until: sample(window.start_ms + window.duration_ms),
+            from,
+            until,
             next: None,
             samples: 0,
             window_limit_reached: false,

@@ -12,6 +12,7 @@ fn track(codec: Codec, seconds: impl Iterator<Item = u64>) -> Track {
         entries: Vec::new(),
         look: Look::default(),
         unread: None,
+        lost: None,
     };
     track.fill(seconds.map(|s| Entry {
         at_ms: s * 1000,
@@ -91,4 +92,44 @@ fn lines_are_counted_between_two_times() {
     assert_eq!(lines.within(1001, 2000), 0);
     assert_eq!(lines.within(0, u64::MAX), 4);
     assert_eq!(lines.within(5, 4), 0);
+}
+
+#[test]
+fn cues_are_gone_through_once_and_within_the_time() {
+    use std::time::{Duration, Instant};
+    let tracks = |count: u64| -> Vec<Track> {
+        let one = |id| Track {
+            id,
+            ..track(Codec::SubRip, std::iter::empty())
+        };
+        (1..=count).map(one).collect()
+    };
+    let cue = |time: u64, track, cluster_at| CuePoint {
+        time,
+        track,
+        cluster_at,
+        relative_position: None,
+    };
+    let file = [0u8; 1000];
+    let source = |ms| Bounded::new(&file[..], 0, Duration::from_millis(ms), Instant::now());
+    // Each has its own, in order, and one that lies past the file's end is known to be lost.
+    let cues: Vec<CuePoint> = (0..100_000u64)
+        .map(|i| cue(200_000 - i, i % 4000 + 1, if i == 7 { 1000 } else { 999 }))
+        .collect();
+    let mut all = tracks(4000);
+    cued(&source(60_000), &cues, &mut all, |t| t);
+    for (i, t) in all.iter().enumerate() {
+        let lost = (i == 7).then_some(Reason::Missing);
+        assert_eq!((t.entries.len(), t.lost), (25 - usize::from(i == 7), lost));
+        assert!(t.entries.is_sorted_by_key(|e| e.at_ms));
+    }
+    let mut late = tracks(2);
+    cued(&source(0), &cues, &mut late, |t| t);
+    assert!(late.iter().all(|t| t.lost == Some(Reason::Time)));
+    // Nor are more looked at than a film may have.
+    let many = vec![cue(1, 1, 0); MOST_LINES + 5];
+    let mut one = tracks(1);
+    cued(&source(60_000), &many, &mut one, |t| t);
+    assert_eq!(one[0].entries.len(), MOST_LINES);
+    assert_eq!(one[0].lost, Some(Reason::TooMany));
 }

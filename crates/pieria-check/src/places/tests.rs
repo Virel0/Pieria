@@ -46,13 +46,14 @@ fn places<'a>(clusters: &[(u64, u64)], duration_ms: u64, lines: Option<&'a Lines
         length_ms: 6000,
         shares: &SHARES,
         container: Container::Matroska,
-        duration_ms: Some(duration_ms),
-        start_ms: 0,
+        clock: Clock::lasting(duration_ms),
         size: Some(1_000_000_000),
         mkv: None,
         clusters: clusters.to_vec(),
         lines,
         tables: true,
+        lost: None,
+        lacks: None,
     }
 }
 
@@ -79,7 +80,8 @@ fn a_place_moves_to_where_lines_are_but_not_far() {
 fn a_stretch_of_a_transport_stream_keeps_to_its_bytes() {
     let p = places(&[], 7_200_000, None);
     for (bytes, share) in [(u64::MAX, 0.5), (10_000_000, 0.9), (1, 0.05)] {
-        let Way::Stretch(from, len) = p.stretch(40_000_000_000, 7_200_000, share, bytes).way else {
+        let Way::Stretch(from, len, _) = p.stretch(40_000_000_000, 7_200_000, share, bytes).way
+        else {
             panic!("a stretch");
         };
         assert_eq!(from % 9024, 0);

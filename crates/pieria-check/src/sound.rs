@@ -4,6 +4,7 @@ use pieria_core::Source;
 use pieria_probe::{AudioProfile, Codec, Container, Details, Stream};
 
 use crate::bounded::Bounded;
+use crate::clock::Clock;
 use crate::likeness::{Comparer, Fit, RATE, Voice};
 use crate::listen::Track;
 use crate::passage::{Heard, misses_sound};
@@ -54,14 +55,14 @@ pub(crate) fn judge<S: Source + ?Sized>(
     lines: Option<&Lines>,
     report: &mut Report,
 ) {
-    let start_ms = file.start_ns.unwrap_or(0).max(0).unsigned_abs() / 1_000_000;
+    let clock = Clock::of(file);
     for track in tracks.iter() {
         let Some(stream) = file.streams.get(track.stream) else {
             continue;
         };
         let mut found = AudioTrack {
             stream: track.stream,
-            passages: heard(track).map(|h| passage(h, start_ms)).collect(),
+            passages: heard(track).map(|h| passage(h, &clock)).collect(),
             silent: None,
             damaged: None,
             cut_off: None,
@@ -86,7 +87,7 @@ pub(crate) fn judge<S: Source + ?Sized>(
         found.cut_off_hz = edge.ok().flatten();
         report.audio.push(found);
     }
-    pairs(source, tracks, lines, start_ms, report);
+    pairs(source, tracks, lines, &clock, report);
 }
 
 fn heard(track: &Track) -> impl Iterator<Item = &Heard> {
@@ -101,18 +102,36 @@ fn missed(track: &Track) -> Option<Reason> {
     reasons.find(limit).copied().or(first)
 }
 
-fn passage(heard: &Heard, start_ms: u64) -> Passage {
+/// Why not all of a track was heard that should have been, if that's so.
+fn partly(track: &Track) -> Option<Reason> {
+    let edge = || heard(track).find_map(|h| h.unheard);
+    let none = || heard(track).next().is_none().then_some(Reason::Empty);
+    missed(track).or(track.harm.cut).or_else(edge).or_else(none)
+}
+
+/// Whether sound is missing from among what was heard of a track.
+fn broken(track: &Track) -> bool {
+    let moved = |h: &Heard| {
+        let findings = h.scan.as_ref().map(|s| &s.evidence.findings);
+        findings.is_some_and(|f| f.iter().any(misses_sound))
+    };
+    track.harm.breaks + track.harm.partly + track.harm.undecodable > 0
+        || heard(track).any(|h| h.cover.broken() || moved(h))
+}
+
+fn passage(heard: &Heard, clock: &Clock) -> Passage {
     let db = |level: f32| (level > 0.0).then(|| 20.0 * level.log10());
     let scan = heard.scan.as_ref();
     let leads = scan.map_or(&[][..], |s| &s.evidence.findings);
     let mut leads = leads.to_vec();
     for lead in &mut leads {
-        lead.start_ms = lead.start_ms.saturating_sub(start_ms);
-        lead.end_ms = lead.end_ms.saturating_sub(start_ms);
+        lead.start_ms = clock.since(lead.start_ms);
+        lead.end_ms = clock.since(lead.end_ms);
     }
     Passage {
-        at_ms: heard.from_ms.saturating_sub(start_ms),
+        at_ms: clock.since(heard.sounds_ms),
         length_ms: heard.length_ms,
+        heard_ms: heard.heard_ms,
         peak_db: db(heard.peak),
         level_db: db(heard.power.sqrt() as f32),
         pauses: heard.pauses,
@@ -124,22 +143,19 @@ fn silent(track: &Track) -> Result<bool, Reason> {
     if heard(track).any(|h| h.peak >= SILENT) {
         return Ok(false);
     }
-    match missed(track) {
+    match partly(track) {
         Some(reason) => Err(reason),
-        None if heard(track).next().is_none() => Err(Reason::Empty),
+        // There may have been sound where there's none now.
+        None if broken(track) => Err(Reason::Damaged),
         None => Ok(true),
     }
 }
 
 fn damaged(track: &Track, codec: &Codec, container: Container) -> Result<bool, Reason> {
-    let moved = |h: &Heard| {
-        let findings = h.scan.as_ref().map(|s| &s.evidence.findings);
-        findings.is_some_and(|f| f.iter().any(misses_sound))
-    };
-    if track.breaks + track.partly + track.undecodable > 0 || heard(track).any(moved) {
+    if broken(track) {
         return Ok(true);
     }
-    if let Some(reason) = missed(track).or(track.cut) {
+    if let Some(reason) = partly(track) {
         return Err(reason);
     }
     if unchecked(codec, container) {
@@ -198,7 +214,7 @@ fn cut_off(track: &Track, stream: &Stream) -> Result<Option<u32>, Reason> {
     match shelf::judge(&tops) {
         Some(Some(hz)) if !lossless && hz >= NEEDLESS => Err(Reason::Lossy),
         Some(edge) => Ok(edge),
-        None => Err(missed(track).unwrap_or(Reason::Dull)),
+        None => Err(partly(track).unwrap_or(Reason::Dull)),
     }
 }
 
@@ -210,7 +226,7 @@ fn pairs<S: Source + ?Sized>(
     source: &Bounded<'_, S>,
     tracks: &[Track],
     lines: Option<&Lines>,
-    start_ms: u64,
+    clock: &Clock,
     report: &mut Report,
 ) {
     if tracks.len() < 2 {
@@ -221,8 +237,8 @@ fn pairs<S: Source + ?Sized>(
         .iter()
         .map(|track| {
             let voices = |h: &Heard| {
-                let centre = h.centre.as_ref().map(|c| comparer.voice(c));
-                (comparer.voice(&h.mix), centre)
+                let voice = |samples| comparer.voice_but_for(samples, &h.holes);
+                (voice(&h.mix), h.centre.as_deref().map(voice))
             };
             let late = || {
                 source
@@ -253,7 +269,7 @@ fn pairs<S: Source + ?Sized>(
                 else {
                     continue;
                 };
-                sum.add(&comparer, (x, y), spoken(heard_a, heard_b, lines, start_ms));
+                sum.add(&comparer, (x, y), spoken(heard_a, heard_b, lines, clock));
             }
             let quiet = [a, b].iter().any(|t| silent(t) == Ok(true));
             let why = if late {
@@ -261,7 +277,7 @@ fn pairs<S: Source + ?Sized>(
             } else if quiet {
                 Some(Reason::Silent)
             } else {
-                missed(a).or(missed(b)).or(a.cut).or(b.cut)
+                partly(a).or_else(|| partly(b))
             };
             let pair = sum.pair([a.stream, b.stream], why, lines.is_some());
             report.not_told.extend(pair.1.map(|reason| NotTold {
@@ -275,11 +291,11 @@ fn pairs<S: Source + ?Sized>(
 }
 
 /// Whether somebody seems to speak in a passage.
-fn spoken(a: &Heard, b: &Heard, lines: Option<&Lines>, start_ms: u64) -> bool {
+fn spoken(a: &Heard, b: &Heard, lines: Option<&Lines>, clock: &Clock) -> bool {
     match lines {
         Some(lines) => {
-            let from = a.from_ms.saturating_sub(start_ms);
-            lines.within(from, from + a.length_ms) >= LINES
+            let from = clock.since(a.sounds_ms);
+            lines.within(from, from.saturating_add(a.length_ms)) >= LINES
         }
         None => a.pauses.min(b.pauses) >= PAUSES,
     }
