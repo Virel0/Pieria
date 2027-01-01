@@ -107,7 +107,9 @@ fn at(pic: &Current, (x, y): (usize, usize)) -> (usize, usize) {
 /// The strengths of one edge of macroblock `q`, whose first 4x4 block is at `origin` of the
 /// grid ([`origin`]), by quarter: vertical at 4x4 column `k` (0 to 3) or horizontal at row `k`,
 /// against macroblock `p`, the one left of it or above it in the grid for `k` 0 and `q` itself
-/// inside it. `uniform` says `q` has one motion throughout ([`uniform`]).
+/// inside it. `uniform` says `q` has one motion throughout ([`uniform`]). What
+/// [`macroblock`] works out at once, an edge at a time, for the tests to compare with.
+#[cfg(test)]
 pub(super) fn strengths(
     pic: &Current,
     (q, origin): (&MbInfo, (usize, usize)),
@@ -161,6 +163,7 @@ pub(super) fn strengths(
 /// Whether the macroblock whose first 4x4 block is at (`x`, `y`) of the grid ([`origin`]) has
 /// one vector per list and one picture per list throughout, so none of its inner edges
 /// filters for motion.
+#[cfg(test)]
 pub(super) fn uniform(pic: &Current, (x, y): (usize, usize)) -> bool {
     let w4 = pic.w4();
     let w8 = pic.mbs_x * 2;
@@ -214,8 +217,9 @@ fn quarters(coded: u16, moved: u16) -> [u8; 4] {
     (spread(coded) << 1 | spread(moved & !coded)).to_le_bytes()
 }
 
-/// The strengths of every edge of macroblock `q` of a picture that isn't an MBAFF frame,
-/// whose first 4x4 block is at `origin` of the grid: vertical edges then horizontal ones, each
+/// The strengths of every edge of macroblock `q`, whose first 4x4 block is at `origin` of the
+/// grid, against itself and the macroblocks beside it in the grid (an MBAFF frame's macroblock
+/// gives those only where they lie across its edges line for line): vertical edges then horizontal ones, each
 /// by quarter, as [`strengths`] gives them one edge at a time. `outer` holds the macroblocks
 /// across its left and its top edge, where those edges are filtered; the inner edges an 8x8
 /// transform has no samples to filter at stay 0.

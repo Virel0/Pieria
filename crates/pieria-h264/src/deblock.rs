@@ -193,13 +193,6 @@ fn lanes(bs: [u8; 4], p: [&Params; 2], chroma: bool) -> Edge {
     }
 }
 
-/// [`lanes`] at average QP `qp_av` for lanes 0 to 7 and for lanes 8 to 15 and the slice's
-/// offsets.
-fn edge(bs: [u8; 4], qp_av: [i32; 2], offsets: (i8, i8), chroma: bool) -> Edge {
-    let [lo, hi] = qp_av.map(|qp| params(qp, offsets));
-    lanes(bs, [&lo, &hi], chroma)
-}
-
 /// Filters a luma edge of the picture, whose lines are `stride` apart, `q0` being the first sample
 /// past the edge on its first line, with `e`, where they lie: a horizontal edge's lines are
 /// columns of the plane, taken as its rows p3 to q3 ([`Kernels::luma_along`]), and a vertical
