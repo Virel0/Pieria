@@ -29,6 +29,7 @@ pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
 # Profile 5's composer and conversion, which no default build has, fuzzed with the RPUs that
 # feed them.
+pieria-deinterlace = { path = "../crates/pieria-deinterlace", features = ["twins"] }
 pieria-dolby-vision = { path = "../crates/pieria-dolby-vision", features = ["dolby-vision-5"] }
 pieria-downmix = { path = "../crates/pieria-downmix" }
 pieria-dts = { path = "../crates/pieria-dts" }
@@ -130,6 +131,13 @@ bench = false
 [[bin]]
 name = "core"
 path = "fuzz_targets/core.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deinterlace"
+path = "fuzz_targets/deinterlace.rs"
 test = false
 doc = false
 bench = false

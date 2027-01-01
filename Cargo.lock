@@ -424,6 +424,13 @@ name = "pieria-core"
 version = "0.1.0"
 
 [[package]]
+name = "pieria-deinterlace"
+version = "0.1.0"
+dependencies = [
+ "pieria-core",
+]
+
+[[package]]
 name = "pieria-dolby-vision"
 version = "0.1.0"
 dependencies = [
