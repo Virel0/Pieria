@@ -25,7 +25,7 @@ pub(super) enum Samples<'a> {
     /// In a buffer that may be taken, with another left in its place. The frame has none.
     Made(&'a mut Vec<u8>),
     /// Still to be made where they're read, for a frame that has none.
-    Making(Making<'a, 'a>),
+    Making(Box<Making<'a, 'a>>),
 }
 
 /// Where the pictures go.
@@ -322,7 +322,7 @@ impl Deinterlacing {
             };
             let making = self.deinterlacer.lying((&now, first), near, repeats);
             return match making.map_err(crate::failure)? {
-                Some(making) => to(&picture.frame(&[]), Samples::Making(making)),
+                Some(making) => to(&picture.frame(&[]), Samples::Making(Box::new(making))),
                 None => {
                     let held = Held::Kept(kept, picture.shape.size);
                     to(&picture.frame(&[]), Samples::Decoded(Some(&held)))
@@ -362,7 +362,7 @@ impl Host<'_> {
         let made = match samples {
             Samples::Decoded(held) => return self.picture((frame, held), from, sink),
             Samples::Made(made) => made,
-            Samples::Making(making) => return self.making((frame, making), from, sink),
+            Samples::Making(making) => return self.making((frame, *making), from, sink),
         };
         let whole = Frame {
             data: made.as_slice(),

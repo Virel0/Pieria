@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use crate::held::Held;
 use crate::plain;
 use crate::simd::{self, Level};
 use crate::taps::{Along, Grid, MOST, PAD, Taps};
@@ -33,65 +34,6 @@ pub(crate) enum Source<'a> {
 /// Some rows of the output one after another: the first one's number, and their samples. Cb and Cr
 /// put out apart have a slice each.
 pub(crate) type Band<'a> = (usize, [&'a mut [u8]; 2]);
-
-/// The rows of a [`Source::Rows`] around the one worked on, as they were given: few enough to stay
-/// in a processor's nearest caches, where a whole picture would go to memory and back.
-#[derive(Debug, Clone)]
-pub(crate) struct Held {
-    bytes: Vec<u8>,
-    /// The row in each place, if any.
-    rows: [Option<usize>; MOST],
-}
-
-impl Held {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            rows: [None; MOST],
-        }
-    }
-
-    /// Row `y`'s place among `places`, of `bytes` each.
-    fn place(y: usize, places: usize, bytes: usize) -> (usize, std::ops::Range<usize>) {
-        let place = y % places.clamp(1, MOST);
-        (place, place * bytes..(place + 1) * bytes)
-    }
-
-    /// Has row `y` of `picture`, which is `bytes` long, in its place among `places`.
-    fn hold(&mut self, picture: &dyn Rows, chroma: bool, y: usize, [places, bytes]: [usize; 2]) {
-        let (place, within) = Self::place(y, places, bytes);
-        if self.bytes.len() < places * bytes {
-            self.bytes.resize(places * bytes, 0);
-        }
-        let (Some(held), Some(row)) = (self.rows.get_mut(place), self.bytes.get_mut(within)) else {
-            return;
-        };
-        if *held != Some(y) {
-            picture.row(chroma, y, row);
-            *held = Some(y);
-        }
-    }
-
-    /// The same of row `y` of `plane`, which `source` makes unless it's there already.
-    fn make<'p>(
-        &mut self,
-        (source, plane): (&mut impl Making<'p>, usize),
-        y: usize,
-        [places, bytes]: [usize; 2],
-    ) {
-        let (place, within) = Self::place(y, places, bytes);
-        if self.bytes.len() < places * bytes {
-            self.bytes.resize(places * bytes, 0);
-        }
-        let (Some(held), Some(row)) = (self.rows.get_mut(place), self.bytes.get_mut(within)) else {
-            return;
-        };
-        if *held != Some(y) {
-            source.make(plane, y, row);
-            *held = Some(y);
-        }
-    }
-}
 
 /// The rows between the steps.
 #[derive(Debug, Clone)]
@@ -128,7 +70,7 @@ impl Scratch {
     /// Forgets the rows of the picture before.
     pub(crate) fn begin(&mut self) {
         for held in self.held.iter_mut().chain(&mut self.made) {
-            held.rows = [None; MOST];
+            held.forget();
         }
     }
 }
@@ -226,14 +168,15 @@ impl Plane {
         let held = if chroma { of_chroma } else { of_luma };
         if let Source::Rows(picture) = source {
             for y in (first..).take(places) {
-                held.hold(picture, chroma, within(y), [places, bytes]);
+                let y = within(y);
+                held.hold(y, [places, bytes], |row| picture.row(chroma, y, row));
             }
         }
         let row = |y: i32| {
             let y = within(y);
             match source {
                 Source::Packed(source) => source.get(y * bytes..(y + 1) * bytes),
-                Source::Rows(_) => held.bytes.get(Held::place(y, places, bytes).1),
+                Source::Rows(_) => held.row(y, [places, bytes]),
             }
             .unwrap_or_default()
         };
@@ -281,7 +224,7 @@ impl Plane {
         let places = weights.len();
         for y in (first..).take(places).map(|y| self.within(y)) {
             if source.lent(plane, y).is_none() {
-                held.make((source, plane), y, [places, wide]);
+                held.hold(y, [places, wide], |row| source.make(plane, y, row));
             }
         }
         let mut rows = [&[][..]; MOST];
@@ -289,7 +232,7 @@ impl Plane {
             let y = self.within(y);
             *at = match source.lent(plane, y) {
                 Some(row) => row,
-                None => held.bytes.get(Held::place(y, places, wide).1)?,
+                None => held.row(y, [places, wide])?,
             };
         }
         self.down_into(rows.get(..places)?, weights, padded, level)
