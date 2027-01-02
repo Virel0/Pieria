@@ -9,7 +9,7 @@
 //! Sixteen samples are made at once: their movement, their edges and their estimates in bytes, and
 //! their sums in 16 bits, which hold them as no class's weights above zero add up to more than 128.
 
-use crate::plain::{self, Near, Sample, Tally};
+use crate::plain::{self, Counts, Near, Sample, Tally};
 use crate::standing::Held;
 use crate::weights::Weights;
 
@@ -111,7 +111,7 @@ pub(crate) trait Lines: Sample {
         apart: [&[u8]; 3],
         woven: [&[Self]; 2],
         around: [&[Self]; 2],
-        counts: &mut [u8],
+        counts: Counts<'_>,
     ) {
         let _ = at;
         plain::stand(0, apart, woven, around, counts);
@@ -172,7 +172,7 @@ impl Lines for u8 {
         apart: [&[u8]; 3],
         woven: [&[u8]; 2],
         around: [&[u8]; 2],
-        counts: &mut [u8],
+        counts: Counts<'_>,
     ) {
         match at.0 {
             Kind::Scalar => plain::stand(0, apart, woven, around, counts),
@@ -218,23 +218,23 @@ impl Lines for u8 {
     }
 }
 
-/// [`plain::steps`] and [`plain::smooth`] of a whole line, `raw` being room for one.
-pub(crate) fn moved(at: Level, apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u8]) {
+/// [`plain::steps`] and [`plain::smooth`] of a line of `wide` samples, whose rows of `apart` are
+/// [`plain::pad`]ded by `step`; `raw` is room for one. Both it and `out` have whole blocks, whose samples
+/// past the line's last may be anything.
+pub(crate) fn moved(
+    at: Level,
+    apart: [&[u8]; 5],
+    (wide, step): (usize, usize),
+    raw: &mut [u8],
+    out: &mut [u8],
+) {
     match at.0 {
         Kind::Scalar => {
-            plain::steps(0, apart, raw);
-            plain::smooth(0..out.len(), raw, step, out);
+            let raw = raw.get_mut(..wide).unwrap_or_default();
+            plain::steps(apart.map(|row| plain::padded(row, wide)), raw);
+            plain::smooth(raw, step, out);
         }
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-        Kind::Vector => vector::moved(apart, step, raw, out),
-    }
-}
-
-/// [`plain::spread`] of a whole line.
-pub(crate) fn spread(at: Level, line: &[u8], out: &mut [u8]) {
-    match at.0 {
-        Kind::Scalar => plain::spread(0..out.len(), line, out),
-        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-        Kind::Vector => vector::spread(line, out),
+        Kind::Vector => vector::moved(apart, step, out),
     }
 }

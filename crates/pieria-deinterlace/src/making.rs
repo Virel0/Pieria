@@ -8,7 +8,7 @@ use pieria_core::{Error, Threads};
 use crate::Near;
 use crate::film::Belongs;
 use crate::lying::Pair;
-use crate::plain::Near as Around;
+use crate::plain::{self, Near as Around, PAD};
 use crate::share;
 use crate::simd::{self, Level, Lines};
 use crate::standing::{Held, Place, Standing};
@@ -180,10 +180,9 @@ pub(crate) struct Hand {
 /// The lines around the last one made in a plane.
 #[derive(Debug, Clone, Default)]
 struct Lane {
-    /// How far apart the two pictures are on the five lines around the one made.
+    /// How far apart the two pictures are on the five lines around the one made, each padded
+    /// ([`plain::pad`]).
     apart: [Vec<u8>; 5],
-    /// The same of the most beside each sample.
-    spread: [Vec<u8>; 5],
     /// The line after those.
     next: Option<isize>,
 }
@@ -223,14 +222,15 @@ impl Hand {
     /// Has room for the lines of `work`, the first of each plane being asked for next.
     fn begin<S: Lines>(&mut self, work: &Work<'_, S>) {
         let wide = work.planes.iter().map(|(now, _)| now.wide);
-        let wide = wide.max().unwrap_or(0);
+        let blocks = |wide: usize| wide.next_multiple_of(PAD);
+        let wide = blocks(wide.max().unwrap_or(0));
         self.raw.resize(wide, 0);
         // By itself, a picture says nothing of movement, so all of it is taken to move.
         self.moved.clear();
         self.moved.resize(wide, u8::MAX);
         for (lane, (now, _)) in self.lanes.iter_mut().zip(&work.planes) {
-            for room in lane.apart.iter_mut().chain(&mut lane.spread) {
-                room.resize(now.wide, 0);
+            for room in &mut lane.apart {
+                room.resize(blocks(now.wide) + 2 * PAD, 0);
             }
             lane.next = None;
         }
@@ -288,7 +288,7 @@ impl Hand {
             (0, _) => (&LUMA, 1),
             (_, pairs) => (&CHROMA, if pairs { 2 } else { 1 }),
         };
-        let (Some(raw), Some(moved)) = (raw.get_mut(..wide), moved.get_mut(..wide)) else {
+        let Some(moved) = moved.get_mut(..wide.next_multiple_of(PAD)) else {
             return;
         };
         // The first picture's other field is as far from its moment as one before it would be.
@@ -308,29 +308,21 @@ impl Hand {
             // All but the last two lines around were around the line before this one too.
             let start = goes_on.unwrap_or(y - 2);
             let new = (y + 3 - start) as usize;
-            let Lane {
-                apart,
-                spread,
-                next,
-            } = lane;
+            let Lane { apart, next } = lane;
             apart.rotate_left(new);
             for (room, y) in apart.iter_mut().skip(5 - new).zip(start..) {
-                S::differ(level, now.line(y), other.line(y), room);
+                let line = room.get_mut(PAD..PAD + wide).unwrap_or_default();
+                S::differ(level, now.line(y), other.line(y), line);
+                plain::pad(room, wide, step);
             }
             *next = Some(y + 3);
-            if logos {
-                spread.rotate_left(new);
-                for (room, line) in spread.iter_mut().zip(&*apart).skip(5 - new) {
-                    simd::spread(level, line, room);
-                }
-                if work.counts {
-                    let spread = spread.each_ref().map(Vec::as_slice);
-                    standing.count(level, place, [now, before], spread);
-                }
-            }
             let apart = apart.each_ref().map(Vec::as_slice);
-            simd::moved(level, apart, step, raw, moved);
+            if logos && work.counts {
+                standing.count(level, place, [now, before], apart);
+            }
+            simd::moved(level, apart, (wide, step), raw, moved);
         }
+        let moved = moved.get_mut(..wide).unwrap_or_default();
         let near = Around {
             own: [y - 3, y - 1, y + 1, y + 3].map(|y| now.line(y)),
             before: [y - 2, y, y + 2].map(|y| before.line(y)),

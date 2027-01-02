@@ -154,7 +154,7 @@ fn each_way((size, first): ([usize; 2], First), pictures: &[Vec<u8>], apart: &[A
             }
             1 => making.whole(true, &mut out).unwrap(),
             2 => out = in_parts(making, size, &[0..h * 2 / 3, h / 3..h, 0..0]),
-            _ => out = in_parts(making, size, &[0..h]),
+            _ => out = in_parts(making, size, std::slice::from_ref(&(0..h))),
         }
         assert!(out == planar(size, &want), "{size:?} {first:?} {n}");
     }

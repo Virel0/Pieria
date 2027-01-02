@@ -11,7 +11,7 @@
 use std::ops::Range;
 
 use crate::lying::Mirrored;
-use crate::plain::Near;
+use crate::plain::{Counts, FLAGGED, Near};
 use crate::simd::{Level, Lines};
 
 /// The counts of a share of a plane's lines, and of the line on either side of them, so that no share
@@ -19,6 +19,8 @@ use crate::simd::{Level, Lines};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Standing {
     counts: Vec<u8>,
+    /// For each [`FLAGGED`] samples of each line, whether any is held for still.
+    flags: Vec<bool>,
     /// The lines of the share.
     lines: Range<usize>,
 }
@@ -45,36 +47,54 @@ impl Standing {
 
     /// The counts of `lines` lines of `wide` samples: those in `before`, or none yet.
     pub(crate) fn of(lines: Range<usize>, wide: usize, before: &[Self]) -> Self {
-        let mut counts = vec![0; (lines.len() + 2) * wide];
-        let first = lines.start as isize - 1;
-        for (y, row) in (first..).zip(counts.chunks_exact_mut(wide.max(1))) {
+        let mut of = Self {
+            counts: vec![0; (lines.len() + 2) * wide],
+            flags: vec![false; (lines.len() + 2) * wide.div_ceil(FLAGGED)],
+            lines,
+        };
+        let first = of.lines.start as isize - 1;
+        for y in (first..).take(of.lines.len() + 2) {
             // A share has its own lines' counts, and of those on either side what it needs itself.
             let own = |of: &&Self| usize::try_from(y).is_ok_and(|y| of.lines.contains(&y));
-            let of = before.iter().filter(own).chain(before);
-            if let Some(was) = of
-                .filter(|of| !of.lines.is_empty())
-                .find_map(|of| of.line(y, wide))
-            {
-                row.copy_from_slice(was);
+            let held = before.iter().filter(own).chain(before);
+            let held = held.filter(|held| !held.lines.is_empty());
+            let was = held.map(|held| held.line(y, wide));
+            if let (Some((each, flags)), Some(to)) = (
+                was.into_iter().find(|(each, _)| !each.is_empty()),
+                of.line_mut(y, wide),
+            ) {
+                to.each.copy_from_slice(each);
+                to.flags.copy_from_slice(flags);
             }
         }
-        Self { counts, lines }
+        of
     }
 
-    /// Where the counts of line `y` are.
-    fn place(&self, y: isize, wide: usize) -> Range<usize> {
-        let line = usize::try_from(y + 1 - self.lines.start as isize);
-        // Past the end where there is no such line.
-        let start = line.map_or(self.counts.len(), |line| line * wide);
-        start..start + wide
+    /// Where line `y` is in rows of `wide`.
+    fn place(&self, y: isize, wide: usize) -> Option<Range<usize>> {
+        let line = usize::try_from(y + 1 - self.lines.start as isize).ok()?;
+        Some(line * wide..(line + 1) * wide)
     }
 
-    fn line(&self, y: isize, wide: usize) -> Option<&[u8]> {
-        self.counts.get(self.place(y, wide))
+    /// The counts of line `y` and its flags; nothing where there is no such line.
+    fn line(&self, y: isize, wide: usize) -> (&[u8], &[bool]) {
+        let each = self.place(y, wide).and_then(|at| self.counts.get(at));
+        let flags = self.place(y, wide.div_ceil(FLAGGED));
+        let flags = flags.and_then(|at| self.flags.get(at));
+        (each.unwrap_or_default(), flags.unwrap_or_default())
+    }
+
+    fn line_mut(&mut self, y: isize, wide: usize) -> Option<Counts<'_>> {
+        let each = self.place(y, wide)?;
+        let flags = self.place(y, wide.div_ceil(FLAGGED))?;
+        Some(Counts {
+            each: self.counts.get_mut(each)?,
+            flags: self.flags.get_mut(flags)?,
+        })
     }
 
     /// Counts what stands out in the missing line at `place` and the ones beside it, `apart` being how
-    /// far the two pictures `now` and `before` are around each sample of the five lines around it.
+    /// far the two pictures `now` and `before` are on the five lines around it, each padded.
     pub(crate) fn count<S: Lines>(
         &mut self,
         level: Level,
@@ -85,8 +105,7 @@ impl Standing {
         // The line above was the one below the missing line before this.
         let lines = [(y - 1, [a, b, c]), (y, [b, c, d]), (y + 1, [c, d, e])];
         for (y, apart) in lines.into_iter().skip(usize::from(!first)) {
-            let place = self.place(y, now.wide);
-            if let Some(counts) = self.counts.get_mut(place) {
+            if let Some(counts) = self.line_mut(y, now.wide) {
                 let around = [now.line(y - 1), now.line(y + 1)];
                 S::stand(level, apart, [before.line(y), now.line(y)], around, counts);
             }
@@ -94,7 +113,7 @@ impl Standing {
     }
 
     /// Has `moved` say that what has stood still for long enough in the missing line at `place` does,
-    /// and gives `near` with `held` for the lines above and below.
+    /// and gives `near`, with `held` for the lines above and below where any does.
     pub(crate) fn hold<'h, S: Lines>(
         &self,
         level: Level,
@@ -103,7 +122,13 @@ impl Standing {
         (moved, held): (&mut [u8], &'h mut Held),
     ) -> Near<'h, S> {
         let wide = moved.len();
-        let counts = [y - 1, y, y + 1].map(|y| self.line(y, wide).unwrap_or(&[]));
+        let lines = [y - 1, y, y + 1].map(|y| self.line(y, wide));
+        // A look at all of them is quicker than at each until one is.
+        let flags = lines.iter().flat_map(|(_, flags)| *flags);
+        if !flags.fold(false, |any, flag| any | flag) {
+            return *near;
+        }
+        let counts = lines.map(|(each, _)| each);
         let [far_above, above, below, far_below] = near.own;
         let [held_above, held_below] = S::held(held);
         for (held, line) in [(&mut *held_above, above), (&mut *held_below, below)] {
