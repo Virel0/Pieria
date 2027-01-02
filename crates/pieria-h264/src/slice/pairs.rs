@@ -3,13 +3,14 @@
 //! or inferred from the pairs left of it and above it (7.4.4). A skipped top macroblock is
 //! decoded only once its pair's flag is known, as the note to 7.4.4 asks.
 
-use super::{Batch, Slice, SliceKind, forget, skipped};
+use super::{Batch, Left, Slice, SliceKind, forget, skip_motion};
 use crate::bits::Bits;
 use crate::cabac::Cabac;
 use crate::cavlc::mb::Cavlc;
 use crate::error::Corrupt;
-use crate::layer::macroblock;
+use crate::layer::read;
 use crate::picture::{Current, Kind, Pairs};
+use crate::recon::Coeffs;
 use crate::rows::Rows;
 use crate::sample::Kept;
 
@@ -55,26 +56,36 @@ fn field_flag<S: Kept>(e: &mut Cabac<'_, Pairs<S>>, pic: &Current, g: usize, sli
     e.decision(70 + inc) == 1
 }
 
-/// Decodes a pair's macroblock at address `addr` (grid index `g`) as `field` says: skipped, or
-/// read with `read`. Takes it back to be concealed if its syntax broke off.
+/// Reads a pair's macroblock at address `addr` (grid index `g`) as `field` says: skipped, its
+/// motion worked out, or read with `read`; it then waits in `batch` to be reconstructed. Takes
+/// it back to be concealed if its syntax broke off. Says whether the macroblocks waiting are to
+/// be reconstructed now: no more can wait, or it ends its pair row.
 fn one<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,
     (addr, g, field, skip): (usize, usize, bool, bool),
-    rows: &mut Rows<'_>,
-    read: impl FnOnce(&mut Slice<'_>, &mut Current) -> Result<(), Corrupt>,
-) -> Result<(), Corrupt> {
+    (rows, batch): (&Rows<'_>, &mut Batch),
+    read: impl FnOnce(&mut Slice<'_>, &mut Current, &mut Coeffs) -> Result<Left, Corrupt>,
+) -> Result<bool, Corrupt> {
     if rows.taken(g) {
         return Err(Corrupt);
     }
     s.mb_parity = field.then_some(addr % 2 == 1);
-    if skip {
-        skipped::<Pairs<S>>(s, pic, g);
-    } else if let Err(c) = read(s, pic) {
-        forget(pic, g);
-        return Err(c);
-    }
-    Ok(())
+    let left = if skip {
+        Left::Skipped(skip_motion::<Pairs<S>>(s, pic, g))
+    } else {
+        let coeffs = batch.coeffs().ok_or(Corrupt)?;
+        match read(s, pic, coeffs) {
+            Ok(left) => left,
+            Err(c) => {
+                forget(pic, g);
+                return Err(c);
+            }
+        }
+    };
+    let full = batch.push_as(g, s.qp, left, s.mb_parity);
+    let (column, row) = pic.column_row(g);
+    Ok(full || (row % 2 == 1 && column + 1 >= pic.mbs_x))
 }
 
 /// Decodes the slice data of a CABAC slice of an MBAFF frame from `bits`, starting at the pair
@@ -90,10 +101,6 @@ pub(crate) fn cabac<S: Kept>(
     let total = pic.mbs.len();
     bits.align();
     let Ok(mut e) = Cabac::<Pairs<S>>::new(bits, s) else {
-        return (0, Err(Corrupt));
-    };
-    // A pair's macroblocks are reconstructed as they are read: none waits.
-    let Some(coeffs) = batch.coeffs() else {
         return (0, Err(Corrupt));
     };
     let mut addr = 2 * first;
@@ -129,35 +136,49 @@ pub(crate) fn cabac<S: Kept>(
                 (field_flag(&mut e, pic, g, s.num), None)
             };
             set_field(pic, g, field, rows)?;
-            one::<S>(s, pic, (addr, g, field, top_skip), rows, |s, pic| {
-                macroblock(&mut e, s, pic, coeffs, g)
-            })?;
+            let now = one::<S>(
+                s,
+                pic,
+                (addr, g, field, top_skip),
+                (rows, batch),
+                |s, pic, coeffs| read(&mut e, s, pic, coeffs, g),
+            )?;
             if top_skip {
                 e.no_qp_delta_skip();
             }
             if e.overrun() {
                 // The macroblock read past the slice's data: what it read there isn't its own.
+                batch.run_pairs::<S>(s, pic, rows, true);
                 forget(pic, g);
                 return Err(Corrupt);
             }
-            rows.decoded(pic, g);
+            if now {
+                batch.run_pairs::<S>(s, pic, rows, false);
+            }
             addr += 1;
             let bottom_skip = match bottom_skip {
                 Some(skip) => skip,
                 None => p && e.skip_flag(s, pic, g + w)?,
             };
-            one::<S>(s, pic, (addr, g + w, field, bottom_skip), rows, |s, pic| {
-                macroblock(&mut e, s, pic, coeffs, g + w)
-            })?;
+            let now = one::<S>(
+                s,
+                pic,
+                (addr, g + w, field, bottom_skip),
+                (rows, batch),
+                |s, pic, coeffs| read(&mut e, s, pic, coeffs, g + w),
+            )?;
             if bottom_skip {
                 e.no_qp_delta_skip();
             }
             addr += 1;
             if e.overrun() {
+                batch.run_pairs::<S>(s, pic, rows, true);
                 forget(pic, g + w);
                 return Err(Corrupt);
             }
-            rows.decoded(pic, g + w);
+            if now {
+                batch.run_pairs::<S>(s, pic, rows, false);
+            }
             if e.end_of_slice()? {
                 return Ok(());
             }
@@ -166,6 +187,7 @@ pub(crate) fn cabac<S: Kept>(
             }
         }
     })();
+    batch.run_pairs::<S>(s, pic, rows, false);
     (addr - 2 * first, result)
 }
 
@@ -179,9 +201,6 @@ pub(crate) fn cavlc<S: Kept>(
 ) -> (usize, Result<(), Corrupt>) {
     let total = pic.mbs.len();
     let mut e = Cavlc::<Pairs<S>>::new(bits, s.kind);
-    let Some(coeffs) = batch.coeffs() else {
-        return (0, Err(Corrupt));
-    };
     let mut addr = 2 * first;
     // The flag of the pair being decoded, once known.
     let mut pair: Option<bool> = None;
@@ -208,8 +227,11 @@ pub(crate) fn cavlc<S: Kept>(
                     pair = Some(field);
                 }
                 let field = pair.unwrap_or(false);
-                one::<S>(s, pic, (addr, g, field, true), rows, |_, _| Ok(()))?;
-                rows.decoded(pic, g);
+                if one::<S>(s, pic, (addr, g, field, true), (rows, batch), |_, _, _| {
+                    Ok(Left::Nothing)
+                })? {
+                    batch.run_pairs::<S>(s, pic, rows, false);
+                }
                 addr += 1;
             }
             if run > 0 && !e.bits.more_data() {
@@ -225,20 +247,28 @@ pub(crate) fn cavlc<S: Kept>(
                 pair = Some(field);
             }
             let field = pair.unwrap_or(false);
-            one::<S>(s, pic, (addr, g, field, false), rows, |s, pic| {
-                macroblock(&mut e, s, pic, coeffs, g)
-            })?;
+            let now = one::<S>(
+                s,
+                pic,
+                (addr, g, field, false),
+                (rows, batch),
+                |s, pic, coeffs| read(&mut e, s, pic, coeffs, g),
+            )?;
             addr += 1;
             if e.bits.overrun() {
+                batch.run_pairs::<S>(s, pic, rows, true);
                 forget(pic, g);
                 return Err(Corrupt);
             }
-            rows.decoded(pic, g);
+            if now {
+                batch.run_pairs::<S>(s, pic, rows, false);
+            }
             if !e.bits.more_data() {
                 return Ok(());
             }
         }
     })();
+    batch.run_pairs::<S>(s, pic, rows, false);
     (addr - 2 * first, result)
 }
 

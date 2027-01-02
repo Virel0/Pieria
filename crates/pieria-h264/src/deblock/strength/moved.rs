@@ -65,12 +65,11 @@ impl Held {
     }
 
     /// The four 4x4 blocks above the macroblock's first row, left to right, read from the
-    /// grids: the last row of the macroblock above.
+    /// grids: the last row of the macroblock above, row `py` of the grid.
     #[inline]
-    fn above(pic: &Current, (x, y): (usize, usize)) -> [Block; 4] {
+    fn above(pic: &Current, (x, py): (usize, usize)) -> [Block; 4] {
         let (w4, w8) = (pic.w4(), pic.mbs_x * 2);
         let m = &pic.motion;
-        let py = y.wrapping_sub(1);
         let mv: [[[i16; 2]; 2]; 4] =
             row(&m.mv, py.wrapping_mul(w4).wrapping_add(x)).unwrap_or_default();
         let pics: [[i32; 2]; 2] = row(&m.pics, (py / 2) * w8 + x / 2).unwrap_or([[-1; 2]; 2]);
@@ -92,17 +91,18 @@ pub(super) fn row<T: Copy, const N: usize>(grid: &[T], at: usize) -> Option<[T; 
 /// differs from that of the block before it, to its left (vertical edges, the first mask) and
 /// above it (horizontal ones, the second). Only blocks in `ask` are looked at; those of the
 /// first column and the first row are compared with the macroblock across that edge.
-/// `outer` holds the macroblocks across those edges, where they are asked about.
+/// `outer` holds the macroblocks across those edges, where they are asked about; the one
+/// above has its last row of blocks at row `py` of the grid.
 pub(super) fn moved(
     pic: &Current,
     q: &MbInfo,
-    (x, y): (usize, usize),
+    (x, y, py): (usize, usize, usize),
     outer: [Option<&MbInfo>; 2],
     ask: [u16; 2],
 ) -> [u16; 2] {
     match q.split {
-        Split::Whole => return moved_whole(pic, q.field, (x, y), outer, ask),
-        Split::Eights => return moved_eights(pic, q.field, (x, y), outer, ask),
+        Split::Whole => return moved_whole(pic, q.field, (x, y, py), outer, ask),
+        Split::Eights => return moved_eights(pic, q.field, (x, y, py), outer, ask),
         Split::Fours => {}
     }
     let held = Held::of(pic, (x, y));
@@ -115,7 +115,7 @@ pub(super) fn moved(
         }
     }
     if ask[1] & 0x000F != 0 {
-        for (c, before) in Held::above(pic, (x, y)).into_iter().enumerate() {
+        for (c, before) in Held::above(pic, (x, py)).into_iter().enumerate() {
             let asked = (ask[1] >> c) & 1 != 0;
             out[1] |= u16::from(asked && differ(before, held.block(c, 0), q.field)) << c;
         }
@@ -161,7 +161,7 @@ pub(super) fn block(pic: &Current, (x, y): (usize, usize)) -> Block {
 pub(super) fn moved_whole(
     pic: &Current,
     field: bool,
-    (x, y): (usize, usize),
+    (x, y, py): (usize, usize, usize),
     outer: [Option<&MbInfo>; 2],
     ask: [u16; 2],
 ) -> [u16; 2] {
@@ -176,7 +176,7 @@ pub(super) fn moved_whole(
             0
         }
     };
-    let (px, py) = (x.wrapping_sub(1), y.wrapping_sub(1));
+    let px = x.wrapping_sub(1);
     let mut out = [0u16; 2];
     if left {
         out[0] = side((px, y), ask[0]);
@@ -199,7 +199,7 @@ pub(super) fn moved_whole(
 pub(super) fn moved_eights(
     pic: &Current,
     field: bool,
-    (x, y): (usize, usize),
+    (x, y, py): (usize, usize, usize),
     outer: [Option<&MbInfo>; 2],
     ask: [u16; 2],
 ) -> [u16; 2] {
@@ -219,7 +219,7 @@ pub(super) fn moved_eights(
         between(b0, b2, h & 0x0300) | between(b1, b3, h & 0x0C00),
     ];
     let [left, top] = outer.map(|p| p.is_some_and(|p| p.split == Split::Fours));
-    let (px, py) = (x.wrapping_sub(1), y.wrapping_sub(1));
+    let px = x.wrapping_sub(1);
     if v & 0x1111 != 0 {
         let across = |r: usize, q: Block, bits: u16| between(block(pic, (px, y + r)), q, v & bits);
         out[0] |= if left {

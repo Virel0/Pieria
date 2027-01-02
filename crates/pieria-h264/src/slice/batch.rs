@@ -9,12 +9,14 @@
 //! reconstruction needs of the slice is in the picture's grids, but `QPY` and its coefficients,
 //! which wait here. Each macroblock is reconstructed, and then counted as decoded, in the order
 //! it was read, so rows are filtered and published as before: a row's last macroblock is the
-//! last of those waiting.
+//! last of those waiting. An MBAFF frame's macroblocks wait the same way, a pair row at most:
+//! the macroblocks a macroblock predicts from lie in its own pair or in pairs before it
+//! (table 6-4), never in one read after it.
 
 use super::Slice;
 use crate::inter;
 use crate::mbtype::{MbType, Shape};
-use crate::picture::{Current, Raster};
+use crate::picture::{Current, Pairs, Raster};
 use crate::recon::{self, Coeffs};
 use crate::rows::Rows;
 use crate::sample::Kept;
@@ -34,12 +36,14 @@ pub(crate) enum Left {
     Nothing,
 }
 
-/// A macroblock waiting: its place, the `QPY` it was read with, and what is left to do.
+/// A macroblock waiting: its place, the `QPY` it was read with, what is left to do, and in an
+/// MBAFF frame whether it is a field macroblock and of which parity ([`Slice::mb_parity`]).
 #[derive(Debug, Clone, Copy)]
 struct Waiting {
     mb: usize,
     qp: i32,
     left: Left,
+    parity: Option<bool>,
 }
 
 /// The macroblocks waiting, each with coefficients of its own.
@@ -56,6 +60,7 @@ impl Default for Batch {
             mb: 0,
             qp: 0,
             left: Left::Nothing,
+            parity: None,
         };
         Self {
             coeffs: vec![Coeffs::default(); MOST],
@@ -82,11 +87,51 @@ impl Batch {
     /// Has macroblock `mb`, read with `QPY` `qp`, wait. Says whether no more can.
     #[inline]
     pub(crate) fn push(&mut self, mb: usize, qp: i32, left: Left) -> bool {
+        self.push_as(mb, qp, left, None)
+    }
+
+    /// [`Batch::push`] for a macroblock of an MBAFF frame, a field macroblock of parity
+    /// `parity` or a frame macroblock.
+    #[inline]
+    pub(crate) fn push_as(&mut self, mb: usize, qp: i32, left: Left, parity: Option<bool>) -> bool {
         if let Some(w) = self.waiting.get_mut(self.len) {
-            *w = Waiting { mb, qp, left };
+            *w = Waiting {
+                mb,
+                qp,
+                left,
+                parity,
+            };
             self.len += 1;
         }
         self.len >= MOST
+    }
+
+    /// [`Batch::run`] for the macroblocks of an MBAFF frame, each reconstructed as the kind of
+    /// macroblock it was read as. The slice is left at the last one's.
+    pub(crate) fn run_pairs<S: Kept>(
+        &mut self,
+        s: &mut Slice<'_>,
+        pic: &mut Current,
+        rows: &mut Rows<'_>,
+        but_last: bool,
+    ) {
+        let waiting = self.waiting.get(..self.len).unwrap_or_default();
+        let counted = self.len - usize::from(but_last && self.len > 0);
+        for (i, (w, c)) in waiting.iter().zip(&mut self.coeffs).enumerate() {
+            s.mb_parity = w.parity;
+            pic.enter(w.mb);
+            match w.left {
+                Left::Coded(ty, shape) => {
+                    recon::macroblock::<Pairs<S>>(s, pic, w.mb, (ty, shape), w.qp, c);
+                }
+                Left::Skipped(shape) => inter::predict::<S>(s, pic, w.mb, shape),
+                Left::Nothing => {}
+            }
+            if i < counted {
+                rows.decoded(pic, w.mb);
+            }
+        }
+        self.len = 0;
     }
 
     /// Makes the samples of the macroblocks waiting and counts each as decoded in `rows`, in

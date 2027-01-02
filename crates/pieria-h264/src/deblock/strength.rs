@@ -107,7 +107,9 @@ fn at(pic: &Current, (x, y): (usize, usize)) -> (usize, usize) {
 /// The strengths of one edge of macroblock `q`, whose first 4x4 block is at `origin` of the
 /// grid ([`origin`]), by quarter: vertical at 4x4 column `k` (0 to 3) or horizontal at row `k`,
 /// against macroblock `p`, the one left of it or above it in the grid for `k` 0 and `q` itself
-/// inside it. `uniform` says `q` has one motion throughout ([`uniform`]).
+/// inside it. `uniform` says `q` has one motion throughout ([`uniform`]). What
+/// [`macroblock`] works out at once, an edge at a time, for the tests to compare with.
+#[cfg(test)]
 pub(super) fn strengths(
     pic: &Current,
     (q, origin): (&MbInfo, (usize, usize)),
@@ -161,6 +163,7 @@ pub(super) fn strengths(
 /// Whether the macroblock whose first 4x4 block is at (`x`, `y`) of the grid ([`origin`]) has
 /// one vector per list and one picture per list throughout, so none of its inner edges
 /// filters for motion.
+#[cfg(test)]
 pub(super) fn uniform(pic: &Current, (x, y): (usize, usize)) -> bool {
     let w4 = pic.w4();
     let w8 = pic.mbs_x * 2;
@@ -214,16 +217,30 @@ fn quarters(coded: u16, moved: u16) -> [u8; 4] {
     (spread(coded) << 1 | spread(moved & !coded)).to_le_bytes()
 }
 
-/// The strengths of every edge of macroblock `q` of a picture that isn't an MBAFF frame,
-/// whose first 4x4 block is at `origin` of the grid: vertical edges then horizontal ones, each
+/// [`macroblock_under`] for a macroblock whose macroblock above lies in the rows of the grid
+/// just before its own: every macroblock but a field macroblock of an MBAFF frame.
+#[inline(always)]
+pub(super) fn macroblock(
+    pic: &Current,
+    (q, origin): (&MbInfo, (usize, usize)),
+    outer: [Option<&MbInfo>; 2],
+) -> [[[u8; 4]; 4]; 2] {
+    macroblock_under(pic, (q, origin, origin.1.wrapping_sub(1)), outer)
+}
+
+/// The strengths of every edge of macroblock `q`, whose first 4x4 block is at `origin` of the
+/// grid, against itself and the macroblocks beside it in the grid (an MBAFF frame's macroblock
+/// gives those only where they lie across its edges line for line); the last row of blocks of
+/// the one above is row `above` of the grid, the row before the macroblock's first but between
+/// field macroblocks of an MBAFF frame: vertical edges then horizontal ones, each
 /// by quarter, as [`strengths`] gives them one edge at a time. `outer` holds the macroblocks
 /// across its left and its top edge, where those edges are filtered; the inner edges an 8x8
 /// transform has no samples to filter at stay 0.
 // Always inlined, as `coeff_token` of `cavlc.rs` is and for the same reason.
 #[inline(always)]
-pub(super) fn macroblock(
+pub(super) fn macroblock_under(
     pic: &Current,
-    (q, origin): (&MbInfo, (usize, usize)),
+    (q, origin, above): (&MbInfo, (usize, usize), usize),
     outer: [Option<&MbInfo>; 2],
 ) -> [[[u8; 4]; 4]; 2] {
     let inner: &[usize] = if q.transform_8x8 { &[2] } else { &[1, 2, 3] };
@@ -274,7 +291,7 @@ pub(super) fn macroblock(
     let moved = if ask == [0; 2] {
         ask
     } else {
-        moved(pic, q, origin, outer, ask)
+        moved(pic, q, (origin.0, origin.1, above), outer, ask)
     };
     // Most macroblocks of quiet pictures have neither: their edges stay 0.
     if coded != [0; 2] || moved != [0; 2] {
