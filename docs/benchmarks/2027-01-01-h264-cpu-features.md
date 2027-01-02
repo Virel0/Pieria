@@ -92,6 +92,9 @@ The 1080i job to 720 rows takes 9.59 s against ffmpeg's 8.82, 1.09 of it. Peak m
   % more cycles on Sintel, Tears of Steel and the progressive stream, whose code it made
   larger.
 
+- **A build guided by a profile,** recorded on Big Buck Bunny and Sintel and measured on Tears
+  of Steel and the 1080i stream: 0 to 4 % slower, with the same frames.
+
 ## What is left
 
 Intra macroblocks are still 1.56 to 1.66 times ffmpeg's cycles on the all-intra streams. What
