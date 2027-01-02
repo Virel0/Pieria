@@ -197,7 +197,10 @@ impl Decoder {
                 .and_then(|s| self.stores.get(s))
                 .and_then(Option::as_ref)
                 .or(self.grey.as_ref());
-            let Some(source) = source else { continue };
+            let Some(source) = source.cloned() else {
+                continue;
+            };
+            self.wait_for(&source)?;
             let view = source.view(Structure::Frame);
             let frame = at_depth!(view.bits(), S => copy_of::<S>(view, &self.limits)?);
             let own = r.order.picture();
@@ -296,6 +299,10 @@ impl Decoder {
             .map(|s| (s.clone(), p.structure));
         self.store(&p, Arc::clone(&frame));
         let (slot, reference) = (p.slot, p.reference);
+        let alone = p
+            .slices
+            .iter()
+            .all(|s| s.header.kind() == HeaderKind::I && s.refs.iter().all(Vec::is_empty));
         let job = Job {
             sps: p.sps,
             pps: p.pps,
@@ -309,6 +316,7 @@ impl Decoder {
             shared,
             limits: self.limits,
             index: self.ledger.open(),
+            alone,
             #[cfg(test)]
             panic: self.panic_jobs,
         };
@@ -402,6 +410,7 @@ impl Decoder {
             shared: true,
             limits: self.limits,
             index: 0,
+            alone: false,
             panic: false,
         };
         drop(job);

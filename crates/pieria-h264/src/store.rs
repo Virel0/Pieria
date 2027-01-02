@@ -108,6 +108,22 @@ impl Stored {
         }
     }
 
+    /// Whether `frame` is a picture it holds.
+    pub(crate) fn holds(&self, frame: &Frame) -> bool {
+        match &self.samples {
+            Samples::Frame(f) => std::ptr::eq(&**f, frame),
+            Samples::Fields(fields) => fields.iter().flatten().any(|f| std::ptr::eq(&**f, frame)),
+        }
+    }
+
+    /// Whether every picture it holds is begun ([`Frame::begun`]).
+    pub(crate) fn begun(&self) -> bool {
+        match &self.samples {
+            Samples::Frame(f) => f.begun(),
+            Samples::Fields(fields) => fields.iter().flatten().all(|f| f.begun()),
+        }
+    }
+
     /// Whether every picture it holds is published.
     pub(crate) fn finished(&self) -> bool {
         match &self.samples {

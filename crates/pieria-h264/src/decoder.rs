@@ -21,6 +21,7 @@ mod conceal;
 mod job;
 mod ledger;
 mod picture;
+mod queue;
 mod threaded;
 
 use job::{Done, Worker};
@@ -241,11 +242,14 @@ impl Decoder {
             return Err(DecodeError::Write(kind));
         }
         self.end_picture(sink).map_err(|e| self.settle(sink, e))?;
-        if let Some(w) = self.workers.as_mut() {
-            w.drain()?.into_iter().for_each(|d| self.take_back(Some(d)));
-        }
         let flushed = self.dpb.flush();
         self.output(&flushed, sink)?;
+        // Each picture goes out as the workers finish it, not once all are finished: the
+        // pictures read ahead of the workers would each be held until the last was done.
+        while let Some(done) = self.workers.as_mut().and_then(Workers::next) {
+            self.take_back(Some(done?));
+            self.hand_on(sink, false)?;
+        }
         self.hand_on(sink, true)?;
         self.last = None;
         self.last_reference = None;
@@ -349,13 +353,27 @@ impl Decoder {
     /// Hands on the queued pictures from the front that are finished, waiting for the front
     /// one while more are queued than may be decoding, or for all of them when `all`.
     fn hand_on(&mut self, sink: &mut Sink<'_>, all: bool) -> Result<(), DecodeError> {
-        // As many as may be decoding at once wait for the front one: fewer stall the workers,
-        // more hold more pictures.
-        let most = self.workers.as_ref().map_or(0, Workers::window);
+        // As many finished ones as may be decoding at once wait for the front one: fewer stall
+        // the workers, more hold more pictures. Those read ahead of the workers hold none.
+        let most = self.workers.as_ref().map_or(0, Workers::most);
         while let Some(front) = self.ready.front() {
-            let wait = all || self.ready.len() > most;
-            if !wait && !front.stored.finished() {
-                return Ok(());
+            if !front.stored.finished() {
+                // Those read ahead of the workers and not begun hold no samples yet.
+                let held = || self.ready.iter().filter(|r| r.stored.begun()).count();
+                if !all && (self.ready.len() <= most || held() <= most) {
+                    return Ok(());
+                }
+            }
+            // Pictures are taken back only as long as the front one needs it, so no more are
+            // begun while it is waited for than when none was read ahead.
+            if self
+                .workers
+                .as_ref()
+                .is_some_and(|w| w.held_up(&front.stored))
+                && let Some(done) = self.workers.as_mut().and_then(Workers::next)
+            {
+                self.take_back(Some(done?));
+                continue;
             }
             let Some(r) = self.ready.pop_front() else {
                 return Ok(());
@@ -390,6 +408,19 @@ impl Decoder {
             self.ledger
                 .settle_before(self.ready.front().map_or(r.decoded, |f| f.decoded));
         }
+        Ok(())
+    }
+
+    /// Waits until `stored` is finished, first taking pictures back from the workers for as
+    /// long as it needs that ([`Workers::held_up`]).
+    fn wait_for(&mut self, stored: &Stored) -> Result<(), DecodeError> {
+        while self.workers.as_ref().is_some_and(|w| w.held_up(stored)) {
+            let Some(done) = self.workers.as_mut().and_then(Workers::next) else {
+                break;
+            };
+            self.take_back(Some(done?));
+        }
+        stored.wait_all();
         Ok(())
     }
 

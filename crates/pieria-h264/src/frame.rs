@@ -279,6 +279,16 @@ impl Frame {
         }
     }
 
+    /// Whether a worker has taken the picture, which holds its samples from then on, or it is
+    /// finished without one.
+    pub(crate) fn begun(&self) -> bool {
+        self.shared.get().is_some()
+            || self.nine.get().is_some()
+            || self.ten.get().is_some()
+            || self.whole.get().is_some()
+            || self.finished()
+    }
+
     /// Whether the whole picture is published.
     pub(crate) fn finished(&self) -> bool {
         self.published.load(Ordering::Acquire) >= self.mbs_y

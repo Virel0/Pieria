@@ -43,7 +43,21 @@ afterwards. Threads are used in two ways:
   references' first rows are done. Pictures go out in decoding order and each waits only for
   earlier ones, so the earliest always runs. Pictures to hand on wait in a queue, in output
   order, until they are finished, so the calling thread rarely waits for one; at most as many
-  wait as may be decoding (`h264-cpu-decoder.md`). HEVC's pictures decode the same way, a row
+  wait as may be decoding (`h264-cpu-decoder.md`).
+  Decided 2027-01-01: an H.264 picture that predicts from no other, every slice of it an I
+  slice, may start ahead of its turn, one such picture at a time. It takes several times as long
+  as the pictures around it and every picture after it waits for its rows, so started in turn it
+  left the other workers idle. The calling thread reads three pictures for each worker and one
+  more ahead of the workers, 25 at most, and the first such picture among those waiting goes to
+  the next free worker; two workers read one ahead and start none ahead, as it cost them time.
+  The others still go in decoding order, so the earliest always runs. No more pictures than
+  before are with a worker or done and not yet back with the calling thread: a worker each and
+  one more up to eight workers, and the picture ahead counts among them until its turn comes, so
+  a decode on up to eight workers holds about the memory it held. Past eight workers they grow
+  by one for two workers, 13 for 16: many workers were rarely all busy before, so the old bound
+  held more once they were, and with this one 16 workers hold less than they did and less than
+  ffmpeg's decoder on the same streams (`docs/benchmarks/2027-01-01-h264-cpu-ahead.md`).
+  HEVC's pictures decode as H.264's did before that, a row
   of coding tree blocks published once the deblocking and offset filters are done with its
   lines (`hevc-cpu-decoder.md`).
   AV1's frames go in two steps, as nearly every one starts from the CDFs the frame before it

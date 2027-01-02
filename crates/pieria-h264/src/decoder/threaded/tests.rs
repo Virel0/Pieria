@@ -111,3 +111,20 @@ fn takes_a_worker_more_than_the_processors_up_to_16() {
         .into();
     assert_eq!(counts, [1, 1, 3, 4, 5, 6, 9, 16, 16, 16, 16, 16]);
 }
+
+#[test]
+fn many_workers_hold_fewer_pictures_each_and_read_no_further_ahead() {
+    let counts = [2, 3, 5, 8, 9, 12, 16].map(|n| (super::most(n), super::ahead(n)));
+    assert_eq!(
+        counts,
+        [
+            (3, 1),
+            (4, 10),
+            (6, 16),
+            (9, 25),
+            (9, 25),
+            (11, 25),
+            (13, 25)
+        ]
+    );
+}

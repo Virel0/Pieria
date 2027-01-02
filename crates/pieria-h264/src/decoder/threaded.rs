@@ -6,26 +6,59 @@
 //! wavefront down the frames. Pictures are handed out in decoding order and every one waits
 //! only for pictures before it, so the earliest always runs: none waits forever.
 
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, PoisonError};
 
 use pieria_core::{Error, Limits, Threads};
 
 use super::Decoder;
 use super::job::{Done, Job, Worker};
+use super::queue::Queue;
 use crate::error::DecodeError;
-use crate::frame::Pool;
+use crate::frame::{Frame, Pool};
+use crate::store::Stored;
 
 /// The worker threads of a decoder.
 #[derive(Debug)]
 pub(crate) struct Workers {
-    jobs: Option<SyncSender<Job>>,
+    queue: Arc<Queue>,
     /// What each picture's decoding found, or `None` from a worker that stopped unexpectedly.
     done: Receiver<Option<Result<Done, Error>>>,
-    /// How many pictures may be with the workers at once.
+    /// How many pictures may be with the workers at once, read ahead of them or being decoded.
     window: usize,
     /// How many are.
     pending: usize,
+    /// How many of them may be taken by a worker and not yet back.
+    most: usize,
+    /// The pictures with the workers that predict from no other, which may be taken ahead of
+    /// their turn, by their place in decoding order.
+    alone: Vec<(u64, Arc<Frame>)>,
+}
+
+/// How many pictures the calling thread reads ahead of `workers` workers: those among which a
+/// picture that predicts from no other is looked for, to start it ahead of its turn
+/// ([`Queue`]). Such a picture takes as long as three or four of the others, more where it is
+/// large, and the other workers go through that many each meanwhile.
+/// Past eight workers it reads no further: each picture read ahead keeps its data, and the
+/// pictures it predicts from, until it is decoded.
+/// Two workers read one ahead, as before, and start none ahead of its turn: with one of them on
+/// such a picture the other alone went through the pictures before it, and the two took 1.6 %
+/// longer.
+fn ahead(workers: usize) -> usize {
+    if workers < 3 {
+        return 1;
+    }
+    3 * workers.min(8) + 1
+}
+
+/// How many pictures may be taken by one of `workers` workers and not yet back with the calling
+/// thread: one for each and one more up to eight workers, as when none was read ahead, and one
+/// for every two workers past eight. Each such picture holds its samples, and with pictures
+/// read ahead the workers are never short of one to take: before, many workers were rarely all
+/// busy, and held fewer pictures than they might
+/// (`docs/benchmarks/2027-01-01-h264-cpu-ahead.md`).
+fn most(workers: usize) -> usize {
+    workers.min(8) + 1 + workers.saturating_sub(8) / 2
 }
 
 /// The most workers [`default_threads`] gives, as ffmpeg's H.264 decoder takes no more by default
@@ -65,37 +98,43 @@ pub fn decode_threaded<R>(
     }
     let pool = Pool::default();
     std::thread::scope(|scope| {
-        // One picture for each worker and one waiting for the next free worker.
-        let window = threads.get() + 1;
-        let (jobs, queue) = mpsc::sync_channel::<Job>(1);
-        let queue = Arc::new(Mutex::new(queue));
+        // One picture for each worker, and those read ahead of them.
+        let window = threads.get() + ahead(threads.get());
+        let most = most(threads.get());
+        let queue = Arc::new(Queue::new(most, threads.get() >= 3));
         let (finished, done) = mpsc::sync_channel(window);
         let mut handles = Vec::new();
         for _ in 0..threads.get() {
-            let (queue, finished, pool) = (Arc::clone(&queue), finished.clone(), pool.clone());
+            let (jobs, finished, pool) = (Arc::clone(&queue), finished.clone(), pool.clone());
+            queue.join();
             let spawned = std::thread::Builder::new()
-                .spawn_scoped(scope, move || work(&queue, &finished, &pool));
+                .spawn_scoped(scope, move || work(&jobs, &finished, &pool));
             match spawned {
                 Ok(h) => handles.push(h),
-                Err(_) => break,
+                Err(_) => {
+                    queue.leave();
+                    break;
+                }
             }
         }
         drop(finished);
-        // Only the workers hold the queue's end: once all have stopped, a picture still in it goes
-        // with it and is given up.
-        drop(queue);
         let started = handles.len() == threads.get();
+        if !started {
+            queue.close();
+        }
         let result = started.then(|| {
             let mut d = Decoder::new(&limits);
             d.pool = pool.clone();
             d.workers = Some(Workers {
-                jobs: Some(jobs),
+                queue,
                 done,
                 window,
                 pending: 0,
+                most,
+                alone: Vec::new(),
             });
             let r = body(&mut d);
-            // The decoder, holding the job queue's sender, goes: the workers stop.
+            // The decoder goes, and closes the queue: the workers stop.
             drop(d);
             r
         });
@@ -107,20 +146,22 @@ pub fn decode_threaded<R>(
     })
 }
 
+/// Counts a worker out of the queue when its thread ends, however it ends.
+struct Leaving<'a>(&'a Queue);
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        self.0.leave();
+    }
+}
+
 /// A worker: decodes pictures until the queue closes. A picture whose decoding panics, which
 /// the lints keep out of Pieria's code, is reported as `None` and ends the worker, so the
 /// calling thread fails with [`Error::Thread`] rather than wait for it.
-fn work(
-    queue: &Mutex<Receiver<Job>>,
-    finished: &SyncSender<Option<Result<Done, Error>>>,
-    pool: &Pool,
-) {
+fn work(queue: &Queue, finished: &SyncSender<Option<Result<Done, Error>>>, pool: &Pool) {
+    let _leaving = Leaving(queue);
     let mut worker = Worker::default();
-    loop {
-        let job = queue.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok(job) = job else {
-            return;
-        };
+    while let Some((job, _)) = queue.take() {
         let done =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| worker.run(&job, pool))).ok();
         // Its pictures and data go before the next one is taken.
@@ -140,17 +181,30 @@ impl Workers {
         if self.pending >= self.window {
             found = Some(self.receive()?);
         }
-        let sent = self.jobs.as_ref().is_some_and(|j| j.send(job).is_ok());
-        if !sent {
+        if job.alone {
+            self.alone.push((job.index, Arc::clone(&job.frame)));
+        }
+        if !self.queue.push(job) {
             return Err(DecodeError::Stream(Error::Thread));
         }
         self.pending += 1;
         Ok(found)
     }
 
-    /// How many pictures may be with the workers at once.
-    pub(super) fn window(&self) -> usize {
-        self.window
+    /// How many pictures may be taken by a worker and not yet back with the calling thread.
+    pub(super) fn most(&self) -> usize {
+        self.most
+    }
+
+    /// Whether `stored` can't be waited for unless pictures are taken back meanwhile: the
+    /// workers take no more pictures than are back, and it isn't begun, or is ahead of its
+    /// turn, where it may wait for a picture before it that isn't begun either.
+    pub(super) fn held_up(&self, stored: &Stored) -> bool {
+        let ahead = || {
+            let at = self.queue.ahead()?;
+            self.alone.iter().find(|(index, _)| *index == at)
+        };
+        !stored.begun() || (!stored.finished() && ahead().is_some_and(|(_, f)| stored.holds(f)))
     }
 
     /// Waits for every picture with the workers. Gives what each one's decoding found.
@@ -162,10 +216,18 @@ impl Workers {
         Ok(found)
     }
 
+    /// Waits for one picture with the workers, if any is, and gives what its decoding found.
+    pub(super) fn next(&mut self) -> Option<Result<Done, DecodeError>> {
+        (self.pending > 0).then(|| self.receive())
+    }
+
     /// Takes back one finished picture.
     fn receive(&mut self) -> Result<Done, DecodeError> {
         let done = self.done.recv().ok().flatten();
         self.pending = self.pending.saturating_sub(1);
+        let index = done.as_ref().and_then(|d| d.as_ref().ok()).map(|d| d.index);
+        self.queue.back(index);
+        self.alone.retain(|(at, _)| Some(*at) != index);
         match done {
             Some(Ok(d)) => Ok(d),
             Some(Err(e)) => Err(DecodeError::Stream(e)),
@@ -176,8 +238,8 @@ impl Workers {
 
 impl Drop for Workers {
     fn drop(&mut self) {
-        // Closing the job queue first lets the workers stop before the results are dropped.
-        self.jobs = None;
+        // Closing the queue first lets the workers stop before the results are dropped.
+        self.queue.close();
     }
 }
 
