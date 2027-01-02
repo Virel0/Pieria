@@ -150,9 +150,18 @@ pub(crate) fn sums_twin(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
     out
 }
 
-/// The sum of squared differences of two blocks.
+/// The sum of squared differences of two blocks whose width is a multiple of 8.
 #[inline(always)]
 pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    simd::squares(simd::level(), a, b)
+}
+
+/// [`squares`] in plain Rust.
+#[inline(always)]
+pub(crate) fn squares_twin<const W: usize, const H: usize>(
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
     let mut sum = 0;
     for (a, b) in a.iter().zip(b) {
         for (&a, &b) in a.iter().zip(b) {

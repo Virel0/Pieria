@@ -66,6 +66,16 @@ pub(in crate::simd) fn satd_8x8<const W: usize, const H: usize>(
     neon!(satd_8x8_neon(a, b))
 }
 
+/// [`crate::pixels::squares`] on aarch64: the twin, which the compiler builds with NEON as it
+/// stands.
+#[inline(always)]
+pub(in crate::simd) fn squares<const W: usize, const H: usize>(
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
+    crate::pixels::squares_twin(a, b)
+}
+
 /// [`crate::pixels::sums`] on aarch64.
 #[inline(always)]
 pub(in crate::simd) fn sums(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {

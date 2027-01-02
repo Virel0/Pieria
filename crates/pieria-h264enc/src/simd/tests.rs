@@ -122,6 +122,23 @@ fn measures_equal_their_twins() {
 }
 
 #[test]
+fn squared_differences_equal_their_twin() {
+    fn all<const W: usize, const H: usize>() {
+        // The most there is to add up, too.
+        let most = [[[0; W]; H], [[255; W]; H]];
+        for [a, b] in pairs::<W, H>().into_iter().chain([most]) {
+            for at in sets() {
+                assert_eq!(squares(at, &a, &b), pixels::squares_twin(&a, &b), "{at:?}");
+            }
+        }
+    }
+    all::<16, 16>();
+    all::<16, 8>();
+    all::<8, 16>();
+    all::<8, 8>();
+}
+
+#[test]
 fn half_samples_equal_their_twins() {
     let mut noise = Noise(2);
     for (width, height) in [
