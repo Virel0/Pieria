@@ -3,7 +3,7 @@
 What lies between the H.264 decoder and encoder in a conversion of interlaced video, before and after
 four changes. On a low-power x86-64 machine with four cores, 24 s of 1920x1080 interlaced (600 pictures) to 720 rows
 take 11.15 s where they took 11.98, in a little less memory. Every job puts out the same bytes as before.
-The comparison with ffmpeg is in `2027-01-01-deinterlacing.md` and wasn't made again.
+Beside ffmpeg, with the H.264 decoder's latest change in the build too, that job is at 1.04 of its time.
 
 ## Jobs
 
@@ -34,6 +34,24 @@ below, which none of these jobs reaches:
 | 1080p to 720 rows | 94.7 G | 91.8 G | 97.1 G | 91.6 G |
 | 576i MPEG-2, 48 s | 78.1 G | 75.6 G | 80.2 G | 75.2 G |
 | 576i MPEG-2, left woven | 69.5 G | 68.1 G | 72.2 G | 68.5 G |
+
+## Beside ffmpeg
+
+The same machine, medians of five runs in turns with ffmpeg's, as `2027-01-01-deinterlacing.md` has them. This
+build also has the decoder of `2027-01-02-h264-cpu-neighbours.md`, which finds the neighbours of an interlaced
+frame's macroblocks once:
+
+| Job | ffmpeg | Pieria | Of ffmpeg's time | Before both |
+|---|---|---|---|---|
+| 1080i to 720 rows | 9.81 s, 302 MiB | 10.18 s, 158 MiB | 1.04 | 1.14 |
+| 1080i | 16.16 s, 451 MiB | 15.06 s, 229 MiB | 0.93 | 0.99 |
+| 1080i to 720 rows, left woven | 8.87 s, 297 MiB | 9.27 s, 146 MiB | 1.05 | 1.10 |
+| 1080p to 720 rows | 8.56 s, 298 MiB | 8.40 s, 146 MiB | 0.98 | 1.01 |
+| 1920x800 film to 720 rows | 11.75 s, 319 MiB | 11.45 s, 135 MiB | 0.97 | |
+| 1920x800 film | 14.11 s, 365 MiB | 13.30 s, 152 MiB | 0.94 | |
+
+The film is Tears of Steel (Blender Foundation, CC BY 3.0). All but the last job were
+compared with the build before both changes and put out the same bytes.
 
 ## Each change
 
