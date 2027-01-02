@@ -39,10 +39,20 @@ fn handed_on(
     starts: &[i64],
     from: usize,
 ) -> Vec<(u64, Vec<u8>)> {
+    shown(pictures, starts, from, |tag| tag as i64 * 40)
+}
+
+/// The same, a picture being shown at `ms` of its tag.
+fn shown(
+    pictures: &[(Option<First>, Vec<u8>)],
+    starts: &[i64],
+    from: usize,
+    ms: fn(u64) -> i64,
+) -> Vec<(u64, Vec<u8>)> {
     let fields = Fields::default();
     let starts = starts.iter().map(|ms| ms * 1_000_000).collect();
     let mut stage = Deinterlacing::new(Rc::clone(&fields), starts, &Limits::default());
-    stage.set_times(Box::new(|tag| Some(tag? as i64 * 40_000_000)));
+    stage.set_times(Box::new(move |tag| Some(ms(tag?) * 1_000_000)));
     let mut got = Vec::new();
     let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
         got.push((frame.tag.unwrap(), data(frame, &samples).to_vec()));
@@ -100,6 +110,14 @@ fn a_run_from_a_segment_makes_the_pictures_a_whole_run_does() {
             assert!(run(&firsts, &starts, start) == whole[start..], "{start}");
         }
     }
+}
+
+#[test]
+fn a_picture_shown_before_the_last_ones_segment_is_made_as_one_of_it() {
+    let pictures: Vec<_> = (0..6).map(|n| (Some(First::Top), picture(n))).collect();
+    let late = |tag| if tag == 4 { 100 } else { tag as i64 * 40 };
+    let got = shown(&pictures, &[0, 120], 0, late);
+    assert!(got == handed_on(&pictures, &[0, 120], 0));
 }
 
 #[test]

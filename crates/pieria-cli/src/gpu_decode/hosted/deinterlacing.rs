@@ -29,7 +29,8 @@ pub(super) enum Samples<'a> {
 /// Where the pictures go.
 pub(super) type To<'s> = dyn FnMut(&Frame<'_>, Samples<'_>) -> Result<(), Stopped> + 's;
 
-/// When the picture of the units tagged so is shown, in nanoseconds, if that's known.
+/// When the picture of the units tagged so is shown, in nanoseconds, if that's known. Asked once for each
+/// picture, in the order they come.
 pub(crate) type Times = Box<dyn Fn(Option<u64>) -> Option<i64>>;
 
 /// What makes the pictures whole.
@@ -40,6 +41,8 @@ pub(super) struct Deinterlacing {
     /// When segments start, in nanoseconds, in order, and what tells when a picture is shown.
     starts: Vec<i64>,
     times: Option<Times>,
+    /// How many had started at the last picture.
+    started: usize,
     /// The picture before, unless it is still to be made.
     before: Option<Kept>,
     /// The last picture of its segment before that one, which differs from it, and how many pictures
@@ -91,6 +94,7 @@ impl Deinterlacing {
             fields,
             starts,
             times: None,
+            started: 0,
             before: None,
             older: None,
             repeated: 0,
@@ -105,10 +109,13 @@ impl Deinterlacing {
         self.times = Some(times);
     }
 
-    /// How many segments have started when the picture tagged `tag` is shown.
-    fn segment(&self, tag: Option<u64>) -> usize {
+    /// How many segments have started when the picture tagged `tag`, the next one, is shown: never fewer
+    /// than at the last, as a picture shown before it is put in its segment all the same.
+    fn segment(&mut self, tag: Option<u64>) -> usize {
         let ns = self.times.as_ref().and_then(|times| times(tag));
-        ns.map_or(0, |ns| self.starts.partition_point(|&start| start <= ns))
+        let started = ns.map_or(0, |ns| self.starts.partition_point(|&start| start <= ns));
+        self.started = self.started.max(started);
+        self.started
     }
 
     /// Hands `frame` on to `to`, `held` where the decoder has it, or made whole if it is interlaced:
