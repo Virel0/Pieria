@@ -22,12 +22,20 @@ pub(super) use transform::{add_8x8, forward_4x4, forward_8x8, levels};
 
 use std::arch::x86_64::{__m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm_setzero_si128};
 
+/// The `N` samples of `line` from column `x` on, if it holds them all: one comparison with the
+/// line's length where the end is worked out once for many lines, which a loop over lines at
+/// one column does.
+#[inline(always)]
+fn held<const N: usize>(line: &[u8], x: usize) -> Option<&[u8; N]> {
+    line.get(x..x.checked_add(N)?)?.first_chunk()
+}
+
 /// The 8 samples of `line` from column `x` on in the low half, zeros where it doesn't hold
 /// them.
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn load_8(line: &[u8], x: usize) -> __m128i {
-    match line.get(x..).and_then(<[u8]>::first_chunk::<8>) {
+    match held::<8>(line, x) {
         // SAFETY: the array holds the 8 bytes read.
         Some(s) => unsafe { _mm_loadl_epi64(s.as_ptr().cast::<__m128i>()) },
         None => _mm_setzero_si128(),
@@ -38,7 +46,7 @@ fn load_8(line: &[u8], x: usize) -> __m128i {
 #[inline]
 #[target_feature(enable = "sse4.1")]
 fn load_16(line: &[u8], x: usize) -> __m128i {
-    match line.get(x..).and_then(<[u8]>::first_chunk::<16>) {
+    match held::<16>(line, x) {
         // SAFETY: the array holds the 16 bytes read.
         Some(s) => unsafe { _mm_loadu_si128(s.as_ptr().cast::<__m128i>()) },
         None => _mm_setzero_si128(),
