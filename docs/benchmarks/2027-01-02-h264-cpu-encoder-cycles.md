@@ -39,6 +39,25 @@ On an arm64 desktop, under other work, the film's 30 s run 168.0 G instructions 
 and 45.8 G cycles where they took 46.8; peak memory is 219 to 233 MiB against 225 to 229. NEON's
 kernels weren't changed.
 
+## Every job beside ffmpeg
+
+The same commits on the tree with the faster deinterlacing and decoding merged, built and timed again: medians
+of five runs in turns with ffmpeg's, and the most memory of any run.
+
+| Job | ffmpeg | Pieria | Of ffmpeg's time |
+|---|---|---|---|
+| 1080i to 720 rows, made whole | 9.81 s, 303 MiB | 9.69 s, 158 MiB | 0.99 |
+| 1080i, made whole | 16.16 s, 463 MiB | 14.10 s, 228 MiB | 0.87 |
+| 1080i to 720 rows, left woven | 8.87 s, 298 MiB | 8.82 s, 148 MiB | 0.99 |
+| 1080p to 720 rows | 8.56 s, 298 MiB | 7.99 s, 142 MiB | 0.93 |
+| Film, 1920x800 to 720 rows | 11.75 s, 332 MiB | 10.73 s, 134 MiB | 0.91 |
+| Film at its size | 14.17 s, 364 MiB | 12.34 s, 154 MiB | 0.87 |
+| Film in CAVLC to 720 rows | 11.36 s, 319 MiB | 10.21 s, 134 MiB | 0.90 |
+
+All seven put out the same bytes as the build before. The film is Tears of Steel (Blender Foundation, CC BY
+3.0). Decoding alone is still slower than ffmpeg's (`2027-01-02-h264-cpu-neighbours.md`); the encoder makes up
+for it. None of this was timed on a desktop x86-64 machine.
+
 ## Each change
 
 The first job at the boundary of 32 bytes, three runs of each build in turns. Instructions say what
