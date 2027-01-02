@@ -131,6 +131,18 @@ With CAVLC the same two rates differ by 4.14 G cycles for Pieria and 2.82 G for 
 times, from 9.07 G and 4.76 G instructions and 44 and 37 million mispredicted branches. Here too the codes are read from tables with the bits ahead in a
 register, and the difference is instructions all along the block, not one loop.
 
+- **A path of its own for a macroblock predicted whole from one reference,** as the first
+  slice of a trial to rebuild the inter macroblocks' path: everything a block's prediction
+  settles plane by plane settled once a macroblock, each plane filtered straight to its place.
+  On one thread the reconstruction of a P 16x16 macroblock took 5 % fewer cycles (1,377 to
+  1,304 on the CAVLC film, 1,455 to 1,376 with CABAC), that of a skipped one 9 %, and the
+  macroblock with its reading 2 to 3 % and 7 %, where the trial asked for 15 %. The decoder
+  alone took 1.2 % fewer cycles on Sintel and 0.2 to 0.8 % on Tears of Steel, with 1 % fewer
+  instructions; the command at default threads took the same cycles on all three films and
+  0.8 % more on the 1080i stream, and both jobs the same time. What reading such a macroblock
+  could shed besides is about 300 of its 7,000 instructions (a block's count of coefficients
+  looked up by block, and stored by block), so the trial stopped there.
+
 ## What is left
 
 Intra macroblocks are still 1.56 to 1.66 times ffmpeg's cycles on the all-intra streams. What
