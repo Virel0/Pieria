@@ -89,3 +89,83 @@ fn predictions_are_the_clauses_formulas() {
         }
     }
 }
+
+#[test]
+fn columns_are_made_as_they_are_wanted() {
+    // Nothing yet: what is wanted.
+    assert_eq!(missing((0, 0), (1, 17), 18), Some((1, 16)));
+    assert_eq!(missing((0, 0), (2, 10), 10), Some((2, 8)));
+    // Made already.
+    assert_eq!(missing((1, 17), (1, 17), 18), None);
+    assert_eq!(missing((0, 17), (9, 17), 18), None);
+    // A column more on either side, and a partition's.
+    assert_eq!(missing((1, 17), (0, 16), 18), Some((0, 8)));
+    assert_eq!(missing((1, 17), (2, 18), 18), Some((10, 8)));
+    assert_eq!(missing((0, 16), (10, 18), 18), Some((10, 8)));
+    assert_eq!(missing((1, 9), (2, 10), 10), Some((2, 8)));
+    // Further than eight away: the eight next to what is made, first.
+    assert_eq!(missing((10, 18), (0, 8), 18), Some((2, 8)));
+    assert_eq!(missing((0, 8), (2, 18), 18), Some((8, 8)));
+    // Not columns of the plane.
+    assert_eq!(missing((0, 0), (4, 20), 18), None);
+    // Whatever is asked for in whatever order, it is made in the end, without a gap.
+    for all in [10, 18] {
+        let wide = [(0, 16), (1, 17), (2, 18)]
+            .into_iter()
+            .filter(|_| all == 18);
+        let wanted: Vec<_> = [(0, 8), (1, 9), (2, 10), (all - 8, all), (all - 9, all - 1)]
+            .into_iter()
+            .chain(wide)
+            .collect();
+        for &(a, b) in &wanted {
+            for &(c, d) in &wanted {
+                let mut made = (0, 0);
+                let mut columns = vec![false; all];
+                for wanted in [(a, b), (c, d), (a, b)] {
+                    while let Some((first, count)) = missing(made, wanted, all) {
+                        columns[first..first + count].fill(true);
+                        made = match made {
+                            (0, 0) => (first, first + count),
+                            (from, to) => (from.min(first), to.max(first + count)),
+                        };
+                        assert!(columns[made.0..made.1].iter().all(|&made| made));
+                    }
+                    assert!(
+                        made.0 <= wanted.0 && wanted.1 <= made.1,
+                        "{made:?} {wanted:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn planes_made_a_few_columns_at_a_time_are_the_whole_ones() {
+    let sample = |x: usize, y: isize| {
+        let (x, y) = (x as u32, y as u32);
+        let h = x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(2_246_822_519);
+        ((h ^ h >> 15).wrapping_mul(3_266_489_917) >> 24) as u8
+    };
+    let strips = [0, 1, 2].map(|row| strip_of(3, row, |_, x, y| sample(x, y)));
+    let w = Window::new((-28, 76), 3, |row| strips.get(row));
+    let places = || (-3..=3).flat_map(|dx| (-3..=3).map(move |dy| [dx, dy]));
+    // Each place asked for first, and after it all of them in two orders: every way a plane
+    // grows from what the first asks for.
+    for first in places() {
+        for backwards in [false, true] {
+            let halves = Halves::new(&w, (16, 16), (16, 16));
+            let mut rest: Vec<_> = places().collect();
+            if backwards {
+                rest.reverse();
+            }
+            for [dx, dy] in [first].into_iter().chain(rest) {
+                let at = (16 + isize::from(dx >> 2), 16 + isize::from(dy >> 2));
+                let whole: [[u8; 16]; 16] = luma(&w, at, [dx & 3, dy & 3]);
+                assert_eq!(halves.at((0, 0), [dx, dy]), whole, "{first:?} {dx} {dy}");
+                let part: [[u8; 8]; 8] = luma(&w, (at.0 + 8, at.1 + 8), [dx & 3, dy & 3]);
+                assert_eq!(halves.at((8, 8), [dx, dy]), part, "{first:?} {dx} {dy}");
+            }
+        }
+    }
+}

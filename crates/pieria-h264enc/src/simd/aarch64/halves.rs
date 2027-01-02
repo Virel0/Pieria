@@ -12,19 +12,25 @@ use crate::interp::{Half, Line, Plane, TAKEN};
 
 /// [`crate::simd::half`] on aarch64.
 #[inline(always)]
-pub(in crate::simd) fn half(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
-    neon!(half_neon(half, lines, columns, out));
+pub(in crate::simd) fn half(
+    half: Half,
+    lines: &[Line<'_>],
+    (first, columns): (usize, usize),
+    out: &mut Plane,
+) {
+    neon!(half_neon(half, lines, (first, columns), out));
 }
 
-/// Eight columns at a time, two more by the last eight, which overlap the ones before.
+/// Eight columns at a time, two more by the last eight, which overlap the ones before; they go
+/// to `out` from column `first` on.
 #[target_feature(enable = "neon")]
-fn half_neon(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+fn half_neon(half: Half, lines: &[Line<'_>], (first, columns): (usize, usize), out: &mut Plane) {
     let last = (!columns.is_multiple_of(8)).then(|| columns - 8);
     for x in (0..columns / 8).map(|x| 8 * x).chain(last) {
         match half {
             Half::Across => {
                 for (out, line) in out.iter_mut().zip(lines.iter().skip(2)) {
-                    store(out, x, vqrshrun_n_s16::<5>(sums(line, x)));
+                    store(out, first + x, vqrshrun_n_s16::<5>(sums(line, x)));
                 }
             }
             Half::Down => {
@@ -35,7 +41,7 @@ fn half_neon(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
                 let held = rows.get(..lines.len()).unwrap_or_default();
                 for (out, six) in out.iter_mut().zip(held.windows(6)) {
                     if let Some(six) = six.first_chunk::<6>() {
-                        store(out, x, vqrshrun_n_s16::<5>(taps(*six)));
+                        store(out, first + x, vqrshrun_n_s16::<5>(taps(*six)));
                     }
                 }
             }
@@ -47,7 +53,7 @@ fn half_neon(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
                 let held = rows.get(..lines.len()).unwrap_or_default();
                 for (out, six) in out.iter_mut().zip(held.windows(6)) {
                     if let Some(six) = six.first_chunk::<6>() {
-                        store(out, x, centre(*six));
+                        store(out, first + x, centre(*six));
                     }
                 }
             }

@@ -48,10 +48,11 @@ pub(crate) struct Halves<'a> {
     planes: [Lazy; 3],
 }
 
-/// A plane that is filled when it is first asked for, in its place: nothing of it is moved.
+/// A plane that is filled as it is asked for, in its place: nothing of it is moved.
 #[derive(Default)]
 struct Lazy {
-    made: Cell<bool>,
+    /// The columns made so far, from the first to one past the last; none to begin with.
+    made: Cell<(usize, usize)>,
     plane: RefCell<Plane>,
 }
 
@@ -79,30 +80,31 @@ fn rounded<const W: usize, const BITS: u32>(sums: &[i32; W]) -> [u8; W] {
     sums.map(|v| ((v + (1 << (BITS - 1))) >> BITS).clamp(0, 255) as u8)
 }
 
-/// Fills the first `columns` samples of `rows` lines of `out` with the plane `half` whose first
-/// sample is beside the picture's (`x`, `y`). The rest of `out` stays as it is.
+/// Fills `columns` samples, 8 or 16 or two more, of `rows` lines of `out` from column `first` on
+/// with the plane `half` whose first sample, in column 0, is beside the picture's (`x`, `y`). The
+/// rest of `out` stays as it is.
 fn plane(
     window: &Window<'_>,
     half: Half,
     (x, y): (isize, isize),
-    (columns, rows): (usize, usize),
+    (first, columns, rows): (usize, usize, usize),
     out: &mut Plane,
 ) {
     let mut lines = [&[0; 32]; TAKEN];
     // The lines found once and the end of what is taken worked out once: one comparison a line.
-    let held = window.luma_lines(x - 2, y - 2, rows + 5);
+    let held = window.luma_lines(x + first as isize - 2, y - 2, rows + 5);
     let held = held.and_then(|(held, at)| Some((held, at, at.checked_add(32)?)));
     let Some((held, at, end)) = held.filter(|_| rows + 5 <= TAKEN) else {
-        return plane_at_end(window, half, (x, y), (columns, rows), out);
+        return plane_at_end(window, half, (x, y), (first, columns, rows), out);
     };
     for (into, line) in lines.iter_mut().zip(held) {
         let Some(line) = line.get(at..end).and_then(<[u8]>::first_chunk) else {
-            return plane_at_end(window, half, (x, y), (columns, rows), out);
+            return plane_at_end(window, half, (x, y), (first, columns, rows), out);
         };
         *into = line;
     }
     let lines = lines.get(..rows + 5).unwrap_or_default();
-    simd::half(simd::level(), half, lines, columns, out);
+    simd::half_from(simd::level(), half, lines, (first, columns), out);
 }
 
 /// [`plane`] by the end of the lines, where they have no room for registers.
@@ -111,18 +113,19 @@ fn plane_at_end(
     window: &Window<'_>,
     half: Half,
     (x, y): (isize, isize),
-    (columns, rows): (usize, usize),
+    (first, columns, rows): (usize, usize, usize),
     out: &mut Plane,
 ) {
     let mut lines = [[0; 32]; TAKEN];
     for (into, line) in lines.iter_mut().zip(y - 2..).take(rows + 5) {
-        for (into, s) in into.iter_mut().zip(window.luma_line(x - 2, line)) {
+        let held = window.luma_line(x + first as isize - 2, line);
+        for (into, s) in into.iter_mut().zip(held) {
             *into = *s;
         }
     }
     let lines = lines.each_ref();
     let lines = lines.get(..rows + 5).unwrap_or_default();
-    simd::half(simd::level(), half, lines, columns, out);
+    simd::half_from(simd::level(), half, lines, (first, columns), out);
 }
 
 /// Puts in `out` the prediction at a place `right` and `below` quarters of a sample from a whole
@@ -203,7 +206,7 @@ pub(crate) fn luma<const W: usize, const H: usize>(
             None => whole(window, at, out),
             Some(half) => {
                 let mut made = [[0; SIDE]; SIDE];
-                plane(window, half, at, (W, H), &mut made);
+                plane(window, half, at, (0, W, H), &mut made);
                 block(&made, (0, 0), out);
             }
         }
@@ -264,14 +267,7 @@ impl<'a> Halves<'a> {
                 Half::Down => down,
                 Half::Centre => centre,
             };
-            if !lazy.made.get()
-                && let Ok(mut made) = lazy.plane.try_borrow_mut()
-            {
-                let (width, height) = self.size;
-                let size = (width + 2, height + 2);
-                plane(self.window, half, (sx - 1, sy - 1), size, &mut made);
-                lazy.made.set(true);
-            }
+            self.make(half, lazy, (px + past, px + past + W));
             // Nothing holds a plane while another is asked for, so it is always there to read.
             match lazy.plane.try_borrow() {
                 Ok(made) => block(&made, (px + past, py + under), out),
@@ -279,6 +275,83 @@ impl<'a> Halves<'a> {
             }
         };
         quarter((dx & 3, dy & 3), part, out);
+    }
+}
+
+impl Halves<'_> {
+    /// Sees that the columns from `wanted.0` up to `wanted.1`, 8 or 16 of them, of the plane
+    /// `half` are made.
+    ///
+    /// A plane is made as wide as it is first asked for, whole registers of eight columns, and
+    /// not the one or two columns more that a later vector may reach: most searches never do,
+    /// and a column more costs eight. What is missing later is added eight columns at a time.
+    fn make(&self, half: Half, lazy: &Lazy, wanted: (usize, usize)) {
+        let (sx, sy) = self.start;
+        let (width, height) = self.size;
+        while let Some((first, columns)) = missing(lazy.made.get(), wanted, width + 2) {
+            let Ok(mut made) = lazy.plane.try_borrow_mut() else {
+                return;
+            };
+            let size = (first, columns, height + 2);
+            plane(self.window, half, (sx - 1, sy - 1), size, &mut made);
+            let (from, to) = lazy.made.get();
+            let grown = if from == to {
+                (first, first + columns)
+            } else {
+                (from.min(first), to.max(first + columns))
+            };
+            lazy.made.set(grown);
+        }
+    }
+}
+
+/// The columns to make next, as the first and how many, 8 or 16, of a plane `all` columns wide of
+/// which those from `made.0` up to `made.1` are made, so that those from `wanted.0` up to
+/// `wanted.1` are: none if they are, or if they aren't columns of the plane.
+fn missing(
+    (from, to): (usize, usize),
+    (first, end): (usize, usize),
+    all: usize,
+) -> Option<(usize, usize)> {
+    if first >= end || end > all {
+        return None;
+    }
+    if from == to {
+        // Nothing yet: what is wanted, if it is whole registers, or else all of it.
+        let whole = matches!(end - first, 8 | 16);
+        return Some(if whole {
+            (first, end - first)
+        } else {
+            (0, all)
+        });
+    }
+    // Eight columns that touch what is made, towards where the wanted ones begin or end; if that
+    // doesn't reach them, the next eight are asked for after these.
+    if first < from {
+        Some((first.max(from.saturating_sub(8)), 8))
+    } else if end > to {
+        Some(((end - 8).min(to).min(all - 8), 8))
+    } else {
+        None
+    }
+}
+
+/// [`half_twin`] for `columns` of the plane's samples, 8 or 16, which go to `out` from column
+/// `first` on.
+pub(crate) fn half_twin_from(
+    half: Half,
+    lines: &[Line<'_>],
+    (first, columns): (usize, usize),
+    out: &mut Plane,
+) {
+    let mut made = [[0; SIDE]; SIDE];
+    half_twin(half, lines, &mut made);
+    let rows = lines.len().saturating_sub(5);
+    for (out, made) in out.iter_mut().zip(&made).take(rows) {
+        let into = out.get_mut(first..).and_then(|out| out.get_mut(..columns));
+        if let (Some(into), Some(made)) = (into, made.get(..columns)) {
+            into.copy_from_slice(made);
+        }
     }
 }
 

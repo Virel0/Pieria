@@ -12,26 +12,32 @@ use crate::interp::{Half, Line, Plane, TAKEN};
 
 /// [`crate::simd::half`] on x86-64.
 #[inline(always)]
-pub(in crate::simd) fn half(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
-    checked!(half_sse41(half, lines, columns, out));
+pub(in crate::simd) fn half(
+    half: Half,
+    lines: &[Line<'_>],
+    (first, columns): (usize, usize),
+    out: &mut Plane,
+) {
+    checked!(half_sse41(half, lines, (first, columns), out));
 }
 
-/// Eight columns at a time, two more by the last eight, which overlap the ones before.
+/// Eight columns at a time, two more by the last eight, which overlap the ones before; they go
+/// to `out` from column `first` on.
 #[target_feature(enable = "sse4.1")]
-fn half_sse41(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
+fn half_sse41(half: Half, lines: &[Line<'_>], (first, columns): (usize, usize), out: &mut Plane) {
     let last = (!columns.is_multiple_of(8)).then(|| columns - 8);
     for x in (0..columns / 8).map(|x| 8 * x).chain(last) {
         match half {
             Half::Across => {
                 for (out, line) in out.iter_mut().zip(lines.iter().skip(2)) {
-                    store(out, x, rounded(sums(line, x)));
+                    store(out, first + x, rounded(sums(line, x)));
                 }
             }
             Half::Down => {
                 let row = |line: Line<'_>| _mm_cvtepu8_epi16(load_8(line, x + 2));
-                slid(lines, out, x, row, |six| rounded(down(six)));
+                slid(lines, out, first + x, row, |six| rounded(down(six)));
             }
-            Half::Centre => kept(lines, out, x),
+            Half::Centre => kept(lines, out, (x, first + x)),
         }
     }
 }
@@ -62,12 +68,12 @@ fn slid(
     }
 }
 
-/// Stores in each line of `out` from column `x` on the samples half a sample both ways from
-/// those of `lines`. The sums across are all made first and kept: they and the sums down them
+/// Stores in each line of `out` from column `to` on the samples half a sample both ways from
+/// those of `lines` from column `x + 2` on. The sums across are all made first and kept: they and the sums down them
 /// take more registers than there are, so the two aren't done line by line as [`slid`] does.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn kept(lines: &[Line<'_>], out: &mut Plane, x: usize) {
+fn kept(lines: &[Line<'_>], out: &mut Plane, (x, to): (usize, usize)) {
     // A macroblock's lines and a partition's are turned into an array of their own length, which
     // clears nothing first.
     let zero = _mm_setzero_si128();
@@ -90,7 +96,7 @@ fn kept(lines: &[Line<'_>], out: &mut Plane, x: usize) {
     };
     for (out, six) in out.iter_mut().zip(rows.windows(6)) {
         if let Some(six) = six.first_chunk::<6>() {
-            store(out, x, centre(six));
+            store(out, to, centre(six));
         }
     }
 }

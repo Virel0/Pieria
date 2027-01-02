@@ -189,12 +189,32 @@ pub(crate) fn satd_8x8<const W: usize, const H: usize>(
 
 /// Fills the first `columns` samples, 8 or 16 or two more, of `out`'s lines with a plane from
 /// `lines`, five more than there are of those, with the instructions of `at`.
+#[cfg(any(test, feature = "twins"))]
 #[inline(always)]
 pub(crate) fn half(at: Level, half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
     match at.0 {
         Kind::Scalar => interp::half_twin(half, lines, out),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-        Kind::Vector => vector::half(half, lines, columns, out),
+        Kind::Vector => vector::half(half, lines, (0, columns), out),
+    }
+}
+
+/// Fills `columns` samples, 8 or 16, of `out`'s lines from column `first` on with a plane from
+/// `lines`, five more than there are of those, with the instructions of `at`: the plane's
+/// samples from its own column 0 on, so `lines` begin `first` samples further right than those
+/// of [`half`] for the same plane.
+#[inline(always)]
+pub(crate) fn half_from(
+    at: Level,
+    half: Half,
+    lines: &[Line<'_>],
+    (first, columns): (usize, usize),
+    out: &mut Plane,
+) {
+    match at.0 {
+        Kind::Scalar => interp::half_twin_from(half, lines, (first, columns), out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::half(half, lines, (first, columns), out),
     }
 }
 
