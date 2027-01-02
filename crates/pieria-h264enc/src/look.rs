@@ -160,7 +160,9 @@ impl Look {
     fn whole(&self) -> &Whole {
         self.whole.get_or_init(|| {
             let stride = SIDE * self.columns;
-            let mut tones = [0; 64];
+            // Counted in four tables by turns, so that neighbours of one tone don't wait for
+            // each other's count.
+            let mut tones = [[0u32; 64]; 4];
             let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * self.rows)];
             let [across, down] = &mut sums;
             let every = self.every();
@@ -169,12 +171,21 @@ impl Look {
                     *sum += u32::from(s);
                 }
                 let counted = if n.is_multiple_of(every) { line } else { &[] };
-                for &s in counted {
-                    if let Some(count) = tones.get_mut(usize::from(s / 4)) {
-                        *count += 1;
+                let (fours, rest) = counted.as_chunks::<4>();
+                for four in fours.iter().map(<[u8; 4]>::as_slice).chain([rest]) {
+                    for (tones, &s) in tones.iter_mut().zip(four) {
+                        if let Some(count) = tones.get_mut(usize::from(s / 4)) {
+                            *count += 1;
+                        }
                     }
                 }
                 down.push(line.iter().map(|&s| u32::from(s)).sum());
+            }
+            let [mut tones, others @ ..] = tones;
+            for other in others {
+                for (count, more) in tones.iter_mut().zip(other) {
+                    *count += more;
+                }
             }
             Whole { tones, sums }
         })
