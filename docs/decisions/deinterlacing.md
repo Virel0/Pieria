@@ -100,4 +100,9 @@ something moves. A host's conversions of them needed ffmpeg's `bwdif` for that a
 
 What was measured is in `docs/benchmarks/2027-01-01-deinterlacing.md`.
 
+**Not within the speed rule yet** (`speed-and-memory.md`): interlaced H.264 at 1920x1080 scaled to 720
+rows takes 1.23 of ffmpeg's time on a low-power x86-64 machine, in half its memory, as decoding such
+frames takes the processor longer. Until it is within the rule, that conversion isn't taken over from
+ffmpeg, and the option being there doesn't say it is. 576i MPEG-2, and 1080i kept at its size, are within it.
+
 Date: 2027-01-01
