@@ -23,6 +23,8 @@ the same file for the lifetime of the command, and bound elapsed time, aggregate
 request count and the size of the result. On a missing range the host may wait within
 its budget or close the input pipe. Filling holes with zeros could give an incorrect report.
 
+A bounded check of a whole file (`check-source.md`) uses the same exchange.
+
 Why: A temporary or remote file can be read at offsets without making a full local copy.
 The host controls the network, credentials and cache. The engine sees only the file length
 and requested bytes. Existing file commands keep their ordinary output.

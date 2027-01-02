@@ -405,6 +405,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "pieria-check"
+version = "0.1.0"
+dependencies = [
+ "pieria-audio",
+ "pieria-avi",
+ "pieria-core",
+ "pieria-mkv",
+ "pieria-mp4",
+ "pieria-probe",
+ "pieria-resample",
+ "pieria-subs",
+ "pieria-ts",
+ "pieria-vorbis",
+ "serde",
+]
+
+[[package]]
 name = "pieria-compress"
 version = "0.1.0"
 dependencies = [
@@ -472,6 +489,7 @@ dependencies = [
  "pieria-av1enc",
  "pieria-avi",
  "pieria-bits",
+ "pieria-check",
  "pieria-compress",
  "pieria-core",
  "pieria-dolby-vision",

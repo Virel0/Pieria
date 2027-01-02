@@ -25,6 +25,7 @@ use m2ts::Mode;
 /// Which answer to return when the host has served the last read.
 pub(crate) enum Job {
     Probe,
+    Check(pieria_check::Options),
     Book,
     M2ts(Option<(Option<i64>, Option<i64>)>),
     Schedule(Mode),
@@ -42,6 +43,7 @@ pub(crate) fn run(job: Job) -> Result<(), Failure> {
     let limits = Limits::default();
     match job {
         Job::Segment(request) => segment::run(io::stdin(), io::stdout(), request),
+        Job::Check(options) => segment::check(&options),
         Job::Subtitles(stream, timeline) => {
             let source = source()?;
             let answer = crate::tracks::read_limited(

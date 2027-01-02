@@ -25,6 +25,7 @@ pieria-av1dec = { path = "../crates/pieria-av1dec", features = ["twins"] }
 pieria-av1enc = { path = "../crates/pieria-av1enc", features = ["twins"] }
 pieria-avi = { path = "../crates/pieria-avi" }
 pieria-bits = { path = "../crates/pieria-bits" }
+pieria-check = { path = "../crates/pieria-check", features = ["serde"] }
 pieria-compress = { path = "../crates/pieria-compress" }
 pieria-core = { path = "../crates/pieria-core" }
 # Profile 5's composer and conversion, which no default build has, fuzzed with the RPUs that
@@ -116,6 +117,13 @@ bench = false
 [[bin]]
 name = "bit_reader"
 path = "fuzz_targets/bit_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "check"
+path = "fuzz_targets/check.rs"
 test = false
 doc = false
 bench = false

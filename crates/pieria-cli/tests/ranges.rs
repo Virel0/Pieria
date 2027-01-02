@@ -6,6 +6,9 @@
     reason = "a test stops at the first surprise"
 )]
 
+#[path = "ranges/check.rs"]
+mod check;
+
 #[path = "ranges/fallback.rs"]
 mod fallback;
 

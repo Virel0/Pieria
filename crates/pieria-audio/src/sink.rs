@@ -3,11 +3,14 @@
 
 use std::cell::Cell;
 use std::ops::ControlFlow;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use pieria_core::Error;
 use pieria_core::audio::{Block, FloatBlock};
 use pieria_pcm::Audio;
+use pieria_probe::Codec;
+
+use crate::Decoded;
 
 mod count;
 
@@ -15,6 +18,43 @@ pub(crate) use count::{By, Count, Lost, Places};
 
 /// The caller's function, given each block and the speaker of each of its channels.
 pub(crate) type Each<'a> = dyn FnMut(&Audio<'_>, &[u32]) -> Result<ControlFlow<()>, Error> + 'a;
+
+/// What a decode counts of a stream's damage.
+#[derive(Debug, Default)]
+pub(crate) struct Harm {
+    /// Frames handed out with part of their audio damaged.
+    damaged: AtomicU64,
+    /// Places where frames after one that decoded didn't.
+    breaks: AtomicU64,
+    /// Whether nothing was handed out since the last of them.
+    open: AtomicBool,
+}
+
+impl Harm {
+    /// What was counted as a block is handed out: of damaged frames and of breaks.
+    pub(crate) fn so_far(&self) -> [u64; 2] {
+        [&self.damaged, &self.breaks].map(|n| n.load(Ordering::Relaxed))
+    }
+
+    /// Goes back to what was counted when `so_far` said so: a decoder on a thread of its own may
+    /// have run on past the block the caller stopped at.
+    pub(crate) fn back_to(&self, [damaged, breaks]: [u64; 2]) {
+        self.damaged.store(damaged, Ordering::Relaxed);
+        self.breaks.store(breaks, Ordering::Relaxed);
+        self.open.store(false, Ordering::Relaxed);
+    }
+
+    /// What a decode says of itself at its end.
+    pub(crate) fn decoded(self, codec: Codec, samples: u64) -> Decoded {
+        Decoded {
+            codec,
+            samples,
+            damaged: self.damaged.into_inner(),
+            breaks: self.breaks.into_inner(),
+            ends_broken: self.open.into_inner(),
+        }
+    }
+}
 
 /// Samples per channel to drop at the start, and how many to keep after them.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,8 +103,8 @@ pub(crate) struct Sink<'a, 'f> {
     bounds: Option<(f64, f64)>,
     /// Where the position of each block's first handed-out sample is told, if anywhere.
     told: Option<&'a Cell<i64>>,
-    /// Where frames handed out with part of their audio damaged are counted, if anywhere.
-    damaged: Option<&'a AtomicU64>,
+    /// Where damage is counted, if anywhere.
+    harm: Option<&'a Harm>,
     /// The first block's time, in ticks of a clock with that many ticks a second, where the
     /// container gives a time rather than a sample.
     timed: Option<(i128, u64)>,
@@ -172,7 +212,7 @@ impl<'a, 'f> Sink<'a, 'f> {
             bounds: None,
             told: None,
             timed: None,
-            damaged: None,
+            harm: None,
             stated: None,
             time: None,
             first_pts: None,
@@ -185,17 +225,25 @@ impl<'a, 'f> Sink<'a, 'f> {
         }
     }
 
-    /// Counts in `counter` each frame handed out with part of its audio damaged
-    /// ([`Sink::damaged`]).
-    pub(crate) fn count_damage(&mut self, counter: &'a AtomicU64) {
-        self.damaged = Some(counter);
+    /// Counts in `harm` each frame handed out with part of its audio damaged
+    /// ([`Sink::damaged`]), and each place the sound breaks ([`Sink::broken`]).
+    pub(crate) fn count_damage(&mut self, harm: &'a Harm) {
+        self.harm = Some(harm);
+    }
+
+    /// Says that frames after one that decoded didn't, if they did `break` there.
+    pub(crate) fn broken(&mut self, here: bool) {
+        if let Some(harm) = self.harm.filter(|_| here) {
+            harm.breaks.fetch_add(1, Ordering::Relaxed);
+            harm.open.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Says that the frame about to be handed out came with part of its audio damaged, left
     /// silent where the rest was kept, as a DTS frame's damaged extension is.
     pub(crate) fn damaged(&mut self) {
-        if let Some(counter) = self.damaged {
-            counter.fetch_add(1, Ordering::Relaxed);
+        if let Some(harm) = self.harm {
+            harm.damaged.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -379,6 +427,9 @@ impl<'a, 'f> Sink<'a, 'f> {
         if taken > 0 {
             if let Some(told) = self.told {
                 told.set(position.saturating_add(dropped as i64));
+            }
+            if let Some(harm) = self.harm {
+                harm.open.store(false, Ordering::Relaxed);
             }
             let flow = if dropped == 0 && taken == whole {
                 (self.each)(audio, speakers)?

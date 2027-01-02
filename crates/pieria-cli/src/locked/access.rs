@@ -10,8 +10,8 @@ use crate::transcode::encoders::{Choice, VideoCodec};
 use crate::transcode::options::{Format, Options as TranscodeOptions};
 use crate::transcode::{matroska, mp4};
 use crate::{
-    aac, audio_check, black_frames, convert, decode, encode, gpu_encode, input, level, loudness,
-    mp3, nmr, nvenc, opus, pcm, remux, silence, ssim, subtitles, transcode, trickplay,
+    aac, audio_check, black_frames, check, convert, decode, encode, gpu_encode, input, level,
+    loudness, mp3, nmr, nvenc, opus, pcm, remux, silence, ssim, subtitles, transcode, trickplay,
 };
 
 /// What a command may open.
@@ -67,6 +67,7 @@ pub(super) fn of(args: &[OsString]) -> Access {
     // These read one file on one thread, and an app may start many: nothing is allowed for threads.
     let single = match command {
         "probe" | "keyframes" | "packets" => rest.first(),
+        "check" => check::file(rest).map(|(_, path)| path),
         "identify" => rest.iter().find(|a| *a != "--full"),
         _ => None,
     };
@@ -102,7 +103,7 @@ fn asked(command: &str, args: &[OsString]) -> Option<Access> {
         "silence" => Access::hearing([silence::options(args)?.path]),
         "audio-check" => Access {
             // Opened by the command, which doesn't wait for a pipe as opening it here would.
-            read: vec![audio_check::Window::parse(args)?.1.into()],
+            read: vec![audio_check::parse(args)?.1.into()],
             ..Access::default()
         },
         "pcm" => Access::hearing([&pcm::options(args)?.input]),

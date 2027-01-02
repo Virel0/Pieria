@@ -45,3 +45,50 @@ fn a_frame_that_reads_past_its_own_end_doesnt_end_the_stream() {
         }
     }
 }
+
+#[test]
+fn each_run_of_frames_that_dont_decode_is_one_break() {
+    let clean = include_bytes!("files/ac3.ac3");
+    let frame = pieria_headers::ac3::parse_syncframe(clean).unwrap().size();
+    let breaks = |frames: &[usize]| {
+        let mut data = clean.to_vec();
+        for n in frames {
+            // The header is kept, so that the frame is found and its checksum fails.
+            data[n * frame + 40..n * frame + 60].fill(0xA5);
+        }
+        each_block(data.as_slice(), None, &Limits::default(), |_, _| {
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap()
+        .breaks
+    };
+    assert_eq!(breaks(&[]), 0);
+    assert_eq!(breaks(&[3]), 1);
+    assert_eq!(breaks(&[3, 4]), 1, "one run");
+    assert_eq!(breaks(&[3, 5]), 2);
+    // Before the first that decodes, it may be where the decoder started.
+    assert_eq!(breaks(&[0, 1]), 0);
+}
+
+#[test]
+fn a_break_with_no_sound_after_it_is_told_from_one_that_has() {
+    let clean = include_bytes!("files/ac3.ac3");
+    let frame = pieria_headers::ac3::parse_syncframe(clean).unwrap().size();
+    let last = clean.len() / frame - 1;
+    for (damaged, breaks, ends_broken) in [
+        (&[][..], 0, false),
+        (&[3], 1, false),
+        (&[3, last], 2, true),
+        (&[last - 1, last], 1, true),
+    ] {
+        let mut data = clean.to_vec();
+        for n in damaged {
+            data[n * frame + 40..n * frame + 60].fill(0xA5);
+        }
+        let decoded = each_block(data.as_slice(), None, &Limits::default(), |_, _| {
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+        assert_eq!((decoded.breaks, decoded.ends_broken), (breaks, ends_broken));
+    }
+}

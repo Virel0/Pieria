@@ -21,6 +21,7 @@ pieria-ass = { path = "../pieria-ass" }
 pieria-audio = { path = "../pieria-audio" }
 pieria-av1dec = { path = "../pieria-av1dec" }
 pieria-av1enc = { path = "../pieria-av1enc" }
+pieria-check = { path = "../pieria-check", features = ["serde"] }
 pieria-compress = { path = "../pieria-compress" }
 pieria-avi = { path = "../pieria-avi" }
 pieria-core = { path = "../pieria-core" }

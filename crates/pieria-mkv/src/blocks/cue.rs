@@ -3,6 +3,8 @@
 use super::*;
 use crate::{CuePoint, Track};
 
+pub(crate) mod place;
+
 /// Read at most the first 16 KiB of a cluster and return the available
 /// prefix of its cued frame and the frame's declared size. Require an
 /// uncompressed, unlaced keyframe at the expected track and time. A

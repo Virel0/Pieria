@@ -35,6 +35,7 @@ mod write;
 
 pub use attachments::{Attachment, read_attachment};
 pub use blocks::cue::cue_prefix;
+pub use blocks::cue::place::{FoundCluster, cluster_after, cued_frame, past_filling};
 pub use blocks::{BlockMore, Frame, Lace, first_frames, keyframe_timestamps, keyframes_cluster};
 pub use chapters::{Chapter, ChapterTitle, Edition};
 pub use compressed::restored;
