@@ -57,7 +57,8 @@ are laid over them there.
 - **Vector code** for both steps under `simd.md`'s rules, for SSE4.1 and NEON. Across, four output
   samples whose taps lie within eight source samples of each other are read with one shuffle a
   pair of taps; that holds down to about half the size, and smaller pictures go a sample at a
-  time. A change of matrix, tone mapping's
+  time. Where every four are the four before them some samples on, as at 3 to 2, x86-64 reads the
+  shuffle and the weights once for a row (Decided 2027-01-02). A change of matrix, tone mapping's
   places and its step to SDR light have vector code; on x86-64 the last two take 23 % off its time,
   on aarch64 5 %. Luminance has none, as the compiler's was as fast.
   No AVX2: there was no such machine to time it on, and a kernel stays only with a gain
@@ -87,6 +88,9 @@ are laid over them there.
   pictures.
 - **Rows of 8 bits are lent, not copied** (`Rows::line`). Cb and Cr lie apart in the decoder, so each
   is filtered down alone. They were put in turns to be asked for and taken apart again.
+- **Some rows are made as they are asked for** (`Making`, Decided 2027-01-02), which is how an interlaced
+  picture is made whole on its way to being scaled (`deinterlacing.md`). `Scaler::parts` says which
+  rows each thread will ask for.
 - **Handed to the encoder in the buffer it was made in**, with Cb and Cr apart as the encoder wants
   them, and the encoder keeps it instead of a copy (`h264-cpu-encoder.md`). For each it takes, it
   gives back one it is done with. Pictures with subtitles over them, and those whose colours change,
