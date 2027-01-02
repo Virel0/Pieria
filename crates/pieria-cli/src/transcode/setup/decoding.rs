@@ -7,6 +7,7 @@ use pieria_probe::Chroma;
 use pieria_scale::MAX_SHRINK;
 
 use crate::Failure;
+use crate::gpu_decode::NO_GPU_DEINTERLACES;
 use crate::gpu_decode::cpu;
 use crate::gpu_decode::nvdec::Api;
 use crate::gpu_decode::process::Wanted;
@@ -30,6 +31,7 @@ const NVDEC_MPEG2: &str = "NVDEC decodes only MPEG-2's Main and Simple profiles 
 /// the source's size (`details`) at `depth` bits, `frame_rate` and `gop`
 /// ([`encode::after_processor`]); none is status 4. With `--encoder cpu` that encoder, whatever
 /// decodes, once it takes the settings.
+/// What is to be made whole where it's interlaced goes to the processor too, which does that.
 /// H.264 of the kinds no GPU takes goes to the processor under `auto` ([`cpu::deep`]), and so
 /// does VP9 no GPU takes ([`vp9_api`]). MPEG-2 goes to the
 /// processor, its pictures processed or not ([`processed_on`]), but with `auto`
@@ -48,6 +50,9 @@ pub(crate) fn decoding(
             "explicit VA-API processing requires AVC or HEVC",
         ));
     }
+    if processing.deinterlace && !matches!(o.api, Api::Auto | Api::Cpu) {
+        return Err(Failure::new(4, NO_GPU_DEINTERLACES));
+    }
     if codec == Codec::Mpeg2 && details.chroma.is_some_and(|c| c != Chroma::Yuv420) {
         return Err(Failure::new(4, cpu::mpeg2::NOT_420));
     }
@@ -65,6 +70,7 @@ pub(crate) fn decoding(
     let api = match (o.api, codec) {
         (Api::Auto, Codec::Mpeg2 | Codec::Mpeg4 | Codec::Vp8) => Api::Cpu,
         (Api::Auto, Codec::H264) if cpu::deep::probed(details) => Api::Cpu,
+        (Api::Auto, _) if processing.deinterlace => Api::Cpu,
         (Api::Auto, Codec::Vp9) if o.encoder.device.is_none() => {
             let encoder = matches!(o.encoder.choice, Choice::Auto | Choice::Vaapi);
             let resizes = |node| encoder && vaapi::plain(processing) && vaapi::node_processes(node);
@@ -209,7 +215,8 @@ fn processed_by_vaapi(o: &Options, processing: &Wanted, codec: Codec) -> bool {
 /// a VA-API encoder where only `auto` had the processor decode them ([`undecoded`]) and it does all
 /// that's asked for ([`vaapi::processes_host`]); on the processor where it encodes them too, or
 /// `auto` had it decode them and they're put out at 8 bits, and that's best ([`Wanted::stays`]),
-/// which is also where those nothing is done to are handed over; and elsewhere on a Vulkan device
+/// which is also where those nothing is done to are handed over, and those made whole where they were
+/// interlaced, for any encoder at 8 bits; and elsewhere on a Vulkan device
 /// ([`processed_on`]), or without one there too if it does all that's asked for
 /// ([`Wanted::on_processor`]). The last two refuse (status 4) pictures of `details` made more than
 /// [`MAX_SHRINK`] times smaller, here before anything is written. They have `bits` a sample, if
@@ -229,7 +236,7 @@ pub(crate) fn place(
         return Ok(Some(cpu::Place::Vaapi(node)));
     }
     let here = settled == (Api::Cpu, Some(Placement::Processor))
-        || undecoded && processing.depth != Some(10);
+        || (undecoded || processing.deinterlace) && processing.depth != Some(10);
     let place = match here && processing.stays() {
         true => Some(cpu::Place::Here),
         false => match processed_on(o, processing, settled) {

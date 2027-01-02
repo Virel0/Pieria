@@ -27,6 +27,9 @@ pub(crate) struct Wanted {
     pub(crate) matrix: Option<Matrix>,
     /// The SDR white to tone-map to, in cd/m2.
     pub(crate) tonemap: Option<u32>,
+    /// Whether pictures the stream marks as interlaced are made whole first
+    /// (`--deinterlace marked`).
+    pub(crate) deinterlace: bool,
     /// Whether subtitles are burned in (`--subtitles`).
     pub(crate) burn: bool,
     /// Whether the stream is Dolby Vision profile 5, to turn into HDR10 first
@@ -39,6 +42,24 @@ impl Wanted {
     /// Whether anything was asked for.
     pub(crate) fn any(&self) -> bool {
         *self != Self::default()
+    }
+
+    /// The same of a stream of `codec` the probe says `details` of: nothing is to be made whole where
+    /// no picture is marked as interlaced. H.265 has fields too, but each is a picture of its own, and
+    /// the others have none. What the probe says of VC-1 is its whole sequence's; of H.264 it is the
+    /// first picture's, which later ones needn't be like, so H.264 may always have some but where its
+    /// parameter sets leave room for none.
+    pub(crate) fn of(self, codec: Codec, details: &pieria_probe::Video) -> Self {
+        let interlaces = match codec {
+            Codec::H264 => !details.frames_only,
+            Codec::Mpeg2 | Codec::Mpeg4 => true,
+            Codec::Vc1 => details.interlaced != Some(false),
+            _ => false,
+        };
+        Self {
+            deinterlace: self.deinterlace && interlaces,
+            ..self
+        }
     }
 
     /// Whether the processor does all that was asked for too (`super::hosted`): another size, bit
@@ -109,6 +130,8 @@ impl Wanted {
                 };
                 self.tonemap = Some(white);
             }
+            "--deinterlace" if value == "marked" => self.deinterlace = true,
+            "--deinterlace" => return None,
             #[cfg(feature = "dolby-vision-5")]
             "--dolby-vision" if value == "5" => self.dolby_vision = true,
             _ => return Some(false),

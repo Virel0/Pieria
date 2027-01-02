@@ -75,7 +75,9 @@ profile is all-intra (E.2.1) or the order count follows decoding (type 2, 8.2.1.
 unknown, where ffprobe gives a count ffmpeg works out by decoding. H.264 is interlaced where its
 sequence may hold fields and its first picture is shown as fields: by the picture's timing message, or
 without one by what clause D.2.3 infers from it. A sequence coded as frames or fields by the macroblock
-pair that says nothing is taken as interlaced, as ffprobe takes it.
+pair that says nothing is taken as interlaced, as ffprobe takes it. `frames_only` says more: every set in
+the configuration record and the first frame rules fields out (`frame_mbs_only_flag`), so no later picture under them
+is interlaced either.
 A video stream's parameter sets are in the stream only where its configuration record holds
 none: an H.264 `avcC` without sequence parameter sets, an HEVC `hvcC` without them, or an AV1
 `av1C` without a sequence header among its configuration OBUs; its details then come from the

@@ -360,6 +360,26 @@ impl<'a> Decoder<'a> {
         }
     }
 
+    /// Has interlaced pictures made whole before anything else is done to them, those of each
+    /// segment, which start at `starts`, by themselves. Only pictures decoded on the processor to
+    /// be processed are; the other decoders refuse.
+    pub(crate) fn set_deinterlacing(&mut self, starts: Vec<i64>) -> Result<(), DecodeError> {
+        match self {
+            Self::Hosted(d) => d.set_deinterlacing(starts),
+            _ => Err(DecodeError::Unsupported(
+                super::NO_GPU_DEINTERLACES.to_owned(),
+            )),
+        }
+    }
+
+    /// Has `times` tell when pictures are shown, in nanoseconds, by their tags: for
+    /// [`Decoder::set_deinterlacing`] alone.
+    pub(crate) fn set_times(&mut self, times: super::hosted::Times) {
+        if let Self::Hosted(d) = self {
+            d.set_times(times);
+        }
+    }
+
     /// Has pictures on the processor handed over through `buffers` rather than copied, where they
     /// can be.
     pub(crate) fn set_buffers(&mut self, buffers: std::rc::Rc<super::hosted::Buffers>) {

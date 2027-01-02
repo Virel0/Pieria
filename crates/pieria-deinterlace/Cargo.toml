@@ -1,0 +1,23 @@
+[package]
+name = "pieria-deinterlace"
+description = "Making whole 4:2:0 pictures of interlaced ones on the processor, for Pieria."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+# The vector code beside its twins, for the `deinterlace` fuzz target and the `speed` example.
+twins = []
+
+[dependencies]
+pieria-core = { path = "../pieria-core" }
+
+[lints]
+workspace = true
+
+[[example]]
+name = "speed"
+required-features = ["twins"]

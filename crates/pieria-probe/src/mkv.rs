@@ -318,6 +318,7 @@ fn video_details(codec: &Codec, t: &Track, frame: Option<&[u8]>) -> Video {
             Interlacing::Progressive => Some(false),
             _ => None,
         })),
+        frames_only: facts.frames_only,
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
         reorder_frames: facts.reorder_frames,
     }

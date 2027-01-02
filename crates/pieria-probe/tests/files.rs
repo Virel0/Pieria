@@ -215,6 +215,20 @@ fn mpeg_1_video_in_every_container_that_takes_it() {
 }
 
 #[test]
+fn only_h264_that_cant_hold_fields_is_said_to_be_of_frames() {
+    for (name, frames_only) in [
+        ("h264-in-stream.mkv", true),
+        ("h264-in-stream.mp4", true),
+        ("film-in-fields.mp4", false),
+        ("film-in-fields.ts", false),
+        ("mpeg1.ts", false),
+    ] {
+        let r = report("pieria-probe", name);
+        assert_eq!(video(&r, 0).frames_only, frames_only, "{name}");
+    }
+}
+
+#[test]
 fn film_coded_as_if_interlaced_is_not() {
     // ffprobe -show_frames: interlaced_frame 0 for every frame of the first two, 1 for the third's.
     for (name, interlaced) in [

@@ -32,6 +32,7 @@ pieria-gpu = { path = "../pieria-gpu", features = ["serde"] }
 pieria-h264 = { path = "../pieria-h264" }
 pieria-h264enc = { path = "../pieria-h264enc" }
 # Dolby Vision profile 5's reference, with the dolby-vision-5 feature alone.
+pieria-deinterlace = { path = "../pieria-deinterlace" }
 pieria-dolby-vision = { path = "../pieria-dolby-vision", optional = true }
 pieria-headers = { path = "../pieria-headers" }
 pieria-hevc = { path = "../pieria-hevc" }

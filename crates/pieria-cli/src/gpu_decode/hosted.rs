@@ -24,9 +24,12 @@ use super::cpu::held::{Held, HeldSink};
 use super::decoder::Decoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
+pub(crate) use deinterlacing::Times;
+use deinterlacing::{Deinterlacing, Samples};
 use driver::{Driver, Lend};
 use scaling::Scaling;
 
+mod deinterlacing;
 mod driver;
 mod scaling;
 
@@ -122,6 +125,8 @@ pub(crate) struct Hosted<'g> {
     inner: Decoder<'g>,
     /// The tag of the units pushed now.
     tag: Option<u64>,
+    /// What makes interlaced pictures whole before they're processed, if that's asked for.
+    deinterlacing: Option<Deinterlacing>,
     host: Host<'g>,
 }
 
@@ -156,6 +161,7 @@ impl<'g> Hosted<'g> {
         Self {
             inner,
             tag: None,
+            deinterlacing: None,
             host: Host {
                 vulkan,
                 device: None,
@@ -282,7 +288,12 @@ impl<'g> Hosted<'g> {
         sink: &mut Sink<'_>,
         step: impl FnOnce(&mut Decoder<'g>, &mut HeldSink<'_>) -> Result<(), Stopped>,
     ) -> Result<(), Stopped> {
-        let Self { inner, host, .. } = self;
+        let Self {
+            inner,
+            host,
+            deinterlacing,
+            ..
+        } = self;
         if host.processes.of(None).is_none() {
             return step(inner, &mut |frame, held| {
                 host.unprocessed(frame, held, sink)
@@ -296,11 +307,17 @@ impl<'g> Hosted<'g> {
         let mut stopped = None;
         let mut processed = |frame: &Frame<'_>, held: Option<&Held<'_>>| {
             let name = name.as_deref().unwrap_or_default();
-            host.picture((frame, held), (name, depth), sink)
-                .map_err(|s| {
-                    stopped = Some(s);
-                    io::Error::other("processing stopped")
-                })
+            let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+                host.given((frame, samples), (name, depth), sink)
+            };
+            let handed = match deinterlacing.as_mut() {
+                Some(deinterlacing) => deinterlacing.picture((frame, held), &mut to),
+                None => to(frame, Samples::Decoded(held)),
+            };
+            handed.map_err(|s| {
+                stopped = Some(s);
+                io::Error::other("processing stopped")
+            })
         };
         let result = step(inner, &mut processed);
         // The processor's own failure, not the decoder's report that its sink refused.
@@ -310,7 +327,7 @@ impl<'g> Hosted<'g> {
         if result.is_err() {
             // The pictures before the one the decoder failed on are handed on, as without
             // processing.
-            host.drain(sink)?;
+            self.end(sink)?;
         }
         result
     }
@@ -332,7 +349,7 @@ impl Backend for Hosted<'_> {
             Decoder::Cpu(d) => d.finish_held(sink),
             d => d.finish(&mut |frame| sink(frame, None)),
         })?;
-        self.host.drain(sink)
+        self.end(sink)
     }
 }
 

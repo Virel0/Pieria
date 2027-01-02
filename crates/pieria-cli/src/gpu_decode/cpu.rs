@@ -9,11 +9,12 @@
 //! docs/decisions/av1-cpu-path.md, docs/decisions/vp9-cpu-path.md).
 
 use std::cell::OnceCell;
+use std::io;
 use std::time::Duration;
 
 use pieria_core::{Limits, Threads};
 use pieria_gpu::Gpu;
-use pieria_gpu::decode::{Codec, Format, Stats};
+use pieria_gpu::decode::{Codec, Format, Frame, Stats};
 
 use super::decoder::Decoder;
 use super::hosted::Hosted;
@@ -24,6 +25,7 @@ use crate::Failure;
 mod av1;
 pub(crate) mod deep;
 mod engine;
+pub(crate) mod fields;
 pub(crate) mod held;
 pub(crate) mod mpeg2;
 mod mpeg4;
@@ -33,7 +35,7 @@ mod vp8;
 mod vp9;
 
 pub(crate) use engine::Engine;
-use held::{HeldSink, frame, of_hevc, of_one_depth};
+use held::{Held, HeldSink, frame, of_hevc, of_one_depth};
 
 /// What the summary names as the device decoding on the processor.
 const DEVICE: &str = "processor";
@@ -229,6 +231,8 @@ pub(crate) struct CpuDecoder<'a> {
     format: Option<Format>,
     /// Whether H.264's and H.265's frames stay where the decoder holds them.
     in_place: bool,
+    /// What H.264's units say of its pictures' fields, if that's asked for.
+    told: Option<fields::Told>,
 }
 
 impl<'a> CpuDecoder<'a> {
@@ -239,6 +243,7 @@ impl<'a> CpuDecoder<'a> {
             limits: *limits,
             format: None,
             in_place: false,
+            told: None,
         }
     }
 
@@ -290,6 +295,10 @@ impl<'a> CpuDecoder<'a> {
     /// [`CpuDecoder::push`] for a sink that takes frames where they are.
     pub(crate) fn push_held(&mut self, nal: &[u8], sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
         let held = self.in_place;
+        if let Some(told) = self.told.as_mut() {
+            told.take(nal, &self.limits);
+        }
+        let sink = &mut telling(self.told.as_ref(), sink);
         match &mut self.engine {
             Engine::H264(d, sets) => {
                 of_one_depth(self.format, (sink, held), |out| d.push(nal, out))?;
@@ -321,6 +330,7 @@ impl<'a> CpuDecoder<'a> {
     /// [`CpuDecoder::finish`] for a sink that takes frames where they are.
     pub(crate) fn finish_held(&mut self, sink: &mut HeldSink<'_>) -> Result<(), Stopped> {
         let held = self.in_place;
+        let sink = &mut telling(self.told.as_ref(), sink);
         match &mut self.engine {
             Engine::H264(d, _) => of_one_depth(self.format, (sink, held), |out| d.finish(out))?,
             Engine::H265(d, _) => d.finish(&mut |f| of_hevc(f, (sink, held)))?,
@@ -395,6 +405,9 @@ impl<'a> CpuDecoder<'a> {
 
     /// Tags the units that follow, as the GPU decoders do.
     pub(crate) fn set_tag(&mut self, tag: Option<u64>) {
+        if let Some(told) = self.told.as_mut() {
+            told.set_tag(tag);
+        }
         match &mut self.engine {
             Engine::H264(d, _) => d.set_tag(tag),
             Engine::H265(d, _) => d.set_tag(tag),
@@ -405,6 +418,19 @@ impl<'a> CpuDecoder<'a> {
             Engine::Vp8(d) => d.set_tag(tag),
             Engine::Vp9(d) => d.set_tag(tag),
         }
+    }
+}
+
+/// `sink`, `told` saying of each frame before it which of its fields is shown first.
+fn telling<'s>(
+    told: Option<&'s fields::Told>,
+    sink: &'s mut HeldSink<'_>,
+) -> impl FnMut(&Frame<'_>, Option<&Held<'_>>) -> io::Result<()> + 's {
+    move |frame, held| {
+        if let Some(told) = told {
+            told.show(frame.tag);
+        }
+        sink(frame, held)
     }
 }
 
