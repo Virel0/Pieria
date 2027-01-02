@@ -1,5 +1,9 @@
-use super::*;
+use std::ops::Range;
 
+use super::*;
+use crate::weights::{CHROMA, LUMA};
+
+mod lying;
 mod standing;
 
 /// The luma of a moment `t` fields in, at each place.

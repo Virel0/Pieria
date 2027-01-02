@@ -4,6 +4,8 @@ use std::rc::Rc;
 use pieria_gpu::picture::burn::{Bitmap, Coding};
 use pieria_gpu::picture::{Colour, Matrix};
 
+use pieria_deinterlace::First;
+
 use super::*;
 
 const AMD: u32 = 0x1002;
@@ -379,5 +381,142 @@ fn pictures_no_driver_processes_are_refused() {
         let mut sink = |_: &Frame<'_>| panic!("a picture handed on");
         let refused = host.picture((&frame, None), ("", None), &mut sink);
         assert_eq!(refused.unwrap_err().failure.code, 4);
+    }
+}
+
+/// The frames of an H.264 stream made whole and processed as `process` says for an encoder that takes
+/// them `whole` or not, or none: read where the decoder has them if `in_place`, or out of copies. Each as
+/// NV12, Cb and Cr put back in turns.
+fn interlaced(
+    stream: &[u8],
+    in_place: bool,
+    process: &Process,
+    whole: Option<bool>,
+) -> Vec<Vec<u8>> {
+    let vulkan = OnceCell::new();
+    let buffers = whole.map(|whole| Rc::new(Buffers::new(whole)));
+    let mut host = host(&vulkan);
+    host.scaling = Some(Scaling::new(&host.limits));
+    host.buffers = buffers.clone();
+    host.processes.set(None, *process);
+    if process.burn_in.is_some() {
+        host.overlays = Some(Box::new(Red));
+    }
+    let mut got = Vec::new();
+    let mut sink = |f: &Frame<'_>| {
+        let [w, h] = f.size.map(|side| side as usize);
+        let Some(buffers) = &buffers else {
+            got.push(f.data.to_vec());
+            return Ok(());
+        };
+        if let Some(shared) = buffers.take_shared() {
+            let mut copy = Vec::new();
+            for (plane, [wide, high]) in [[w, h], [w / 2, h / 2], [w / 2, h / 2]].iter().enumerate()
+            {
+                let (samples, stride) = shared.plane(plane);
+                let lines = samples.chunks(stride).take(*high);
+                copy.extend(lines.flat_map(|line| line[..*wide].to_vec()));
+            }
+            got.push(pairs([w, h], &copy));
+            return Ok(());
+        }
+        let made = buffers.take(f, vec![3; 7]);
+        got.push(match buffers.chroma() {
+            Chroma::Planes => pairs([w, h], &made),
+            Chroma::Pairs => made,
+        });
+        Ok(())
+    };
+    let fields = super::super::cpu::fields::Fields::default();
+    let mut stage = Deinterlacing::new(Rc::clone(&fields), vec![0], &Limits::default());
+    let mut count = 0;
+    let mut each = |f: &pieria_h264::Frame<'_>| {
+        // Now and then a frame that is whole, either field first.
+        fields.set(match count % 9 {
+            4 => None,
+            5..9 => Some(First::Bottom),
+            _ => Some(First::Top),
+        });
+        count += 1;
+        let held = Held::H264(f);
+        let mut data = Vec::new();
+        held.pack(&mut data);
+        let (data, held) = match in_place {
+            true => (&[][..], Some(&held)),
+            false => (data.as_slice(), None),
+        };
+        let frame = Frame {
+            size: f.size,
+            data,
+            order: f.order,
+            tag: None,
+        };
+        let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+            host.given((frame, samples), ("", None), &mut sink)
+        };
+        assert!(stage.picture((&frame, held), &mut to).is_ok());
+        Ok(())
+    };
+    let mut decoder = pieria_h264::Decoder::new(&Limits::default());
+    decoder.set_in_place(true);
+    for nal in pieria_headers::nal::annex_b(stream) {
+        decoder.push(nal, &mut each).unwrap();
+    }
+    decoder.finish(&mut each).unwrap();
+    let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+        host.given((frame, samples), ("", None), &mut sink)
+    };
+    assert!(stage.finish(&mut to).is_ok());
+    assert_eq!(got.len(), count);
+    got
+}
+
+/// I420's `picture` as NV12.
+fn pairs([w, h]: [usize; 2], picture: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = picture.split_at(w * h);
+    let (cb, cr) = chroma.split_at(chroma.len() / 2);
+    let chroma = cb.iter().zip(cr).flat_map(|(&cb, &cr)| [cb, cr]);
+    luma.iter().copied().chain(chroma).collect()
+}
+
+/// Interlaced frames read where the decoder has them, and made whole a line at a time as they are scaled,
+/// come out as those made of copies do: of frames and of fields decoded apart, mixed or unpaired.
+#[test]
+fn interlaced_frames_come_out_the_same_where_they_are_as_copied() {
+    let streams: [&[u8]; 5] = [
+        include_bytes!("../../../../pieria-h264/tests/files/mbaff-paff.h264"),
+        include_bytes!("../../../../pieria-h264/tests/files/paff-mixed.h264"),
+        include_bytes!("../../../../pieria-h264/tests/files/paff-fields.h264"),
+        include_bytes!("../../../../pieria-h264/tests/files/paff-unpaired.h264"),
+        include_bytes!("../../../../pieria-h264/tests/files/crop-122x92.h264"),
+    ];
+    let burn_in = Some(Coding {
+        matrix: Matrix::Bt709,
+        full_range: false,
+    });
+    let change = Colour::Matrix {
+        from: Matrix::Bt601,
+        to: Matrix::Bt709,
+    };
+    for (size, burn_in, colour) in [
+        (None, None, Colour::Keep),
+        (Some([48, 40]), None, Colour::Keep),
+        (Some([48, 40]), burn_in, Colour::Keep),
+        (None, burn_in, Colour::Keep),
+        (Some([48, 40]), None, change),
+    ] {
+        let process = Process {
+            size,
+            burn_in,
+            colour,
+            ..Process::default()
+        };
+        for stream in streams {
+            for whole in [None, Some(false), Some(true)] {
+                let [there, copied] =
+                    [true, false].map(|in_place| interlaced(stream, in_place, &process, whole));
+                assert!(there == copied, "{size:?} {whole:?}");
+            }
+        }
     }
 }

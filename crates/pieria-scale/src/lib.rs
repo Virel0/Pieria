@@ -27,6 +27,8 @@ mod turn;
 #[doc(hidden)]
 pub mod twins;
 
+use std::ops::Range;
+
 use pieria_core::{Error, Limits, Threads};
 
 use colour::Coloured;
@@ -91,6 +93,18 @@ pub trait Rows: Sync {
         let _ = (plane, y);
         None
     }
+}
+
+/// A part of a picture of 8 bits for one thread to read, some of whose rows are made only as they're asked
+/// for ([`Scaler::made`]): then they are in the processor's caches, and no more of them than a filter takes.
+pub trait Making<'p>: Send {
+    /// Row `y` of the picture's luma (`plane` 0), Cb (1) or Cr (2) where it lies, or none where it has to
+    /// be made.
+    fn lent(&self, plane: usize, y: usize) -> Option<&'p [u8]>;
+
+    /// Makes row `y` of `plane` in `out`, which is as long. Each row that isn't lent is asked for once, those
+    /// of a plane from the first to the last.
+    fn make(&mut self, plane: usize, y: usize, out: &mut [u8]);
 }
 
 /// Scales pictures of one shape into those of another, one at a time.
@@ -274,6 +288,46 @@ impl Scaler {
         self.planes([Source::Rows(picture); 2], out)
     }
 
+    /// The rows of luma that each part of a picture is asked for by [`Scaler::made`], none of them for a
+    /// part that has nothing to do; no parts at all if that can't be asked, as the pictures given or put out
+    /// have more than 8 bits, or their colours change.
+    pub fn parts(&self) -> Option<Vec<Range<usize>>> {
+        let Way::Kept(planes) = &self.way else {
+            return None;
+        };
+        let [luma, chroma] = &**planes;
+        let share = 2 * share_of(chroma.output(), self.hands.len());
+        let parts = (0..self.hands.len()).map(|n| luma.reach(n * share..(n + 1) * share));
+        (self.depth == 8 && !self.deep).then(|| parts.collect())
+    }
+
+    /// As [`Scaler::picture`] of a picture whose rows `parts` lend or make, each on a thread of its own: one
+    /// for each of [`Scaler::parts`], in their order. Each row has as many samples as the scaler's pictures.
+    pub fn made<'p, M: Making<'p>>(
+        &mut self,
+        parts: Vec<M>,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        let [_, put_out] = self.sizes;
+        let Way::Kept(planes) = &self.way else {
+            return Err(invalid("parts of a picture whose colours change"));
+        };
+        if self.depth != 8 || self.deep || parts.len() != self.hands.len() {
+            return Err(invalid("parts of a picture, or how many there are"));
+        }
+        out.resize(put_out, 0);
+        let sizes = planes.each_ref().map(Plane::output);
+        let shares = shares(out, sizes, (false, self.planes), &mut self.hands);
+        let (apart, level) = (self.planes, self.level);
+        let shares = shares.into_iter().zip(parts).collect();
+        among(shares, |((scratch, bands), mut part)| {
+            scratch.begin();
+            for (plane, band) in planes.iter().zip(bands) {
+                plane.scale_made(&mut part, (band, apart), scratch, level);
+            }
+        })
+    }
+
     /// Puts the picture whose luma and chroma are given, scaled, in `out`.
     fn planes(&mut self, sources: [Source<'_>; 2], out: &mut Vec<u8>) -> Result<(), Error> {
         let [_, put_out] = self.sizes;
@@ -299,6 +353,11 @@ impl Scaler {
     }
 }
 
+/// How many of a plane's rows each of `hands` takes, but for the last ones.
+fn share_of([_, high]: [usize; 2], hands: usize) -> usize {
+    high.div_ceil(hands.max(1))
+}
+
 /// The rows of `out` in equal shares, one for each of `hands`: a band of luma and one of chroma, of
 /// planes of `sizes`.
 fn shares<'a>(
@@ -308,7 +367,7 @@ fn shares<'a>(
     hands: &'a mut [Scratch],
 ) -> Vec<(&'a mut Scratch, [Band<'a>; 2])> {
     let bytes = if deep { 2 } else { 1 };
-    let share = high_chroma.div_ceil(hands.len().max(1));
+    let share = share_of([wide_chroma, high_chroma], hands.len());
     let (luma, chroma) = out.split_at_mut(wide * high * bytes);
     let (of_cb, wide_chroma) = match apart {
         true => (chroma.len() / 2, wide_chroma / 2),

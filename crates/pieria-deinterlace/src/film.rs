@@ -10,9 +10,10 @@
 //! nothing tells them apart. And text that rolls by a line a field fits everywhere by chance
 //! ([`only_seems`]).
 
+use crate::Near;
+use crate::lying::Mirrored;
 use crate::plain::{self, Lean, TILE, Tally};
 use crate::simd::{Level, Lines};
-use crate::{Mirrored, Near};
 
 /// The missing lines a tile holds.
 const LINES: usize = 8;

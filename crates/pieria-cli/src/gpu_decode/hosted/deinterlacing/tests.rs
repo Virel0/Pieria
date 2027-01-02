@@ -22,6 +22,7 @@ fn data<'a>(frame: &Frame<'a>, samples: &'a Samples<'_>) -> &'a [u8] {
     match samples {
         Samples::Decoded(_) => frame.data,
         Samples::Made(made) => made,
+        Samples::Making(_) => panic!("made of a copy"),
     }
 }
 

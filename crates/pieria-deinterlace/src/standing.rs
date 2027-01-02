@@ -8,7 +8,9 @@
 //! long enough ([`plain::STANDS`]), the sample is woven whatever moves beside it, and what moves beside
 //! it isn't made of the logo's own lines.
 
-use crate::Mirrored;
+use std::ops::Range;
+
+use crate::lying::Mirrored;
 use crate::plain::Near;
 use crate::simd::{Level, Lines};
 
@@ -17,45 +19,58 @@ use crate::simd::{Level, Lines};
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Standing {
     counts: Vec<u8>,
-    /// Whether the picture being made isn't counted.
-    pub(crate) paused: bool,
+    /// The lines of the share.
+    lines: Range<usize>,
 }
 
-/// The lines above and below a missing one, without what stands still on one of them alone.
-pub(crate) struct Held<S> {
-    above: Vec<S>,
-    below: Vec<S>,
+/// Room for the lines above and below a missing one, without what stands still on one of them alone.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Held {
+    pub(crate) eight: [Vec<u8>; 2],
+    pub(crate) ten: [Vec<[u8; 2]>; 2],
 }
 
-impl<S: Lines> Held<S> {
-    /// Room for lines of `wide` samples.
-    pub(crate) fn new(wide: usize) -> Self {
-        let line = || vec![S::default(); wide];
-        Self {
-            above: line(),
-            below: line(),
-        }
-    }
-}
-
-/// Where a missing line is: its place, its share's first line, and whether it is the first missing one
-/// there.
+/// Where a missing line is: its place, and whether the one before it wasn't made just before.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Place {
     pub(crate) y: isize,
-    pub(crate) from: isize,
     pub(crate) first: bool,
 }
 
 impl Standing {
-    /// Has every count start again.
-    pub(crate) fn restart(&mut self) {
-        self.counts.clear();
+    /// Whether these are the counts of `lines`, `wide` samples each.
+    pub(crate) fn holds(&self, lines: &Range<usize>, wide: usize) -> bool {
+        self.lines == *lines && self.counts.len() == (lines.len() + 2) * wide
     }
 
-    /// Has room for `lines` lines of `wide` samples, those of the last picture unless restarted.
-    pub(crate) fn room(&mut self, lines: usize, wide: usize) {
-        self.counts.resize((lines + 2) * wide, 0);
+    /// The counts of `lines` lines of `wide` samples: those in `before`, or none yet.
+    pub(crate) fn of(lines: Range<usize>, wide: usize, before: &[Self]) -> Self {
+        let mut counts = vec![0; (lines.len() + 2) * wide];
+        let first = lines.start as isize - 1;
+        for (y, row) in (first..).zip(counts.chunks_exact_mut(wide.max(1))) {
+            // A share has its own lines' counts, and of those on either side what it needs itself.
+            let own = |of: &&Self| usize::try_from(y).is_ok_and(|y| of.lines.contains(&y));
+            let of = before.iter().filter(own).chain(before);
+            if let Some(was) = of
+                .filter(|of| !of.lines.is_empty())
+                .find_map(|of| of.line(y, wide))
+            {
+                row.copy_from_slice(was);
+            }
+        }
+        Self { counts, lines }
+    }
+
+    /// Where the counts of line `y` are.
+    fn place(&self, y: isize, wide: usize) -> Range<usize> {
+        let line = usize::try_from(y + 1 - self.lines.start as isize);
+        // Past the end where there is no such line.
+        let start = line.map_or(self.counts.len(), |line| line * wide);
+        start..start + wide
+    }
+
+    fn line(&self, y: isize, wide: usize) -> Option<&[u8]> {
+        self.counts.get(self.place(y, wide))
     }
 
     /// Counts what stands out in the missing line at `place` and the ones beside it, `apart` being how
@@ -63,19 +78,15 @@ impl Standing {
     pub(crate) fn count<S: Lines>(
         &mut self,
         level: Level,
-        place: Place,
+        Place { y, first }: Place,
         [now, before]: [Mirrored<'_, S>; 2],
         [a, b, c, d, e]: [&[u8]; 5],
     ) {
-        if self.paused {
-            return;
-        }
-        let Place { y, from, first } = place;
         // The line above was the one below the missing line before this.
         let lines = [(y - 1, [a, b, c]), (y, [b, c, d]), (y + 1, [c, d, e])];
         for (y, apart) in lines.into_iter().skip(usize::from(!first)) {
-            let start = (y + 1 - from) as usize * now.wide;
-            if let Some(counts) = self.counts.get_mut(start..start + now.wide) {
+            let place = self.place(y, now.wide);
+            if let Some(counts) = self.counts.get_mut(place) {
                 let around = [now.line(y - 1), now.line(y + 1)];
                 S::stand(level, apart, [before.line(y), now.line(y)], around, counts);
             }
@@ -87,23 +98,23 @@ impl Standing {
     pub(crate) fn hold<'h, S: Lines>(
         &self,
         level: Level,
-        Place { y, from, .. }: Place,
+        Place { y, .. }: Place,
         near: &Near<'h, S>,
-        (moved, held): (&mut [u8], &'h mut Held<S>),
+        (moved, held): (&mut [u8], &'h mut Held),
     ) -> Near<'h, S> {
         let wide = moved.len();
-        let counts = [y - 1, y, y + 1].map(|y| {
-            let start = (y + 1 - from) as usize * wide;
-            self.counts.get(start..start + wide).unwrap_or(&[])
-        });
+        let counts = [y - 1, y, y + 1].map(|y| self.line(y, wide).unwrap_or(&[]));
         let [far_above, above, below, far_below] = near.own;
-        held.above.copy_from_slice(above);
-        held.below.copy_from_slice(below);
+        let [held_above, held_below] = S::held(held);
+        for (held, line) in [(&mut *held_above, above), (&mut *held_below, below)] {
+            held.clear();
+            held.extend_from_slice(line);
+        }
         let woven = [near.before[1], near.after[1]];
-        let lines = [&mut held.above[..], &mut held.below[..]];
+        let lines = [&mut held_above[..], &mut held_below[..]];
         S::hold(level, counts, woven, moved, lines);
         Near {
-            own: [far_above, &held.above, &held.below, far_below],
+            own: [far_above, held_above, held_below, far_below],
             ..*near
         }
     }

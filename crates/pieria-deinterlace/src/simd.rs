@@ -10,6 +10,7 @@
 //! their sums in 16 bits, which hold them as no class's weights above zero add up to more than 128.
 
 use crate::plain::{self, Near, Sample, Tally};
+use crate::standing::Held;
 use crate::weights::Weights;
 
 #[cfg(target_arch = "aarch64")]
@@ -95,6 +96,9 @@ fn blocks_mut(row: &mut [u8], from: usize, count: usize) -> Option<&mut [[u8; 16
 
 /// A sample with its lines' work for each level: the twins' at every one, but for bytes.
 pub(crate) trait Lines: Sample {
+    /// Those of `held` that hold such samples.
+    fn held(held: &mut Held) -> &mut [Vec<Self>; 2];
+
     /// [`plain::differ`] of a whole line.
     fn differ(at: Level, a: &[Self], b: &[Self], out: &mut [u8]) {
         let _ = at;
@@ -144,9 +148,17 @@ pub(crate) trait Lines: Sample {
     }
 }
 
-impl Lines for [u8; 2] {}
+impl Lines for [u8; 2] {
+    fn held(held: &mut Held) -> &mut [Vec<Self>; 2] {
+        &mut held.ten
+    }
+}
 
 impl Lines for u8 {
+    fn held(held: &mut Held) -> &mut [Vec<Self>; 2] {
+        &mut held.eight
+    }
+
     fn differ(at: Level, a: &[u8], b: &[u8], out: &mut [u8]) {
         match at.0 {
             Kind::Scalar => plain::differ(0, a, b, out),
