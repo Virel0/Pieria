@@ -94,6 +94,42 @@ The 1080i job to 720 rows takes 9.59 s against ffmpeg's 8.82, 1.09 of it. Peak m
 
 - **A build guided by a profile,** recorded on Big Buck Bunny and Sintel and measured on Tears
   of Steel and the 1080i stream: 0 to 4 % slower, with the same frames.
+- **A residual block's levels into blocks of a fixed size,** which takes the checks of a place
+  out, **and the CABAC engine's registers taken out without the reader they refill from:** 1.3
+  % fewer instructions and 0.3 to 0.5 % fewer cycles on the CABAC streams below, 0.9 % more
+  instructions and 0.4 % more cycles on the CAVLC one at the high rate.
+- **A coded block's significance map and levels in a routine of their own,** for its loops to
+  have the registers to themselves: 3.9 % more instructions and 2.3 % more cycles at the high
+  rate, 1.6 % more cycles on Tears of Steel.
+
+## A coefficient's cycles
+
+The streams behind the table's row for a further coefficient, the method's coding at `-crf
+32` and at `-crf 14`, differ by 28.6 million coefficients with CABAC. What a further
+coefficient costs, with its share of its block's flags, transform and sums, on one thread:
+
+| A further coefficient | Pieria | ffmpeg |
+|---|---:|---:|
+| Cycles | 236 | 185 |
+| Instructions | 451 | 301 |
+| Branches | 43 | 28 |
+| Mispredicted branches | 2.7 | 2.5 |
+| Cycles retiring instructions | 113 | 77 |
+| Cycles lost to mispredictions | 53 | 50 |
+| Cycles waiting on loads and results | 57 | 49 |
+| Cycles waiting on instructions to decode | 13 | 10 |
+
+The last four rows are the processor's own split of its slots, four a cycle. The mispredictions
+are the bins', which no decoder guesses, and both pay them alike; 36 of the 51 cycles between
+the two are instructions. Pieria's 451 are 167 in the engine's bins, at 26 to 30 a bin with
+the loop around it, 121 in the block's flags, map and levels around them, and 163 in scaling,
+storing, the transform and adding it to the picture. A bin is already as the design asks: both
+outcomes worked out and one selected, the registers in locals, a refill of 32 bits every few
+bins, and one level written once, scaled.
+
+With CAVLC the same two rates differ by 4.14 G cycles for Pieria and 2.82 G for ffmpeg, 1.47
+times, from 9.07 G and 4.76 G instructions and 44 and 37 million mispredicted branches. Here too the codes are read from tables with the bits ahead in a
+register, and the difference is instructions all along the block, not one loop.
 
 ## What is left
 
