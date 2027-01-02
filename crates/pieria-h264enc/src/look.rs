@@ -88,6 +88,19 @@ struct Found {
 /// Stands for what is left of a macroblock that the samples beside it predict better.
 pub(crate) const NOTHING: u32 = u32::MAX;
 
+/// The rounded means of the pairs of `above` and those of `below` under them, as far as `out` and
+/// both go. A function of its own and each pair taken as one number of 16 bits, so that the
+/// compiler knows `out` apart from the lines and makes sixteen means at a time: in its place in
+/// [`Look::new`] it made them one by one on x86-64.
+#[inline(never)]
+fn halved(out: &mut [u8], above: &[[u8; 2]], below: &[[u8; 2]]) {
+    for ((out, &above), &below) in out.iter_mut().zip(above).zip(below) {
+        let (above, below) = (u16::from_le_bytes(above), u16::from_le_bytes(below));
+        let sum = (above & 0xFF) + (above >> 8) + (below & 0xFF) + (below >> 8);
+        *out = ((sum + 2) >> 2) as u8;
+    }
+}
+
 /// What is told of a picture by all its samples.
 #[derive(Debug)]
 struct Whole {
@@ -120,10 +133,7 @@ impl Look {
         for (n, out) in y.chunks_exact_mut(stride.max(1)).enumerate() {
             let above = luma.line(2 * n).as_chunks::<2>().0;
             let below = luma.line(2 * n + 1).as_chunks::<2>().0;
-            for ((out, &[a, b]), &[c, d]) in out.iter_mut().zip(above).zip(below) {
-                let sum = u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d);
-                *out = ((sum + 2) >> 2) as u8;
-            }
+            halved(out, above, below);
             let (inside, past) = out.split_at_mut(above.len().min(stride));
             past.fill(inside.last().copied().unwrap_or(0));
         }
