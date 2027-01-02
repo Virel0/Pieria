@@ -27,19 +27,23 @@ fn inferred(pic: &Current, g: usize, slice: u32) -> bool {
 }
 
 /// Gives the pair whose top macroblock is `g` the flag `field`, so its neighbours are found as
-/// its kind says before its macroblocks are decoded, none of them kept from before. A pair an
-/// earlier slice decoded is left as it is: the slice breaks off there.
+/// its kind says before its macroblocks are decoded, none of them kept from before where the
+/// flag changes. A pair an earlier slice decoded is left as it is: the slice breaks off there.
 fn set_field(pic: &mut Current, g: usize, field: bool, rows: &Rows<'_>) -> Result<(), Corrupt> {
     if rows.taken(g) || rows.taken(g + pic.mbs_x) {
         return Err(Corrupt);
     }
     let w = pic.mbs_x;
+    let mut changed = false;
     for t in [g, g + w] {
         if let Some(m) = pic.mbs.get_mut(t) {
+            changed |= m.field != field;
             m.field = field;
         }
     }
-    pic.seen.forget();
+    if changed {
+        pic.seen.forget();
+    }
     Ok(())
 }
 
@@ -113,6 +117,8 @@ pub(crate) fn cabac<S: Kept>(
             let guess = inferred(pic, g, s.num);
             set_field(pic, g, guess, rows)?;
             let p = s.kind != SliceKind::I;
+            // The flags' contexts ask where the macroblocks lie before they are read.
+            pic.enter(g);
             let top_skip = p && e.skip_flag(s, pic, g)?;
             let (field, bottom_skip) = if top_skip {
                 // The bottom macroblock's skip flag comes first, its contexts found with the
@@ -125,6 +131,7 @@ pub(crate) fn cabac<S: Kept>(
                     });
                     m.field = guess;
                 }
+                pic.enter(g + w);
                 let bottom_skip = e.skip_flag(s, pic, g + w)?;
                 let field = if bottom_skip {
                     guess
@@ -158,7 +165,10 @@ pub(crate) fn cabac<S: Kept>(
             addr += 1;
             let bottom_skip = match bottom_skip {
                 Some(skip) => skip,
-                None => p && e.skip_flag(s, pic, g + w)?,
+                None => {
+                    pic.enter(g + w);
+                    p && e.skip_flag(s, pic, g + w)?
+                }
             };
             let now = one::<S>(
                 s,

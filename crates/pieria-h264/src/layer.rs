@@ -158,6 +158,32 @@ pub(crate) trait Entropy {
         out: Levels<'_, <Self::L as Layout>::S>,
         max: usize,
     ) -> Result<u8, Corrupt>;
+    /// Starts the residual of the macroblock at `at`, whose counts are at `place` in the
+    /// picture's grids and are all 0 there, with its coded block pattern `cbp`, Intra_16x16 if
+    /// `i16`: a reader that keeps the counts around a macroblock itself gathers them here.
+    #[inline(always)]
+    fn begin(&mut self, _pic: &Current, _at: Here, _place: residual::Place, _coded: (u8, bool)) {}
+    /// Notes the count `n` of 4x4 luma block `blk` of the macroblock at `place` for the blocks
+    /// after it: in the picture's grid, unless the reader keeps the macroblock's counts itself.
+    #[inline(always)]
+    fn counted(&mut self, pic: &mut Current, place: residual::Place, blk: usize, n: u8) {
+        residual::set_count(pic, place, blk, n);
+    }
+    /// [`Entropy::counted`] for chroma AC block `blk` of component `comp`.
+    #[inline(always)]
+    fn chroma_counted(
+        &mut self,
+        pic: &mut Current,
+        place: residual::Place,
+        (comp, blk): (usize, usize),
+        n: u8,
+    ) {
+        residual::set_chroma_count(pic, place, comp, blk, n);
+    }
+    /// Ends the residual [`Entropy::begin`] started, read or broken off: a reader that kept
+    /// the macroblock's counts itself writes them to the picture's grids.
+    #[inline(always)]
+    fn end(&mut self, _pic: &mut Current) {}
     /// An I_PCM macroblock's 384 samples.
     fn pcm(&mut self, samples: &mut [<Self::L as Layout>::S; 384]) -> Result<(), Corrupt>;
     /// Says that the macroblock coded no `mb_qp_delta` (CABAC's context for the next one).
@@ -242,7 +268,9 @@ pub(crate) fn read<E: Entropy>(
     if cbp != 0 || i16 {
         let delta = e.qp_delta()?;
         s.qp = next_qp::<<E::L as Layout>::S>(s.qp, delta)?;
-        residual::read(e, (s, pic), at, (cbp, i16, t8), coeffs)?;
+        let read = residual::read(e, (s, pic), at, (cbp, i16, t8), coeffs);
+        e.end(pic);
+        read?;
     } else {
         e.no_qp_delta();
         residual::none(pic, mb);

@@ -33,14 +33,23 @@ impl Current {
     }
 
     /// Notes that macroblock `mb` is decoded next: its column and row are worked out here, by a
-    /// division only where it doesn't follow the one before.
+    /// division only where it doesn't follow the one before, in its row or as the macroblocks
+    /// of an MBAFF frame's pairs follow each other: the one below, the one above again, then
+    /// the one above to the right.
     #[inline]
     pub(crate) fn enter(&mut self, mb: usize) {
         let (last, x, y) = self.here;
+        let w = self.mbs_x;
         self.here = if mb == last {
             return;
-        } else if mb == last + 1 && x + 1 < self.mbs_x {
+        } else if mb == last + 1 && x + 1 < w {
             (mb, x + 1, y)
+        } else if mb == last + w {
+            (mb, x, y + 1)
+        } else if mb + w == last {
+            (mb, x, y.wrapping_sub(1))
+        } else if mb + w == last + 1 && x + 1 < w {
+            (mb, x + 1, y.wrapping_sub(1))
         } else {
             let (x, y) = self.column_row(mb);
             (mb, x, y)

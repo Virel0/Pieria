@@ -205,7 +205,9 @@ pub(crate) use batch::{Batch, Left};
 /// Decodes the slice data of a CAVLC slice from `bits`, starting at macroblock `first`. Gives
 /// how many macroblocks it decoded before it ended or broke off. A slice reaching a macroblock
 /// an earlier slice of the picture decoded breaks off there, leaving it as it was: its row may
-/// already be filtered and handed to other pictures.
+/// already be filtered and handed to other pictures. Kept a function of its own, as the CABAC
+/// slices' is: made part of its caller, it moved what is laid out around both.
+#[inline(never)]
 pub(crate) fn cavlc<S: Kept>(
     s: &mut Slice<'_>,
     pic: &mut Current,

@@ -7,7 +7,8 @@ use std::marker::PhantomData;
 use crate::bits::Bits;
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
-use crate::picture::{Current, Layout, Raster, block_xy};
+use crate::picture::{Current, Layout, Raster};
+use crate::residual::{Counts, Place};
 use crate::sample::Sample;
 use crate::slice::{Slice, SliceKind};
 use crate::tables::CBP_CODES;
@@ -16,6 +17,10 @@ use crate::tables::CBP_CODES;
 #[derive(Debug)]
 pub(crate) struct Cavlc<'a, L = Raster> {
     pub(crate) bits: Bits<'a>,
+    /// The counts of the macroblock being read and of the blocks beside it, and where the
+    /// macroblock's own go in the picture's grids.
+    near: Counts,
+    place: Option<Place>,
     /// How the picture's macroblocks lie ([`Layout`]).
     layout: PhantomData<L>,
 }
@@ -24,80 +29,26 @@ impl<'a, L: Layout> Cavlc<'a, L> {
     pub(crate) fn new(bits: Bits<'a>, _kind: SliceKind) -> Self {
         Self {
             bits,
+            near: Counts::default(),
+            place: None,
             layout: PhantomData,
         }
     }
-
-    /// `nC` of a luma 4x4 block at (`x`, `y`) of the picture's grid, the `blk`-th of
-    /// macroblock `at.mb` (9.2.1): the mean of the counts of the blocks left and above. A
-    /// neighbour inside the macroblock comes before the block (6.4.11.4), so its count is read
-    /// from the grid next to the block's without looking the block up.
-    fn luma_nc(&self, pic: &Current, at: Here, (x, y): (usize, usize), blk: u8) -> i32 {
-        let count = |i: Option<usize>| i.and_then(|i| pic.counts.get(i)).map(|&n| i32::from(n));
-        let near = |back: usize| count((y * pic.w4() + x).checked_sub(back));
-        let left = if x % 4 != 0 {
-            near(1)
-        } else {
-            count(pic.left_of::<L>(at, y % 4))
-        };
-        let above = if y % 4 != 0 {
-            near(pic.w4())
-        } else {
-            count(pic.above::<L>(at, x % 4))
-        };
-        let looked_up = |nx, ny| {
-            pic.block::<L>(nx, ny, at.mb, blk, at.slice)
-                .and_then(|(_, i)| pic.counts.get(i))
-                .map(|&n| i32::from(n))
-        };
-        let (xi, yi) = (x as isize, y as isize);
-        debug_assert_eq!(
-            (left, above),
-            (looked_up(xi - 1, yi), looked_up(xi, yi - 1)),
-            "a neighbour read from the grid and looked up"
-        );
-        mean(left, above)
-    }
-
-    /// `nC` of chroma 4x4 block `blk` of component `comp`: as [`Cavlc::luma_nc`], in the
-    /// component's grid.
-    fn chroma_nc(pic: &Current, at: Here, comp: u8, blk: u8) -> i32 {
-        let (col, row) = (usize::from(blk % 2), usize::from(blk / 2));
-        let (x, y) = (at.first.0 / 2 + col, at.first.1 / 2 + row);
-        let grid = pic.chroma_counts.get(usize::from(comp));
-        let count = |i: Option<usize>| Some(i32::from(*grid.and_then(|g| g.get(i?))?));
-        let w2 = pic.mbs_x * 2;
-        let near = |back: usize| count((y * w2 + x).checked_sub(back));
-        let left = if col != 0 {
-            near(1)
-        } else {
-            count(pic.chroma_left_of::<L>(at, row))
-        };
-        let above = if row != 0 {
-            near(w2)
-        } else {
-            count(pic.chroma_above::<L>(at, col))
-        };
-        let looked_up = |nx, ny| {
-            let (_, i) = pic.chroma_block::<L>(nx, ny, at.mb, at.slice)?;
-            grid.and_then(|g| g.get(i)).map(|&n| i32::from(n))
-        };
-        let (xi, yi) = (x as isize, y as isize);
-        debug_assert_eq!(
-            (left, above),
-            (looked_up(xi - 1, yi), looked_up(xi, yi - 1)),
-            "a chroma neighbour read from the grid and looked up"
-        );
-        mean(left, above)
-    }
 }
 
-/// `nC` from the counts of the blocks left and above, where there are any (9.2.1).
-fn mean(a: Option<i32>, b: Option<i32>) -> i32 {
-    match (a, b) {
-        (Some(a), Some(b)) => (a + b + 1) >> 1,
-        (Some(n), None) | (None, Some(n)) => n,
-        (None, None) => 0,
+/// A block that isn't there, among the counts around a macroblock: no count is as large.
+const ABSENT: u8 = 0x80;
+
+/// `nC` from the counts of the blocks left and above (9.2.1): their mean, rounded up, or the
+/// count of the one that is there, or 0.
+#[inline(always)]
+fn mean((left, above): (u8, u8)) -> i32 {
+    let (a, b) = (i32::from(left), i32::from(above));
+    match (left == ABSENT, above == ABSENT) {
+        (false, false) => (a + b + 1) >> 1,
+        (false, true) => a,
+        (true, false) => b,
+        (true, true) => 0,
     }
 }
 
@@ -173,24 +124,42 @@ impl<L: Layout> Entropy for Cavlc<'_, L> {
 
     fn residual(
         &mut self,
-        pic: &Current,
-        at: Here,
+        _: &Current,
+        _: Here,
         block: Block,
         out: Levels<'_, L::S>,
         max: usize,
     ) -> Result<u8, Corrupt> {
         let nc = match block {
-            Block::LumaDc => self.luma_nc(pic, at, at.block(0), 0),
-            Block::LumaAc(blk) | Block::Luma4x4(blk) => {
-                let xy = at.block(usize::from(blk));
-                debug_assert_eq!(xy, block_xy(pic.mbs_x, at.mb, usize::from(blk)));
-                self.luma_nc(pic, at, xy, blk)
-            }
+            Block::LumaDc => mean(self.near.luma_beside(0)),
+            Block::LumaAc(blk) | Block::Luma4x4(blk) => mean(self.near.luma_beside(blk)),
             Block::ChromaDc(_) => -1,
-            Block::ChromaAc(comp, blk) => Self::chroma_nc(pic, at, comp, blk),
+            Block::ChromaAc(comp, blk) => mean(self.near.chroma_beside(comp, blk)),
             Block::Luma8x8(_) => return Err(Corrupt),
         };
         super::residual_block_into(&mut self.bits, nc, max, out)
+    }
+
+    fn begin(&mut self, pic: &Current, at: Here, place: Place, (cbp, i16): (u8, bool)) {
+        // Blocks a macroblock doesn't code ask for none beside them: luma blocks are there
+        // with a bit of the pattern or Intra_16x16's DC, chroma AC blocks with pattern 2.
+        let which = (i16 || cbp & 15 != 0, cbp >> 4 == 2);
+        self.near = Counts::gather::<L>(pic, at, ABSENT, which);
+        self.place = Some(place);
+    }
+
+    fn counted(&mut self, _: &mut Current, _: Place, blk: usize, n: u8) {
+        self.near.set_luma(blk as u8, n);
+    }
+
+    fn chroma_counted(&mut self, _: &mut Current, _: Place, (comp, blk): (usize, usize), n: u8) {
+        self.near.set_chroma(comp as u8, blk as u8, n);
+    }
+
+    fn end(&mut self, pic: &mut Current) {
+        if let Some(place) = self.place.take() {
+            self.near.store(pic, place);
+        }
     }
 
     fn pcm(&mut self, samples: &mut [L::S; 384]) -> Result<(), Corrupt> {
