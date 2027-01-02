@@ -145,8 +145,9 @@ impl Analyst {
         // No level takes more than one bit and four times its size.
         let sizes: u32 = levels.iter().map(|l| u32::from(l.unsigned_abs())).sum();
         let few = levels.len() + 4 * sizes as usize <= PCM_BITS;
+        let light = light(levels.len(), sizes);
         if (few || most_bits(levels) <= PCM_BITS)
-            && (levels.len() < 128 || self.thrift > 0 || !dear(&coded.samples))
+            && (levels.len() < 128 || self.thrift > 0 || light || !dear(&coded.samples))
         {
             return coded;
         }
@@ -204,6 +205,16 @@ impl Coded {
     pub(crate) fn motion(&self) -> [[Motion; 4]; 2] {
         inter::motion(&self.mb.lists, &self.mb.mv)
     }
+}
+
+/// Whether `count` levels whose sizes add up to `sizes` take under half the bits of raw samples by
+/// [`level_bits`], told without counting them, which most macroblocks' do.
+///
+/// `level_bits` counts in halves of a bit: 8, and for each block no more than its places, 7 a
+/// level and 4 for each doubling of a level's size. A level's doublings are fewer than its size,
+/// so that is no more than 8, a half for each place and seven for each level's size.
+fn light(count: usize, sizes: u32) -> bool {
+    8 + count + 7 * (sizes as usize) < RAW_BITS as usize
 }
 
 /// `mv` minus its prediction.

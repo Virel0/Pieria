@@ -234,3 +234,38 @@ fn small_levels_of_inter_blocks_are_kept_but_at_the_coarsest_quantiser() {
         );
     }
 }
+
+#[test]
+fn levels_told_light_take_under_half_the_raw_bits() {
+    let mut s = 0x9E37_79B9u32;
+    let mut next = || {
+        s ^= s << 13;
+        s ^= s >> 17;
+        s ^= s << 5;
+        s
+    };
+    let (mut told, mut heavy) = (0, 0);
+    for round in 0..4000 {
+        // Blocks of 16 and a short one, few levels or many, small or large.
+        let count = 16 * (next() % 25) as usize + [0, 4, 8][(next() % 3) as usize];
+        let (one_in, most) = (
+            1 + next() % 8,
+            1 + (next() % [1, 2, 6, 40][round % 4]) as i16,
+        );
+        let levels: Vec<i16> = (0..count)
+            .map(|_| match next() % one_in {
+                0 => (next() % (2 * most as u32 + 1)) as i16 - most,
+                _ => 0,
+            })
+            .collect();
+        let sizes: u32 = levels.iter().map(|l| u32::from(l.unsigned_abs())).sum();
+        let bits = level_bits(&levels, 16);
+        if light(levels.len(), sizes) {
+            assert!(bits < RAW_BITS / 2, "{bits} bits of {levels:?}");
+            told += 1;
+        }
+        heavy += usize::from(bits >= RAW_BITS / 2);
+    }
+    // Both kinds came up, and the bound isn't so loose that it tells nothing.
+    assert!(told > 1000 && heavy > 100, "{told} {heavy}");
+}
