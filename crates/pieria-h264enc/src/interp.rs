@@ -1,7 +1,7 @@
 //! Inter prediction samples (ITU-T H.264, 8.4.2.2): luma at quarter samples, made from the
 //! samples at whole and half places around a block, and chroma at eighth samples.
 
-use std::cell::OnceCell;
+use std::cell::{Cell, RefCell};
 
 use crate::mb::Vector;
 use crate::pixels::mean_into;
@@ -45,7 +45,14 @@ pub(crate) struct Halves<'a> {
     start: (isize, isize),
     size: (usize, usize),
     /// By [`Half`].
-    planes: [OnceCell<Plane>; 3],
+    planes: [Lazy; 3],
+}
+
+/// A plane that is filled when it is first asked for, in its place: nothing of it is moved.
+#[derive(Default)]
+struct Lazy {
+    made: Cell<bool>,
+    plane: RefCell<Plane>,
 }
 
 /// The 6-tap filter's sum (8-241).
@@ -72,31 +79,30 @@ fn rounded<const W: usize, const BITS: u32>(sums: &[i32; W]) -> [u8; W] {
     sums.map(|v| ((v + (1 << (BITS - 1))) >> BITS).clamp(0, 255) as u8)
 }
 
-/// The first `columns` samples of `rows` lines of the plane `half` whose first sample is beside
-/// the picture's (`x`, `y`).
+/// Fills the first `columns` samples of `rows` lines of `out` with the plane `half` whose first
+/// sample is beside the picture's (`x`, `y`). The rest of `out` stays as it is.
 fn plane(
     window: &Window<'_>,
     half: Half,
     (x, y): (isize, isize),
     (columns, rows): (usize, usize),
-) -> Plane {
-    let mut out = [[0; SIDE]; SIDE];
+    out: &mut Plane,
+) {
     let mut lines = [&[0; 32]; TAKEN];
     // The lines found once and the end of what is taken worked out once: one comparison a line.
     let held = window.luma_lines(x - 2, y - 2, rows + 5);
     let held = held.and_then(|(held, at)| Some((held, at, at.checked_add(32)?)));
     let Some((held, at, end)) = held.filter(|_| rows + 5 <= TAKEN) else {
-        return plane_at_end(window, half, (x, y), (columns, rows));
+        return plane_at_end(window, half, (x, y), (columns, rows), out);
     };
     for (into, line) in lines.iter_mut().zip(held) {
         let Some(line) = line.get(at..end).and_then(<[u8]>::first_chunk) else {
-            return plane_at_end(window, half, (x, y), (columns, rows));
+            return plane_at_end(window, half, (x, y), (columns, rows), out);
         };
         *into = line;
     }
     let lines = lines.get(..rows + 5).unwrap_or_default();
-    simd::half(simd::level(), half, lines, columns, &mut out);
-    out
+    simd::half(simd::level(), half, lines, columns, out);
 }
 
 /// [`plane`] by the end of the lines, where they have no room for registers.
@@ -106,18 +112,17 @@ fn plane_at_end(
     half: Half,
     (x, y): (isize, isize),
     (columns, rows): (usize, usize),
-) -> Plane {
+    out: &mut Plane,
+) {
     let mut lines = [[0; 32]; TAKEN];
     for (into, line) in lines.iter_mut().zip(y - 2..).take(rows + 5) {
         for (into, s) in into.iter_mut().zip(window.luma_line(x - 2, line)) {
             *into = *s;
         }
     }
-    let mut out = [[0; SIDE]; SIDE];
     let lines = lines.each_ref();
     let lines = lines.get(..rows + 5).unwrap_or_default();
-    simd::half(simd::level(), half, lines, columns, &mut out);
-    out
+    simd::half(simd::level(), half, lines, columns, out);
 }
 
 /// Puts in `out` the prediction at a place `right` and `below` quarters of a sample from a whole
@@ -196,7 +201,11 @@ pub(crate) fn luma<const W: usize, const H: usize>(
         let at = (x + past as isize, y + under as isize);
         match half {
             None => whole(window, at, out),
-            Some(half) => block(&plane(window, half, at, (W, H)), (0, 0), out),
+            Some(half) => {
+                let mut made = [[0; SIDE]; SIDE];
+                plane(window, half, at, (W, H), &mut made);
+                block(&made, (0, 0), out);
+            }
         }
     };
     quarter((right, below), part, &mut out);
@@ -250,14 +259,24 @@ impl<'a> Halves<'a> {
                 return whole(self.window, at, out);
             };
             let [across, down, centre] = &self.planes;
-            let cell = match half {
+            let lazy = match half {
                 Half::Across => across,
                 Half::Down => down,
                 Half::Centre => centre,
             };
-            let (width, height) = self.size;
-            let make = || plane(self.window, half, (sx - 1, sy - 1), (width + 2, height + 2));
-            block(cell.get_or_init(make), (px + past, py + under), out);
+            if !lazy.made.get()
+                && let Ok(mut made) = lazy.plane.try_borrow_mut()
+            {
+                let (width, height) = self.size;
+                let size = (width + 2, height + 2);
+                plane(self.window, half, (sx - 1, sy - 1), size, &mut made);
+                lazy.made.set(true);
+            }
+            // Nothing holds a plane while another is asked for, so it is always there to read.
+            match lazy.plane.try_borrow() {
+                Ok(made) => block(&made, (px + past, py + under), out),
+                Err(_) => *out = [[0; W]; H],
+            }
         };
         quarter((dx & 3, dy & 3), part, out);
     }
