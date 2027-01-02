@@ -35,6 +35,10 @@ pub(crate) struct Weights {
     pub(crate) far: [i8; CLASSES],
     /// The mean of the four two lines above and below in the fields before and after, taken away.
     pub(crate) around: [i8; CLASSES],
+    /// The movement from which on a sample may be lighter or darker than the lines above and below and the
+    /// other field all are. Below it, going further only rings beside hard edges; what moves faster, as
+    /// running text does, needs it for its edges.
+    pub(crate) free: u8,
 }
 
 /// The class of a movement of `moved` steps of 8 bits.
@@ -51,6 +55,7 @@ pub(crate) const LUMA: Weights = Weights {
     median: [0, 0, 0, 10, 24, 28, 28, 26, 18, 10, 8, 6, 2, 2, 4, 0],
     far: [0, 0, 0, 0, 2, 2, 2, 2, 0, -4, -6, -8, -10, -12, -14, -16],
     around: [0, 4, 16, 20, 20, 16, 16, 20, 20, 16, 12, 12, 12, 8, 4, 0],
+    free: 36,
 };
 
 /// Chroma's weights.
@@ -61,4 +66,5 @@ pub(crate) const CHROMA: Weights = Weights {
     median: [0, 16, 20, 20, 20, 22, 24, 22, 18, 6, 2, 2, 0, 0, 0, 0],
     far: [0, 4, 6, 4, 2, 2, 2, 2, -2, -6, -6, -6, -6, -6, -6, -4],
     around: [0, 12, 20, 20, 20, 16, 12, 12, 8, 4, 4, 4, 0, 0, 0, 0],
+    free: 0,
 };

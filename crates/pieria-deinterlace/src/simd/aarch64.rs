@@ -1,15 +1,15 @@
 //! aarch64: NEON, checked for at run time.
 
 use std::arch::aarch64::{
-    int8x16_t, uint8x16_t, uint16x8_t, vabdq_u8, vaddlvq_u8, vaddq_u8, vbslq_u8, vcltq_u8,
-    vdupq_n_u8, vget_low_u8, vld1q_s8, vld1q_u8, vmaxq_u8, vmaxvq_u8, vminq_u8, vmlal_high_u8,
-    vmlal_u8, vmlsl_high_u8, vmlsl_u8, vmull_high_u8, vmull_u8, vorrq_u8, vqaddq_u8,
-    vqrshrun_high_n_s16, vqrshrun_n_s16, vqsubq_u8, vqtbl1q_u8, vreinterpretq_s16_u16,
-    vreinterpretq_u8_s8, vrhaddq_u8, vshrq_n_u8, vst1q_u8,
+    int8x16_t, uint8x16_t, uint16x8_t, vabdq_u8, vaddlvq_u8, vaddq_u8, vandq_u8, vbicq_u8,
+    vbslq_u8, vcgeq_u8, vcgtq_u8, vcltq_u8, vdupq_n_u8, vget_low_u8, vld1q_s8, vld1q_u8, vmaxq_u8,
+    vmaxvq_u8, vminq_u8, vmlal_high_u8, vmlal_u8, vmlsl_high_u8, vmlsl_u8, vmull_high_u8, vmull_u8,
+    vorrq_u8, vqaddq_u8, vqrshrun_high_n_s16, vqrshrun_n_s16, vqsubq_u8, vqtbl1q_u8,
+    vreinterpretq_s16_u16, vreinterpretq_u8_s8, vrhaddq_u8, vshrq_n_u8, vst1q_u8,
 };
 
 use super::{blocks, blocks_mut, spans};
-use crate::plain::{self, NOISE, Near, SLANTED, TILE, Tally};
+use crate::plain::{self, BESIDE, NOISE, Near, SLANTED, STANDS, TILE, Tally};
 use crate::weights::{CLASSES, Weights};
 
 /// Calls a function compiled for NEON.
@@ -32,9 +32,29 @@ pub(super) fn moved(apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u
     checked!(moved_with(apart, step, raw, out));
 }
 
+/// [`plain::spread`].
+pub(super) fn spread(line: &[u8], out: &mut [u8]) {
+    checked!(spread_with(line, out));
+}
+
+/// [`plain::stand`].
+pub(super) fn stand(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
+    checked!(stand_with(apart, woven, around, counts));
+}
+
+/// [`plain::hold`].
+pub(super) fn hold(counts: [&[u8]; 3], woven: [&[u8]; 2], moved: &mut [u8], lines: [&mut [u8]; 2]) {
+    checked!(hold_with(counts, woven, moved, lines));
+}
+
 /// [`plain::line`].
-pub(super) fn line(near: &Near<'_, u8>, by: (&[u8], &Weights), step: usize, out: &mut [u8]) {
-    checked!(line_with(near, by, step, out));
+pub(super) fn line(
+    near: &Near<'_, u8>,
+    by: (&[u8], &Weights),
+    step: usize,
+    (room, out): (&mut [u8], &mut [u8]),
+) {
+    checked!(line_with(near, by, step, (room, out)));
 }
 
 /// [`plain::tally`].
@@ -51,6 +71,14 @@ fn at(row: &[[u8; 16]], n: usize) -> uint8x16_t {
         Some(s) => unsafe { vld1q_u8(s.as_ptr()) },
         None => vdupq_n_u8(0),
     }
+}
+
+/// The samples of a block.
+#[inline]
+#[target_feature(enable = "neon")]
+fn load(samples: &[u8; 16]) -> uint8x16_t {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { vld1q_u8(samples.as_ptr()) }
 }
 
 /// Puts `samples` in `out`.
@@ -113,6 +141,116 @@ fn smooth_blocks(
     Some(())
 }
 
+#[target_feature(enable = "neon")]
+fn spread_with(line: &[u8], out: &mut [u8]) {
+    let wide = out.len();
+    let inner = wide.saturating_sub(2);
+    for (from, count) in spans(inner) {
+        let _ = spread_blocks(line, (from + 1, count), out);
+    }
+    let ends = if inner < 16 {
+        [0..wide, 0..0]
+    } else {
+        [0..1, wide - 1..wide]
+    };
+    for end in ends {
+        plain::spread(end, line, out);
+    }
+}
+
+/// [`plain::spread`] of `count` blocks from sample `from` on; none where a line is too short.
+#[inline]
+#[target_feature(enable = "neon")]
+fn spread_blocks(line: &[u8], (from, count): (usize, usize), out: &mut [u8]) -> Option<()> {
+    let left = blocks(line, from - 1, count)?;
+    let here = blocks(line, from, count)?;
+    let right = blocks(line, from + 1, count)?;
+    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
+        let sides = vmaxq_u8(at(left, n), at(right, n));
+        put(vmaxq_u8(sides, at(here, n)), out);
+    }
+    Some(())
+}
+
+#[target_feature(enable = "neon")]
+fn stand_with(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
+    let whole = counts.len() & !15;
+    let apart_rows = apart.map(|line| line.as_chunks::<16>().0);
+    let woven_rows = woven.map(|line| line.as_chunks::<16>().0);
+    let around_rows = around.map(|line| line.as_chunks::<16>().0);
+    for (n, counts) in counts.as_chunks_mut::<16>().0.iter_mut().enumerate() {
+        let [above, here, below] = apart_rows.map(|row| at(row, n));
+        let most = vmaxq_u8(vmaxq_u8(above, below), here);
+        let twice = vqaddq_u8(most, most);
+        let twice_twice = vqaddq_u8(twice, twice);
+        let [woven, around] =
+            [woven_rows, around_rows].map(|[a, b]| vrhaddq_u8(at(a, n), at(b, n)));
+        let out = vabdq_u8(woven, around);
+        let (stands, plainly) = (vcgtq_u8(out, most), vcgtq_u8(out, twice_twice));
+        let one = vdupq_n_u8(1);
+        let more = vaddq_u8(one, vandq_u8(plainly, one));
+        put(vandq_u8(vqaddq_u8(load(counts), more), stands), counts);
+    }
+    plain::stand(whole, apart, woven, around, counts);
+}
+
+#[target_feature(enable = "neon")]
+fn hold_with(
+    counts: [&[u8]; 3],
+    woven: [&[u8]; 2],
+    moved: &mut [u8],
+    [above, below]: [&mut [u8]; 2],
+) {
+    let wide = moved.len();
+    // A second time, over samples done already, it changes nothing more.
+    for span in spans(wide) {
+        let _ = hold_blocks(counts, woven, span, moved, [&mut *above, &mut *below]);
+    }
+    if wide < 16 {
+        plain::hold(0, counts, woven, moved, [above, below]);
+    }
+}
+
+/// [`plain::hold`] of `count` blocks from sample `from` on; none where a line is too short.
+#[inline]
+#[target_feature(enable = "neon")]
+fn hold_blocks(
+    [above_counts, counts, below_counts]: [&[u8]; 3],
+    [before, after]: [&[u8]; 2],
+    (from, count): (usize, usize),
+    moved: &mut [u8],
+    [above, below]: [&mut [u8]; 2],
+) -> Option<()> {
+    let row = |line| blocks(line, from, count);
+    let counts = [row(above_counts)?, row(counts)?, row(below_counts)?];
+    let (before, after) = (row(before)?, row(after)?);
+    let above = blocks_mut(above, from, count)?.iter_mut();
+    let lines = above.zip(blocks_mut(below, from, count)?);
+    let moved = blocks_mut(moved, from, count)?;
+    let (stands, beside) = (vdupq_n_u8(STANDS), vdupq_n_u8(BESIDE as u8));
+    for (n, ((above, below), moved)) in lines.zip(moved).enumerate() {
+        let [still_above, still, still_below] = counts.map(|row| vcgeq_u8(at(row, n), stands));
+        let any = vorrq_u8(vorrq_u8(still_above, still_below), still);
+        if vmaxvq_u8(any) == 0 {
+            continue;
+        }
+        put(vbicq_u8(load(moved), still), moved);
+        let (up, down) = (load(above), load(below));
+        let woven = vrhaddq_u8(at(before, n), at(after, n));
+        let (from_up, from_down) = (vabdq_u8(woven, up), vabdq_u8(woven, down));
+        // Taken away from the one that should be further, as twice the other may run over.
+        let clearly = |near, far| {
+            let left = vqsubq_u8(vqsubq_u8(far, near), near);
+            vcgeq_u8(left, beside)
+        };
+        let as_below = vandq_u8(still_above, clearly(from_down, from_up));
+        let as_above = vandq_u8(still_below, clearly(from_up, from_down));
+        put(vbslq_u8(as_below, down, up), above);
+        put(vbslq_u8(as_above, up, down), below);
+    }
+    Some(())
+}
+
 /// The sixteen numbers of a class each.
 #[inline]
 #[target_feature(enable = "neon")]
@@ -171,8 +309,45 @@ fn edge(
 /// What the far lines' weights are moved up by, so that none is below zero.
 const UP: i8 = 32;
 
+/// [`edge`] in `count` blocks from sample `from` on, but where nothing moves; none where a line is too
+/// short. By itself, as what the samples are made of besides fills the registers.
+#[inline]
+#[target_feature(enable = "neon")]
+fn edge_blocks(
+    [above, below]: [&[u8]; 2],
+    moved: &[u8],
+    step: usize,
+    (from, count): (usize, usize),
+    out: &mut [u8],
+) -> Option<()> {
+    let row = |line, from| blocks(line, from, count);
+    let around = |line| {
+        Some([
+            row(line, from - 2 * step)?,
+            row(line, from - step)?,
+            row(line, from)?,
+            row(line, from + step)?,
+            row(line, from + 2 * step)?,
+        ])
+    };
+    let (above, below) = (around(above)?, around(below)?);
+    let moved = row(moved, from)?;
+    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
+        if vmaxvq_u8(at(moved, n)) == 0 {
+            continue;
+        }
+        put(
+            edge(above.map(|row| at(row, n)), below.map(|row| at(row, n))),
+            out,
+        );
+    }
+    Some(())
+}
+
 /// A plane's weights, each the sixteen numbers of its classes.
 struct Tables {
+    /// The movement from which on nothing limits what is made.
+    free: uint8x16_t,
     kept: uint8x16_t,
     woven: uint8x16_t,
     edge: uint8x16_t,
@@ -187,9 +362,10 @@ fn line_with(
     near: &Near<'_, u8>,
     (moved, weights): (&[u8], &Weights),
     step: usize,
-    out: &mut [u8],
+    (edges, out): (&mut [u8], &mut [u8]),
 ) {
     let tables = Tables {
+        free: vdupq_n_u8(weights.free),
         kept: table(&weights.kept),
         woven: table(&weights.woven),
         edge: table(&weights.edge),
@@ -198,9 +374,14 @@ fn line_with(
         around: table(&weights.around),
     };
     let wide = out.len();
+    if wide < 16 {
+        plain::line(near, (moved, weights), step, out);
+        return;
+    }
+    let lines = [near.own[1], near.own[2]];
     let inner = wide.saturating_sub(4 * step);
     for (from, count) in spans(inner) {
-        let _ = line_blocks(near, (moved, &tables), step, (from + 2 * step, count), out);
+        let _ = edge_blocks(lines, moved, step, (from + 2 * step, count), edges);
     }
     let ends = if inner < 16 {
         [0..wide, 0..0]
@@ -208,7 +389,10 @@ fn line_with(
         [0..2 * step, wide - 2 * step..wide]
     };
     for end in ends {
-        plain::line(end, near, (moved, weights), step, out);
+        plain::edges(end, lines, step, edges);
+    }
+    for span in spans(wide) {
+        let _ = line_blocks(near, (moved, edges, &tables), span, out);
     }
 }
 
@@ -217,23 +401,14 @@ fn line_with(
 #[target_feature(enable = "neon")]
 fn line_blocks(
     near: &Near<'_, u8>,
-    (moved, tables): (&[u8], &Tables),
-    step: usize,
+    (moved, edges, tables): (&[u8], &[u8], &Tables),
     (from, count): (usize, usize),
     out: &mut [u8],
 ) -> Option<()> {
     let row = |line, from| blocks(line, from, count);
     let [far_up, up, down, far_down] = near.own;
     let (far_up, far_down) = (row(far_up, from)?, row(far_down, from)?);
-    let (up0, up1) = (row(up, from - 2 * step)?, row(up, from - step)?);
-    let (up2, up3, up4) = (
-        row(up, from)?,
-        row(up, from + step)?,
-        row(up, from + 2 * step)?,
-    );
-    let (down0, down1) = (row(down, from - 2 * step)?, row(down, from - step)?);
-    let (down2, down3) = (row(down, from)?, row(down, from + step)?);
-    let down4 = row(down, from + 2 * step)?;
+    let (up, down, edges) = (row(up, from)?, row(down, from)?, row(edges, from)?);
     let [before_up, before, before_down] = near.before;
     let (before_up, before) = (row(before_up, from)?, row(before, from)?);
     let [after_up, after, after_down] = near.after;
@@ -253,16 +428,9 @@ fn line_blocks(
         let more = vshrq_n_u8::<2>(vqsubq_u8(moved, eight));
         let class = vaddq_u8(vminq_u8(moved, eight), vminq_u8(more, vdupq_n_u8(7)));
         let by = |table| vqtbl1q_u8(table, class);
-        let above = [at(up0, n), at(up1, n), at(up2, n), at(up3, n), at(up4, n)];
-        let below = [
-            at(down0, n),
-            at(down1, n),
-            at(down2, n),
-            at(down3, n),
-            at(down4, n),
-        ];
-        let least = vminq_u8(above[2], below[2]);
-        let most = vmaxq_u8(above[2], below[2]);
+        let (above, below) = (at(up, n), at(down, n));
+        let least = vminq_u8(above, below);
+        let most = vmaxq_u8(above, below);
         let median = vminq_u8(vmaxq_u8(between, least), most);
         let outer = vrhaddq_u8(at(far_up, n), at(far_down, n));
         let others = vrhaddq_u8(
@@ -272,19 +440,21 @@ fn line_blocks(
         let (kept, woven) = (by(tables.kept), by(tables.woven));
         // In 16 bits that may run over on the way, but not at the end.
         let sums = [
-            vmull_u8(vget_low_u8(above[2]), vget_low_u8(kept)),
-            vmull_high_u8(above[2], kept),
+            vmull_u8(vget_low_u8(above), vget_low_u8(kept)),
+            vmull_high_u8(above, kept),
         ];
-        let sums = plus(sums, below[2], kept);
+        let sums = plus(sums, below, kept);
         let sums = plus(plus(sums, before, woven), after, woven);
-        let sums = plus(sums, edge(above, below), by(tables.edge));
+        let sums = plus(sums, at(edges, n), by(tables.edge));
         let sums = plus(plus(sums, median, by(tables.median)), outer, by(tables.far));
         let sums = less(sums, outer, vdupq_n_u8(UP as u8));
         let [low, high] = less(sums, others, by(tables.around)).map(|s| vreinterpretq_s16_u16(s));
-        put(
-            vqrshrun_high_n_s16::<6>(vqrshrun_n_s16::<6>(low), high),
-            out,
+        let made = vqrshrun_high_n_s16::<6>(vqrshrun_n_s16::<6>(low), high);
+        let limited = vminq_u8(
+            vmaxq_u8(made, vminq_u8(least, between)),
+            vmaxq_u8(most, between),
         );
+        put(vbslq_u8(vcltq_u8(moved, tables.free), limited, made), out);
     }
     Some(())
 }

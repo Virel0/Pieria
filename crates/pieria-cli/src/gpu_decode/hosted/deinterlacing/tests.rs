@@ -17,6 +17,14 @@ fn picture(n: usize) -> Vec<u8> {
     luma.chain(std::iter::repeat_n(128, w * h / 2)).collect()
 }
 
+/// The samples of a frame handed on.
+fn data<'a>(frame: &Frame<'a>, samples: &'a Samples<'_>) -> &'a [u8] {
+    match samples {
+        Samples::Decoded(_) => frame.data,
+        Samples::Made(made) => made,
+    }
+}
+
 /// What is handed on of pictures with these first fields, each of 40 ms, in segments that start at
 /// `starts` in milliseconds; the first is picture `from`.
 fn run(firsts: &[Option<First>], starts: &[i64], from: usize) -> Vec<(u64, Vec<u8>)> {
@@ -36,8 +44,8 @@ fn handed_on(
     let mut stage = Deinterlacing::new(Rc::clone(&fields), starts, &Limits::default());
     stage.set_times(Box::new(|tag| Some(tag? as i64 * 40_000_000)));
     let mut got = Vec::new();
-    let mut to = |frame: &Frame<'_>, _: Option<&Held<'_>>| {
-        got.push((frame.tag.unwrap(), frame.data.to_vec()));
+    let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+        got.push((frame.tag.unwrap(), data(frame, &samples).to_vec()));
         Ok(())
     };
     for (n, (first, data)) in pictures.iter().enumerate().skip(from) {
@@ -120,8 +128,8 @@ fn a_change_of_size_starts_anew() {
     let fields: Fields = Rc::new(Cell::new(Some(First::Top)));
     let mut stage = Deinterlacing::new(fields, vec![0], &Limits::default());
     let mut sizes = Vec::new();
-    let mut to = |frame: &Frame<'_>, _: Option<&Held<'_>>| {
-        sizes.push((frame.size, frame.data.len()));
+    let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+        sizes.push((frame.size, data(frame, &samples).len()));
         Ok(())
     };
     for size in [[16, 16], [16, 16], [32, 16], [16, 16]] {
@@ -187,5 +195,62 @@ fn what_stands_still_keeps_all_its_lines_before_long() {
                 .iter()
                 .all(|(_, got)| *got == still)
         );
+    }
+}
+
+/// Interlaced picture `n` of a gentler slope with a logo over it: strokes of a line each, `light` and still.
+fn with_logo(n: usize, light: u8) -> Vec<u8> {
+    let [w, h] = SIZE.map(|side| side as usize);
+    let at = |x: usize, y: usize| (x + 3 * (2 * n + y % 2) + 40) as u8;
+    let luma = (0..h).flat_map(|y| (0..w).map(move |x| at(x, y)));
+    let chroma = std::iter::repeat_n(128, w * h / 2);
+    let mut samples: Vec<u8> = luma.chain(chroma).collect();
+    for y in [9, 12, 15, 18] {
+        samples[y * w + 10..][..20].fill(light);
+    }
+    samples
+}
+
+/// How far the logo in `got` is from what it is, at its worst.
+fn off(got: &[u8]) -> u8 {
+    let w = SIZE[0] as usize;
+    let lines = [9, 12, 15, 18].map(|y| &got[y * w + 10..][..20]);
+    lines
+        .iter()
+        .flat_map(|line| line.iter())
+        .map(|s| 235 - s)
+        .max()
+        .unwrap()
+}
+
+#[test]
+fn a_logo_is_kept_once_it_has_stood_still_and_told_anew_in_each_segment() {
+    let top = Some(First::Top);
+    let mut pictures: Vec<_> = (0..12).map(|n| (top, with_logo(n, 235))).collect();
+    let start = 6;
+    // A picture that is whole may start a segment too.
+    for (first, left) in [(top, 0..3), (None, 1..3)] {
+        pictures[start].0 = first;
+        let starts = [0, 40 * start as i64];
+        let whole = handed_on(&pictures, &starts, 0);
+        let off: Vec<u8> = whole.iter().map(|(_, got)| off(got)).collect();
+        assert!(off[0] > 60 && off[start + left.start] > 60, "{off:?}");
+        let mut later = off[3..start].iter().chain(&off[start + left.end..]);
+        assert!(later.all(|&off| off == 0), "{off:?}");
+        assert!(handed_on(&pictures, &starts, start) == whole[start..]);
+    }
+}
+
+#[test]
+fn a_repeat_says_nothing_of_what_stands_still() {
+    let faint = |of: &[usize]| -> Vec<_> {
+        let pictures = of.iter().map(|&n| (Some(First::Top), with_logo(n, 90)));
+        pictures.collect()
+    };
+    let of = [0, 1, 1, 1, 2, 3];
+    let got = handed_on(&faint(&of), &[0], 0);
+    let want = handed_on(&faint(&[0, 1, 2, 3]), &[0], 0);
+    for ((_, got), of) in got.iter().zip(of) {
+        assert!(*got == want[of].1, "{of}");
     }
 }

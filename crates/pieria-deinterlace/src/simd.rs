@@ -101,16 +101,40 @@ pub(crate) trait Lines: Sample {
         plain::differ(0, a, b, out);
     }
 
-    /// [`plain::line`] of a whole line.
+    /// [`plain::stand`] of a whole line.
+    fn stand(
+        at: Level,
+        apart: [&[u8]; 3],
+        woven: [&[Self]; 2],
+        around: [&[Self]; 2],
+        counts: &mut [u8],
+    ) {
+        let _ = at;
+        plain::stand(0, apart, woven, around, counts);
+    }
+
+    /// [`plain::hold`] of a whole line.
+    fn hold(
+        at: Level,
+        counts: [&[u8]; 3],
+        woven: [&[Self]; 2],
+        moved: &mut [u8],
+        lines: [&mut [Self]; 2],
+    ) {
+        let _ = at;
+        plain::hold(0, counts, woven, moved, lines);
+    }
+
+    /// [`plain::line`] of a whole line, `room` being room for one.
     fn line(
         at: Level,
         near: &Near<'_, Self>,
         by: (&[u8], &Weights),
         step: usize,
-        out: &mut [Self],
+        (room, out): (&mut [u8], &mut [Self]),
     ) {
-        let _ = at;
-        plain::line(0..out.len(), near, by, step, out);
+        let _ = (at, room);
+        plain::line(near, by, step, out);
     }
 
     /// [`plain::tally`] of a whole line.
@@ -131,11 +155,45 @@ impl Lines for u8 {
         }
     }
 
-    fn line(at: Level, near: &Near<'_, u8>, by: (&[u8], &Weights), step: usize, out: &mut [u8]) {
+    fn stand(
+        at: Level,
+        apart: [&[u8]; 3],
+        woven: [&[u8]; 2],
+        around: [&[u8]; 2],
+        counts: &mut [u8],
+    ) {
         match at.0 {
-            Kind::Scalar => plain::line(0..out.len(), near, by, step, out),
+            Kind::Scalar => plain::stand(0, apart, woven, around, counts),
             #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
-            Kind::Vector => vector::line(near, by, step, out),
+            Kind::Vector => vector::stand(apart, woven, around, counts),
+        }
+    }
+
+    fn hold(
+        at: Level,
+        counts: [&[u8]; 3],
+        woven: [&[u8]; 2],
+        moved: &mut [u8],
+        lines: [&mut [u8]; 2],
+    ) {
+        match at.0 {
+            Kind::Scalar => plain::hold(0, counts, woven, moved, lines),
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            Kind::Vector => vector::hold(counts, woven, moved, lines),
+        }
+    }
+
+    fn line(
+        at: Level,
+        near: &Near<'_, u8>,
+        by: (&[u8], &Weights),
+        step: usize,
+        (room, out): (&mut [u8], &mut [u8]),
+    ) {
+        match at.0 {
+            Kind::Scalar => plain::line(near, by, step, out),
+            #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+            Kind::Vector => vector::line(near, by, step, (room, out)),
         }
     }
 
@@ -157,5 +215,14 @@ pub(crate) fn moved(at: Level, apart: [&[u8]; 5], step: usize, raw: &mut [u8], o
         }
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::moved(apart, step, raw, out),
+    }
+}
+
+/// [`plain::spread`] of a whole line.
+pub(crate) fn spread(at: Level, line: &[u8], out: &mut [u8]) {
+    match at.0 {
+        Kind::Scalar => plain::spread(0..out.len(), line, out),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::spread(line, out),
     }
 }

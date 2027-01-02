@@ -24,8 +24,8 @@ use super::cpu::held::{Held, HeldSink};
 use super::decoder::Decoder;
 use super::run::{Backend, Stopped};
 use super::{Sink, failure, no_gpu};
-use deinterlacing::Deinterlacing;
 pub(crate) use deinterlacing::Times;
+use deinterlacing::{Deinterlacing, Samples};
 use driver::{Driver, Lend};
 use scaling::Scaling;
 
@@ -307,12 +307,12 @@ impl<'g> Hosted<'g> {
         let mut stopped = None;
         let mut processed = |frame: &Frame<'_>, held: Option<&Held<'_>>| {
             let name = name.as_deref().unwrap_or_default();
-            let mut to = |frame: &Frame<'_>, held: Option<&Held<'_>>| {
-                host.picture((frame, held), (name, depth), sink)
+            let mut to = |frame: &Frame<'_>, samples: Samples<'_>| {
+                host.given((frame, samples), (name, depth), sink)
             };
             let handed = match deinterlacing.as_mut() {
                 Some(deinterlacing) => deinterlacing.picture((frame, held), &mut to),
-                None => to(frame, held),
+                None => to(frame, Samples::Decoded(held)),
             };
             handed.map_err(|s| {
                 stopped = Some(s);

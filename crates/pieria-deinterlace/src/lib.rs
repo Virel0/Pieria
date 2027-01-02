@@ -23,6 +23,7 @@ mod repeats;
 mod share;
 #[allow(unsafe_code)]
 mod simd;
+mod standing;
 #[cfg(feature = "twins")]
 #[doc(hidden)]
 pub mod twins;
@@ -33,6 +34,7 @@ use pieria_core::{Error, Limits, Threads};
 use film::Belongs;
 use plain::Tally;
 use simd::{Level, Lines};
+use standing::{Held, Place, Standing};
 use weights::{CHROMA, LUMA, Weights};
 
 /// The field of an interlaced picture that was taken, and is shown, first.
@@ -87,6 +89,8 @@ impl<T> Near<T> {
 pub struct Deinterlacer {
     level: Level,
     limits: Limits,
+    /// What the last picture was of, unless the next one starts anew.
+    of: Option<(Shape, First)>,
     /// What each thread writes to on the way, as many as pictures are shared among.
     hands: Vec<Hand>,
     tallies: Vec<Tally>,
@@ -97,8 +101,12 @@ pub struct Deinterlacer {
 struct Hand {
     /// How far apart the two pictures are on the five lines around the one made.
     apart: [Vec<u8>; 5],
+    /// The same of the most beside each sample.
+    spread: [Vec<u8>; 5],
     /// Movement, on its way and done.
     moved: [Vec<u8>; 2],
+    /// What has stood still in its share of the luma so far.
+    standing: Standing,
 }
 
 /// The luma samples worth a thread: far more work than starting one.
@@ -145,13 +153,20 @@ impl Deinterlacer {
         Self {
             level,
             limits: *limits,
+            of: None,
             hands: vec![Hand::default(); threads.get()],
             tallies: Vec::new(),
         }
     }
 
+    /// Has the next picture be made as by a new deinterlacer, which hasn't seen those so far.
+    pub fn restart(&mut self) {
+        self.of = None;
+    }
+
     /// Puts the interlaced picture `now` of `shape` in `out` as a whole one, of the moment of its
-    /// field `first`. Gives false, `out` left as it was, where `now` is whole as it is.
+    /// field `first`. What stands still is told by the pictures given before this one too, back to the
+    /// last [`Deinterlacer::restart`], picture not given the one before it, or change of shape or field. Gives false, `out` left as it was, where `now` is whole as it is.
     pub fn picture(
         &mut self,
         shape: Shape,
@@ -162,6 +177,11 @@ impl Deinterlacer {
         let bytes = self.limits.allocation(shape.bytes(), 0)?;
         if now.len() != bytes || near.get().is_some_and(|near| near.len() != bytes) {
             return Err(Error::Invalid { at: 0, what: SIZE });
+        }
+        let goes_on = matches!(near, Near::Before(_)) && self.of == Some((shape, first));
+        self.of = Some((shape, first));
+        if !goes_on {
+            self.hands.iter_mut().for_each(|h| h.standing.restart());
         }
         match shape.depth {
             8 => {
@@ -178,6 +198,21 @@ impl Deinterlacer {
                 what: "deinterlacing at other than 8 or 10 bits",
             }),
         }
+    }
+
+    /// The same for a picture that only repeats the last one made, from the one `before` both: as that one
+    /// was made, since a repeat says nothing of what stands still.
+    pub fn again(
+        &mut self,
+        shape: Shape,
+        now: (&[u8], First),
+        before: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<bool, Error> {
+        self.pause(true);
+        let made = self.picture(shape, now, Near::Before(before), out);
+        self.pause(false);
+        made
     }
 
     /// Whether the pictures `a` and `b` of `shape` show the same but for what coding them left, and, given
@@ -203,6 +238,12 @@ impl Deinterlacer {
         }
         let least = apart * repeats::NEARER;
         Ok(other.is_none_or(|other| repeats::apart(self.level, shape, [b, other], least) > least))
+    }
+
+    fn pause(&mut self, paused: bool) {
+        for hand in &mut self.hands {
+            hand.standing.paused = paused;
+        }
     }
 
     /// Does `job` into `out`, seen as samples by `samples`; `now` is the picture's bytes.
@@ -249,7 +290,8 @@ impl Deinterlacer {
                 let Some((own, from, weights, step)) = part else {
                     continue;
                 };
-                let lines = own.chunks_exact_mut(now.wide.max(1)).enumerate();
+                let (high, wide) = (own.len() / now.wide.max(1), now.wide);
+                let lines = own.chunks_exact_mut(wide.max(1)).enumerate();
                 let lines = lines.map(|(y, line)| (from + y, line));
                 // The field's own lines as they are, while they are at hand, and the missing ones.
                 let lines = lines.filter_map(|(y, line)| {
@@ -267,7 +309,7 @@ impl Deinterlacer {
                     (Belongs::Before, Near::Before(before)) => {
                         lines.for_each(|(y, line)| line.copy_from_slice(before.line(y as isize)));
                     }
-                    _ => hand.lines(*level, (now, near), (weights, step), lines),
+                    _ => hand.lines(*level, (now, near), (weights, step), (from, high), lines),
                 }
             }
         })?;
@@ -280,51 +322,77 @@ impl Deinterlacer {
 type Share<'a, S> = (usize, &'a mut Hand, (&'a mut [S], Option<&'a mut [S]>));
 
 impl Hand {
-    /// Makes `lines` of a plane, each given with its place, the one two lines on from the last.
+    /// Makes `lines` of a plane, each given with its place, the one two lines on from the last. They are of
+    /// a share that starts at line `from` and is `high` lines.
     fn lines<'o, S: Lines + 'o>(
         &mut self,
         level: Level,
         (now, near): (Mirrored<'_, S>, Near<Mirrored<'_, S>>),
         (weights, step): (&Weights, usize),
+        (from, high): (usize, usize),
         lines: impl Iterator<Item = (usize, &'o mut [S])>,
     ) {
         let Self {
             apart,
+            spread,
             moved: [raw, moved],
+            standing,
         } = self;
-        for room in apart.iter_mut().chain([&mut *raw]) {
+        for room in apart.iter_mut().chain(&mut *spread).chain([&mut *raw]) {
             room.clear();
             room.resize(now.wide, 0);
         }
         // By itself, a picture says nothing of movement, so all of it is taken to move.
         moved.clear();
         moved.resize(now.wide, u8::MAX);
+        // Luma alone: a logo's detail is there, and chroma's lines are few.
+        let mut held = (step == 1 && near.get().is_some()).then(|| {
+            standing.room(high, now.wide);
+            Held::new(now.wide)
+        });
+        // The first picture's other field is as far from its moment as one before it would be.
+        let before = match near {
+            Near::Before(before) => before,
+            Near::After(_) | Near::Alone => now,
+        };
         let mut next = None;
         for (y, out) in lines {
             let y = y as isize;
+            let place = Place {
+                y,
+                from: from as isize,
+                first: next.is_none(),
+            };
             if let Some(other) = near.get() {
                 // All but the last two lines around were around the line before this one too.
-                let from = next.unwrap_or(y - 2);
-                let new = (y + 3 - from) as usize;
+                let start = next.unwrap_or(y - 2);
+                let new = (y + 3 - start) as usize;
                 apart.rotate_left(new);
-                for (room, y) in apart.iter_mut().skip(5 - new).zip(from..) {
+                for (room, y) in apart.iter_mut().skip(5 - new).zip(start..) {
                     S::differ(level, now.line(y), other.line(y), room);
                 }
                 next = Some(y + 3);
+                if held.is_some() {
+                    spread.rotate_left(new);
+                    for (room, line) in spread.iter_mut().zip(&*apart).skip(5 - new) {
+                        simd::spread(level, line, room);
+                    }
+                    let spread = spread.each_ref().map(Vec::as_slice);
+                    standing.count(level, place, [now, before], spread);
+                }
                 let apart = apart.each_ref().map(Vec::as_slice);
                 simd::moved(level, apart, step, raw, moved);
             }
-            // The first picture's other field is as far from its moment as one before it would be.
-            let before = match near {
-                Near::Before(before) => before,
-                Near::After(_) | Near::Alone => now,
-            };
             let near = plain::Near {
                 own: [y - 3, y - 1, y + 1, y + 3].map(|y| now.line(y)),
                 before: [y - 2, y, y + 2].map(|y| before.line(y)),
                 after: [y - 2, y, y + 2].map(|y| now.line(y)),
             };
-            S::line(level, &near, (moved, weights), step, out);
+            let near = match &mut held {
+                Some(held) => standing.hold(level, place, &near, (moved, held)),
+                None => near,
+            };
+            S::line(level, &near, (moved, weights), step, (raw, out));
         }
     }
 }

@@ -1,5 +1,7 @@
 use super::*;
 
+mod standing;
+
 /// The luma of a moment `t` fields in, at each place.
 type Scene<'a> = dyn Fn(usize, usize, usize) -> u8 + 'a;
 
