@@ -633,3 +633,35 @@ fn a_coding_that_says_what_bt2020_does_gives_its_pictures() {
         assert!(scaler.code(&coding).is_err(), "{colour:?}");
     }
 }
+
+/// At ratios like 3 to 2 every four samples across are the ones before them some places on, and the kernel
+/// for that is taken, which [`vector_code_gives_its_twins_pictures`] holds to its twin.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn fours_that_differ_in_place_alone_are_told() {
+    let one = f64::from(plain::ONE);
+    for (input, output, apart) in [
+        (1920, 1280, Some(6)),
+        (96, 64, Some(6)),
+        (1920, 960, Some(8)),
+        (1920, 854, None),
+        (1440, 1280, None),
+    ] {
+        for grid in [Grid::LUMA, Grid::chroma(0.0), Grid::chroma(0.5)] {
+            let every = grid.every as usize;
+            let along = Along {
+                source: input / every,
+                count: output / every,
+                ratio: input as f64 / output as f64,
+                from: grid,
+                to: grid,
+            };
+            let taps = Taps::across(&along, Filter::Bicubic, one);
+            assert_eq!(
+                taps.alike().map(|(_, apart)| apart),
+                apart,
+                "{input} {output}"
+            );
+        }
+    }
+}

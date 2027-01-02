@@ -72,7 +72,7 @@ impl<'p> Made<'p> {
 impl<'p> Making<'p> for Made<'p> {
     fn lent(&self, plane: usize, y: usize) -> Option<&'p [u8]> {
         assert!(plane > 0 || self.reach.contains(&y));
-        (y % 2 == 0).then(|| self.row(plane, y))
+        y.is_multiple_of(2).then(|| self.row(plane, y))
     }
 
     fn make(&mut self, plane: usize, y: usize, out: &mut [u8]) {

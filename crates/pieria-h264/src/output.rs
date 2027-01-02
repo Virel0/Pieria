@@ -81,7 +81,7 @@ impl RetainedFields {
             let line = top / part + line;
             let (picture, line) = match (self.together, &self.fields) {
                 (true, [both, _]) => (both, line),
-                (_, [top, _]) if line % 2 == 0 => (top, line / 2),
+                (_, [top, _]) if line.is_multiple_of(2) => (top, line / 2),
                 (_, [_, bottom]) => (bottom, line / 2),
             };
             let planes = picture.whole_planes::<u8>().unwrap_or_default();
