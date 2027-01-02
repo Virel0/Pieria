@@ -1,7 +1,7 @@
 //! Scales any bytes as a picture with `pieria-scale`, at sizes, a depth, a range, chroma places,
 //! a filter and a change of colours the first bytes choose, some of them refused: nothing panics,
 //! a picture comes out whole, the vector code gives its twins' bytes, as does every count of
-//! threads and the picture read a row at a time, and where colours are kept samples here and there
+//! threads and the picture read a row at a time, some of its rows made as they are asked for, and where colours are kept samples here and there
 //! are as near as integers allow to the filters' sums in 64-bit floats, put out with 8 bits and
 //! with 10. The bytes are turned as a plane too, by each quarter and mirrored: every sample comes
 //! where a turn worked out a sample at a time puts it, and the turn that undoes it gives them back.
@@ -10,7 +10,7 @@
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::{Limits, Threads};
-use pieria_scale::{Colour, Filter, Matrix, Rows, Scaler, Settings, Transfer, Turn, twins};
+use pieria_scale::{Colour, Filter, Making, Matrix, Rows, Scaler, Settings, Transfer, Turn, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, to_w, to_h, form, sited], bytes)) = data.split_first_chunk::<6>() else {
@@ -100,6 +100,14 @@ fuzz_target!(|data: &[u8]| {
     assert!(shared == out, "{settings:?} in {hands}");
     if scaler.set_planes(true) {
         assert!(scaler.rows(&by_row, &mut shared).is_ok());
+        assert!(shared == apart(output, &out), "{settings:?} in {hands}");
+    }
+    // And so it is where only some of its rows are there.
+    if let Some(parts) = scaler.parts() {
+        let luma = settings.input[1] as usize;
+        assert!(parts.iter().all(|part| part.end <= luma));
+        let parts = parts.iter().map(|_| Made(Lent(&by_row, &lent), sited));
+        assert!(scaler.made(parts.collect(), &mut shared).is_ok());
         assert!(shared == apart(output, &out), "{settings:?} in {hands}");
     }
     let deep = deep(&settings, &picture);
@@ -224,6 +232,12 @@ impl Rows for Lent<'_> {
     }
 
     fn line(&self, plane: usize, y: usize) -> Option<&[u8]> {
+        self.there(plane, y)
+    }
+}
+
+impl<'a> Lent<'a> {
+    fn there(&self, plane: usize, y: usize) -> Option<&'a [u8]> {
         let [w, h] = self.0.0.input.map(|side| side as usize);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let (start, wide) = match plane {
@@ -231,6 +245,20 @@ impl Rows for Lent<'_> {
             _ => (w * h + (plane - 1) * cw * ch, cw),
         };
         self.1.get(start + y * wide..)?.get(..wide)
+    }
+}
+
+/// The same of which some rows are lent and the others made.
+struct Made<'a>(Lent<'a>, u8);
+
+impl<'a> Making<'a> for Made<'a> {
+    fn lent(&self, plane: usize, y: usize) -> Option<&'a [u8]> {
+        let lent = self.1 >> (y % 8) & 1 == 0;
+        lent.then(|| self.0.there(plane, y)).flatten()
+    }
+
+    fn make(&mut self, plane: usize, y: usize, out: &mut [u8]) {
+        out.copy_from_slice(self.0.there(plane, y).unwrap());
     }
 }
 

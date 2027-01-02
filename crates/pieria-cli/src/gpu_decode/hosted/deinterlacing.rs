@@ -8,11 +8,11 @@
 //! run from the first segment does.
 
 use pieria_core::Limits;
-use pieria_deinterlace::{Deinterlacer, First, Near, Shape};
+use pieria_deinterlace::{Deinterlacer, First, Lying, Making, Near, Shape};
 use pieria_gpu::decode::{DecodeError, Frame};
 
 use super::super::cpu::fields::Fields;
-use super::super::cpu::held::Held;
+use super::super::cpu::held::{self, Held};
 use super::super::decoder::Decoder;
 use super::super::run::Stopped;
 use super::super::{NO_GPU_DEINTERLACES, Sink, failure};
@@ -24,6 +24,8 @@ pub(super) enum Samples<'a> {
     Decoded(Option<&'a Held<'a>>),
     /// In a buffer that may be taken, with another left in its place. The frame has none.
     Made(&'a mut Vec<u8>),
+    /// Still to be made where they're read, for a frame that has none.
+    Making(Box<Making<'a, 'a>>),
 }
 
 /// Where the pictures go.
@@ -65,15 +67,37 @@ const REPEATS: usize = 3;
 struct Kept {
     shape: Shape,
     segment: usize,
-    data: Vec<u8>,
+    data: Data,
     order: i32,
     tag: Option<u64>,
+}
+
+/// Where its samples are.
+enum Data {
+    /// Where its decoder had them.
+    Kept(held::Kept),
+    /// In a copy, as NV12 or P010.
+    Copied(Vec<u8>),
+}
+
+impl Data {
+    /// The buffer, if it's a copy.
+    fn room(self) -> Option<Vec<u8>> {
+        match self {
+            Self::Kept(_) => None,
+            Self::Copied(room) => Some(room),
+        }
+    }
 }
 
 impl Kept {
     /// Whether the picture `next` is of the same shape and segment.
     fn beside(&self, next: &Self) -> bool {
-        (self.shape, self.segment) == (next.shape, next.segment)
+        let same = matches!(
+            (&self.data, &next.data),
+            (Data::Kept(_), Data::Kept(_)) | (Data::Copied(_), Data::Copied(_))
+        );
+        same && (self.shape, self.segment) == (next.shape, next.segment)
     }
 
     fn frame<'a>(&self, data: &'a [u8]) -> Frame<'a> {
@@ -82,6 +106,22 @@ impl Kept {
             data,
             order: self.order,
             tag: self.tag,
+        }
+    }
+
+    /// Its samples in its decoder's picture.
+    fn lying(&self) -> Option<Lying<'_>> {
+        match &self.data {
+            Data::Kept(kept) => Some(kept.lying(self.shape.size)),
+            Data::Copied(_) => None,
+        }
+    }
+
+    /// Its samples in the copy of it; none where there isn't one.
+    fn copied(&self) -> &[u8] {
+        match &self.data {
+            Data::Kept(_) => &[],
+            Data::Copied(data) => data,
         }
     }
 }
@@ -127,23 +167,30 @@ impl Deinterlacing {
     ) -> Result<(), Stopped> {
         let first = self.fields.get();
         let depth = held.map_or_else(|| depth_of(frame), Held::depth);
-        let mut now = Kept {
+        let data = match held.and_then(Held::keep) {
+            Some(kept) => Data::Kept(kept),
+            None => {
+                let mut room = self.spare.pop().unwrap_or_default();
+                match held {
+                    Some(held) => held.pack(&mut room),
+                    None => {
+                        room.clear();
+                        room.extend_from_slice(frame.data);
+                    }
+                }
+                Data::Copied(room)
+            }
+        };
+        let now = Kept {
             shape: Shape {
                 size: frame.size,
                 depth,
             },
             segment: self.segment(frame.tag),
-            data: self.spare.pop().unwrap_or_default(),
+            data,
             order: frame.order,
             tag: frame.tag,
         };
-        match held {
-            Some(held) => held.pack(&mut now.data),
-            None => {
-                now.data.clear();
-                now.data.extend_from_slice(frame.data);
-            }
-        }
         if let Some((last, _)) = self.waiting.last() {
             let follows = last.beside(&now);
             if let Some(first) = first
@@ -177,7 +224,7 @@ impl Deinterlacing {
         match (first, &near) {
             (None, _) => to(frame, Samples::Decoded(held))?,
             (Some(first), Some(near)) => {
-                self.make((&now, repeats), first, Near::Before(&near.data), to)?;
+                self.make((&now, repeats), first, Near::Before(near), to)?;
             }
             (Some(first), None) => {
                 self.waiting.push((now, first));
@@ -190,7 +237,7 @@ impl Deinterlacing {
         };
         self.repeated = if repeats { self.repeated + 1 } else { 0 };
         self.older = near;
-        self.spare.extend(gone.map(|gone| gone.data));
+        self.spare.extend(gone.and_then(|gone| gone.data.room()));
         Ok(())
     }
 
@@ -203,16 +250,25 @@ impl Deinterlacing {
 
     /// Whether `a` and `b` show the same, and much more so than `b` and `other`.
     fn alike(&self, [a, b]: [&Kept; 2], other: Option<&Kept>) -> Result<bool, Stopped> {
-        let other = other.map(|other| other.data.as_slice());
-        let alike = self.deinterlacer.alike(a.shape, [&a.data, &b.data], other);
+        let alike = match (a.lying(), b.lying()) {
+            (Some(a), Some(b)) => {
+                let other = other.and_then(Kept::lying);
+                self.deinterlacer.alike_lying([&a, &b], other.as_ref())
+            }
+            _ => {
+                let pair = [a.copied(), b.copied()];
+                self.deinterlacer
+                    .alike(a.shape, pair, other.map(Kept::copied))
+            }
+        };
         Ok(alike.map_err(crate::failure)?)
     }
 
     /// Lets go of the pictures before.
     fn forget(&mut self) {
         let gone = [self.before.take(), self.older.take()];
-        self.spare
-            .extend(gone.into_iter().flatten().map(|gone| gone.data));
+        let gone = gone.into_iter().flatten();
+        self.spare.extend(gone.filter_map(|gone| gone.data.room()));
         self.repeated = 0;
         self.deinterlacer.restart();
     }
@@ -232,19 +288,15 @@ impl Deinterlacing {
                 (Some((before, _)), _) => Some(Near::Before(before)),
                 (None, after) => after.map(Near::After),
             };
-            let near = match near {
-                Some(Near::Before(near)) => Near::Before(near.data.as_slice()),
-                Some(Near::After(near)) => Near::After(near.data.as_slice()),
-                Some(Near::Alone) | None => Near::Alone,
-            };
-            self.make((picture, false), *first, near, to)?;
+            self.make((picture, false), *first, near.unwrap_or(Near::Alone), to)?;
         }
         self.before = waiting.pop().map(|(last, _)| last);
         // Where they repeat one another, the one after them is compared with none before.
         let older = waiting.pop().filter(|_| !repeats).map(|(older, _)| older);
         self.older = older;
+        let gone = waiting.into_iter();
         self.spare
-            .extend(waiting.into_iter().map(|(gone, _)| gone.data));
+            .extend(gone.filter_map(|(gone, _)| gone.data.room()));
         Ok(())
     }
 
@@ -254,20 +306,46 @@ impl Deinterlacing {
         &mut self,
         (picture, repeats): (&Kept, bool),
         first: First,
-        near: Near<&[u8]>,
+        near: Near<&Kept>,
         to: &mut To<'_>,
     ) -> Result<(), Stopped> {
-        let given = (picture.data.as_slice(), first);
+        if let Data::Kept(kept) = &picture.data {
+            let now = kept.lying(picture.shape.size);
+            let other = match near {
+                Near::Before(near) | Near::After(near) => near.lying(),
+                Near::Alone => None,
+            };
+            let near = match (near, &other) {
+                (Near::Before(_), Some(other)) => Near::Before(other),
+                (Near::After(_), Some(other)) => Near::After(other),
+                _ => Near::Alone,
+            };
+            let making = self.deinterlacer.lying((&now, first), near, repeats);
+            return match making.map_err(crate::failure)? {
+                Some(making) => to(&picture.frame(&[]), Samples::Making(Box::new(making))),
+                None => {
+                    let held = Held::Kept(kept, picture.shape.size);
+                    to(&picture.frame(&[]), Samples::Decoded(Some(&held)))
+                }
+            };
+        }
+        let given = (picture.copied(), first);
         let (deinterlacer, made) = (&mut self.deinterlacer, &mut self.made);
         let changed = match near {
             Near::Before(before) if repeats => {
-                deinterlacer.again(picture.shape, given, before, made)
+                deinterlacer.again(picture.shape, given, before.copied(), made)
             }
-            near => deinterlacer.picture(picture.shape, given, near, made),
+            Near::Before(near) => {
+                deinterlacer.picture(picture.shape, given, Near::Before(near.copied()), made)
+            }
+            Near::After(near) => {
+                deinterlacer.picture(picture.shape, given, Near::After(near.copied()), made)
+            }
+            Near::Alone => deinterlacer.picture(picture.shape, given, Near::Alone, made),
         };
         match changed.map_err(crate::failure)? {
             true => to(&picture.frame(&[]), Samples::Made(made)),
-            false => to(&picture.frame(&picture.data), Samples::Decoded(None)),
+            false => to(&picture.frame(picture.copied()), Samples::Decoded(None)),
         }
     }
 }
@@ -284,6 +362,7 @@ impl Host<'_> {
         let made = match samples {
             Samples::Decoded(held) => return self.picture((frame, held), from, sink),
             Samples::Made(made) => made,
+            Samples::Making(making) => return self.making((frame, *making), from, sink),
         };
         let whole = Frame {
             data: made.as_slice(),
@@ -300,6 +379,54 @@ impl Host<'_> {
             return handed.map_err(|e| failure(DecodeError::Write(e.kind())).into());
         }
         self.picture((&whole, None), from, sink)
+    }
+
+    /// The same of a frame whose lines are still to be made: where that scales it, a few at a time, as they
+    /// are read, and else all of them first.
+    fn making(
+        &mut self,
+        (frame, making): (&Frame<'_>, Making<'_, '_>),
+        from: (&str, Option<u8>),
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Stopped> {
+        let process = self.processes.of(frame.tag);
+        let settings = process.map(|process| process.settings(frame.size, 8));
+        let (mut kept, mut parts) = (false, None);
+        if let (Some(settings), Some(process), Some(scaling)) =
+            (&settings, &process, self.scaling.as_mut())
+        {
+            kept = scaling.keeps(settings, process);
+            if !kept {
+                parts = scaling.parts(settings)?;
+            }
+            if let Some(parts) = parts {
+                let bitmaps = self.bitmaps(frame, settings)?;
+                let Some(scaling) = self.scaling.as_mut() else {
+                    return Ok(());
+                };
+                let given = (frame, making.parts(&parts));
+                let sink = (self.buffers.as_deref(), sink);
+                return scaling.making(given, (settings, process), bitmaps, sink);
+            }
+        }
+        // The processor's encoder has Cb and Cr apart, as they are given here.
+        let buffers = self.buffers.as_deref().filter(|_| kept);
+        let apart = buffers.is_some_and(|buffers| !buffers.whole);
+        let mut made = std::mem::take(&mut self.whole);
+        making.whole(apart, &mut made).map_err(crate::failure)?;
+        let handed = match buffers {
+            Some(buffers) => {
+                let chroma = if apart { Chroma::Planes } else { Chroma::Pairs };
+                let handed = hand_on(frame, (&mut made, chroma), (Some(buffers), sink));
+                handed.map_err(|e| failure(DecodeError::Write(e.kind())).into())
+            }
+            None => {
+                let data = made.as_slice();
+                self.picture((&Frame { data, ..*frame }, None), from, sink)
+            }
+        };
+        self.whole = made;
+        handed
     }
 }
 

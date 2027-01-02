@@ -60,6 +60,53 @@ impl Retained {
     }
 }
 
+/// A picture of 8 bits kept as [`Retained`] is, its fields decoded together or apart.
+#[derive(Debug, Clone)]
+pub struct RetainedFields {
+    /// The picture of each field, one for both where they were decoded together.
+    fields: [Arc<Picture>; 2],
+    together: bool,
+    crop: Crop,
+}
+
+impl RetainedFields {
+    /// The samples of luma (`plane` 0), Cb (1) or Cr (2) in each of the two fields, those of the first line
+    /// put out and of the second, from there on, and how many it is from one line of a field to its next.
+    pub fn plane(&self, plane: usize) -> ([&[u8]; 2], usize) {
+        let [left, top, ..] = self.crop;
+        let part = if plane == 0 { 1 } else { 2 };
+        let [one, _] = &self.fields;
+        let wide = one.width() / part;
+        let of = |line: usize| {
+            let line = top / part + line;
+            let (picture, line) = match (self.together, &self.fields) {
+                (true, [both, _]) => (both, line),
+                (_, [top, _]) if line.is_multiple_of(2) => (top, line / 2),
+                (_, [_, bottom]) => (bottom, line / 2),
+            };
+            let planes = picture.whole_planes::<u8>().unwrap_or_default();
+            let samples = planes.get(plane).copied().unwrap_or_default();
+            samples.get(line * wide + left / part..).unwrap_or_default()
+        };
+        ([of(0), of(1)], if self.together { 2 * wide } else { wide })
+    }
+
+    /// The same picture with its lines in one buffer, if they are.
+    pub fn whole(&self) -> Option<Retained> {
+        let [picture, _] = &self.fields;
+        self.together.then(|| Retained {
+            picture: Arc::clone(picture),
+            crop: self.crop,
+        })
+    }
+}
+
+/// Whether all of the picture is there, with 8 bits a sample.
+fn complete(picture: &Picture) -> bool {
+    let planes = picture.whole_planes::<u8>();
+    planes.is_some_and(|[y, ..]| y.len() == picture.width() * picture.height())
+}
+
 /// The bytes [`Frame::write_planar`] gathers lines in before writing them: few enough to stay
 /// in a processor's nearest caches, where a whole frame would go to memory and back.
 const PIECE: usize = 1 << 16;
@@ -134,11 +181,29 @@ impl Frame<'_> {
         let Samples::Frame(picture) = &self.stored.samples else {
             return None;
         };
-        let [y, ..] = picture.whole_planes::<u8>()?;
-        (y.len() == picture.width() * picture.height()).then(|| Retained {
+        complete(picture).then(|| Retained {
             picture: Arc::clone(picture),
             crop: self.picture.1,
         })
+    }
+
+    /// The same of a frame whose fields may have been decoded apart, for a reader that takes each by itself.
+    pub fn retain_fields(&self) -> Option<RetainedFields> {
+        let (fields, together) = match &self.stored.samples {
+            Samples::Frame(picture) => ([picture, picture], true),
+            Samples::Fields([top, bottom]) => {
+                let (top, bottom) = (top.as_ref(), bottom.as_ref());
+                ([top.or(bottom)?, bottom.or(top)?], false)
+            }
+        };
+        fields
+            .iter()
+            .all(|field| complete(field))
+            .then(|| RetainedFields {
+                fields: fields.map(Arc::clone),
+                together,
+                crop: self.picture.1,
+            })
     }
 }
 
@@ -472,6 +537,54 @@ mod tests {
             };
             let got: Vec<Vec<u8>> = [(0, 50), (1, 25), (2, 25)].map(of).to_vec();
             assert!(got.concat() == want);
+        }
+    }
+
+    /// Kept past the decoder, each line of each field is the one put out: of frames, and of fields decoded
+    /// apart, which aren't kept as one.
+    #[test]
+    fn fields_kept_have_the_lines_put_out() {
+        let files: [(&[u8], bool); 3] = [
+            (include_bytes!("../tests/files/cabac-idc1.h264"), true),
+            (include_bytes!("../tests/files/paff-fields.h264"), false),
+            (include_bytes!("../tests/files/crop-122x92.h264"), true),
+        ];
+        for (stream, together) in files {
+            let mut d = Decoder::new(&Limits::default());
+            d.set_in_place(true);
+            let mut kept = Vec::new();
+            let mut sink = |f: &Frame<'_>| {
+                let fields = f.retain_fields().unwrap();
+                assert_eq!(fields.whole().is_some(), together);
+                assert_eq!(f.retain().is_some(), together);
+                let [w, h] = f.size.map(|side| side as usize);
+                let planes = [
+                    (w, h),
+                    (w.div_ceil(2), h.div_ceil(2)),
+                    (w.div_ceil(2), h.div_ceil(2)),
+                ];
+                let lines = planes
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(plane, &(wide, high))| (0..high).map(move |y| (plane, wide, y)));
+                let lines: Vec<_> = lines
+                    .map(|(plane, wide, y)| (plane, wide, y, f.line(plane, y).unwrap().to_vec()))
+                    .collect();
+                kept.push((fields, lines));
+                Ok(())
+            };
+            for nal in annex_b(stream) {
+                d.push(nal, &mut sink).unwrap();
+            }
+            d.finish(&mut sink).unwrap();
+            drop(d);
+            assert!(!kept.is_empty());
+            for (fields, lines) in kept {
+                for (plane, wide, y, want) in lines {
+                    let (of, stride) = fields.plane(plane);
+                    assert!(of[y % 2][y / 2 * stride..][..wide] == want, "{plane} {y}");
+                }
+            }
         }
     }
 }

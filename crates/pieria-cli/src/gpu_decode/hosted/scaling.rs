@@ -3,8 +3,10 @@
 //! too.
 
 use std::num::NonZeroUsize;
+use std::ops::Range;
 
 use pieria_core::{Limits, Threads};
+use pieria_deinterlace::Maker;
 use pieria_gpu::decode::{DecodeError, Frame};
 use pieria_gpu::picture::burn::{Bitmap, Burned};
 use pieria_gpu::picture::{
@@ -135,6 +137,19 @@ impl Scaling<'_> {
                 .map_err(crate::failure)?;
             }
         }
+        let to = (buffers, sink);
+        self.finish((frame, chroma), (settings, process), bitmaps, to)
+    }
+
+    /// Lays `bitmaps` over the picture made last, whose Cb and Cr lie as `chroma` says, and hands it on as
+    /// `frame`.
+    fn finish(
+        &mut self,
+        (frame, chroma): (&Frame<'_>, Chroma),
+        (settings, process): (&Settings, &Process),
+        bitmaps: Vec<Bitmap>,
+        to: (Option<&Buffers>, &mut Sink<'_>),
+    ) -> Result<(), Stopped> {
         if !bitmaps.is_empty() {
             self.burn((settings, process), bitmaps)?;
         }
@@ -142,7 +157,48 @@ impl Scaling<'_> {
             size: settings.output.size,
             ..*frame
         };
-        hand_on(&scaled, (&mut self.scaled, chroma), (buffers, sink)).map_err(written)
+        let handed = hand_on(&scaled, (&mut self.scaled, chroma), to);
+        handed.map_err(|e| failure(DecodeError::Write(e.kind())).into())
+    }
+
+    /// The lines of luma asked for of each part of a picture that `settings` scale while it is made whole;
+    /// none where that can't be asked for in parts.
+    pub(super) fn parts(
+        &mut self,
+        settings: &Settings,
+    ) -> Result<Option<Vec<Range<usize>>>, Stopped> {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.reshaping.is_some() {
+            return Ok(None);
+        }
+        if kept(settings) || settings.output.bit_depth > 8 {
+            return Ok(None);
+        }
+        let with = (&self.limits, self.after_deinterlacing);
+        Ok(scaler_for(&mut self.scaler, settings, with)?.parts())
+    }
+
+    /// As [`Scaling::picture`] of a frame made whole in `parts`, as many as [`Scaling::parts`] says.
+    pub(super) fn making(
+        &mut self,
+        (frame, parts): (&Frame<'_>, Vec<Maker<'_, '_>>),
+        (settings, process): (&Settings, &Process),
+        bitmaps: Vec<Bitmap>,
+        (buffers, sink): (Option<&Buffers>, &mut Sink<'_>),
+    ) -> Result<(), Stopped> {
+        let with = (&self.limits, self.after_deinterlacing);
+        let scaler = scaler_for(&mut self.scaler, settings, with)?;
+        // Subtitles are laid over pairs.
+        let planes = buffers.is_some_and(|b| !b.whole) && bitmaps.is_empty();
+        let chroma = match scaler.set_planes(planes) {
+            true => Chroma::Planes,
+            false => Chroma::Pairs,
+        };
+        let parts = parts.into_iter().map(Part).collect();
+        let made = scaler.made(parts, &mut self.scaled);
+        made.map_err(crate::failure)?;
+        let to = (buffers, sink);
+        self.finish((frame, chroma), (settings, process), bitmaps, to)
     }
 
     /// Lays `bitmaps` over the picture made last.
@@ -224,6 +280,19 @@ impl Scaling<'_> {
             .picture(&self.composed, &mut self.scaled)
             .map_err(crate::failure)?;
         Ok(true)
+    }
+}
+
+/// A part of a picture that is made whole as the scaler reads it.
+struct Part<'m, 'p>(Maker<'m, 'p>);
+
+impl<'p> pieria_scale::Making<'p> for Part<'_, 'p> {
+    fn lent(&self, plane: usize, y: usize) -> Option<&'p [u8]> {
+        self.0.lent(plane, y)
+    }
+
+    fn make(&mut self, plane: usize, y: usize, out: &mut [u8]) {
+        self.0.make(plane, y, out);
     }
 }
 

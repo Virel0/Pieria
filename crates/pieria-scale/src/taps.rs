@@ -74,6 +74,10 @@ pub(crate) struct Taps {
     each: usize,
     /// The same for the vector code, where four samples' taps lie close enough.
     fours: Vec<Four>,
+    /// How many source samples each of those is past the one before, where nothing else differs between them:
+    /// at ratios like 3 to 2.
+    #[cfg(target_arch = "x86_64")]
+    apart: Option<usize>,
 }
 
 /// Four output samples in a row, whose taps are read a pair at a time from eight source samples:
@@ -113,7 +117,11 @@ impl Taps {
     pub(crate) fn across(axis: &Along, filter: Filter, total: f64) -> Self {
         let mut taps = Self::new(axis, filter, total, 2);
         match taps.in_fours().filter(|fours| !fours.is_empty()) {
-            Some(fours) if taps.each > 1 => taps.fours = fours,
+            Some(fours) if taps.each > 1 => {
+                #[cfg(target_arch = "x86_64")]
+                (taps.apart = alike(&fours));
+                taps.fours = fours;
+            }
             _ if taps.each > 1 => return Self::new(axis, filter, total, 8),
             _ => {}
         }
@@ -163,6 +171,8 @@ impl Taps {
             weights: Vec::with_capacity(axis.count * each),
             each,
             fours: Vec::new(),
+            #[cfg(target_arch = "x86_64")]
+            apart: None,
         };
         for (at, place) in places().enumerate() {
             if on_samples {
@@ -211,6 +221,13 @@ impl Taps {
         &self.fours
     }
 
+    /// The first of [`Taps::fours`] and how many source samples each is past the one before, where that is all
+    /// that differs between them.
+    #[cfg(target_arch = "x86_64")]
+    pub(crate) fn alike(&self) -> Option<(&Four, usize)> {
+        self.fours.first().zip(self.apart)
+    }
+
     /// The first tap's place and the weights of output sample `at`.
     pub(crate) fn at(&self, at: usize) -> (i32, &[i16]) {
         let first = self.first.get(at).copied().unwrap_or(0);
@@ -252,4 +269,19 @@ fn four(firsts: &[i32; 4], weights: &[i16]) -> Option<Four> {
         }
     }
     Some(four)
+}
+
+/// How many source samples each of `fours` is past the one before, if that is all that differs between them.
+#[cfg(target_arch = "x86_64")]
+fn alike(fours: &[Four]) -> Option<usize> {
+    let [first, second, ..] = fours else {
+        return None;
+    };
+    let apart = second.first.checked_sub(first.first)?;
+    let same = |(one, next): (&Four, &Four)| {
+        next.first.checked_sub(one.first) == Some(apart)
+            && (next.places, next.weights) == (first.places, first.weights)
+    };
+    let all = fours.iter().zip(fours.iter().skip(1)).all(same);
+    all.then_some(apart as usize)
 }

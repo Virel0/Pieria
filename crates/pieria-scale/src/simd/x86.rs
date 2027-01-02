@@ -231,6 +231,13 @@ fn across_with<T>(
             let high = _mm_madd_epi16(_mm_unpackhi_epi16(v, zero), by);
             put(block, [low, high].map(|s| _mm_add_epi32(s, bias_4)));
         }
+    } else if let Some((four, apart)) = taps.alike() {
+        match taps.each() {
+            2 => across_alike::<1, T>(row, (four, apart), bias, blocks, put),
+            4 => across_alike::<2, T>(row, (four, apart), bias, blocks, put),
+            6 => across_alike::<3, T>(row, (four, apart), bias, blocks, put),
+            _ => across_alike::<PAIRS, T>(row, (four, apart), bias, blocks, put),
+        }
     } else if !taps.fours().is_empty() {
         match taps.each() {
             2 => across_fours::<1, T>(row, taps.fours(), bias, blocks, put),
@@ -262,6 +269,40 @@ fn across_fours<const N: usize, T>(
     for (block, fours) in blocks.iter_mut().zip(pairs) {
         let sums = fours.each_ref().map(|four| close::<N>(row, four));
         put(block, sums.map(|s| _mm_add_epi32(s, bias)));
+    }
+}
+
+/// [`across_fours`] where each four is the one before it but for its samples, which are `apart` further on:
+/// what is read of a four stays in registers.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn across_alike<const N: usize, T>(
+    row: &[i16],
+    (four, apart): (&Four, usize),
+    bias: i32,
+    blocks: &mut [[T; 8]],
+    put: impl Fn(&mut [T; 8], [__m128i; 2]),
+) {
+    let bias = _mm_set1_epi32(bias);
+    // SAFETY: the array holds the 16 bytes read.
+    let places = unsafe { _mm_loadu_si128(four.places.as_ptr().cast()) };
+    let weights: [__m128i; N] =
+        std::array::from_fn(|n| four.weights.get(n).map_or(bias, |by| eight(by, 0)));
+    let sums = |first: usize| {
+        let Some(row) = row.get(first..first + REACH) else {
+            return bias;
+        };
+        let mut sum = bias;
+        for (n, by) in weights.iter().enumerate() {
+            let samples = _mm_shuffle_epi8(eight(row, 2 * n), places);
+            sum = _mm_add_epi32(sum, _mm_madd_epi16(samples, *by));
+        }
+        sum
+    };
+    let mut first = four.first as usize;
+    for block in blocks {
+        put(block, [sums(first), sums(first + apart)]);
+        first += 2 * apart;
     }
 }
 
@@ -317,6 +358,14 @@ fn close<const N: usize>(row: &[i16], four: &Four) -> __m128i {
     sum
 }
 
+/// Eight values.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load(values: &[i16; 8]) -> __m128i {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { _mm_loadu_si128(values.as_ptr().cast()) }
+}
+
 /// The sums of the next four samples of `each`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -324,11 +373,10 @@ fn four<'t>(row: &[i16], each: &mut impl Iterator<Item = (usize, &'t [i16])>) ->
     let mut one = || {
         let (first, weights) = each.next().unwrap_or_default();
         let mut sum = _mm_setzero_si128();
-        for n in (0..weights.len()).step_by(8) {
-            sum = _mm_add_epi32(
-                sum,
-                _mm_madd_epi16(eight(row, first + n), eight(weights, n)),
-            );
+        // Cut to the taps once, neither has to be looked at again for each eight.
+        let row = row.get(first..first + weights.len()).unwrap_or_default();
+        for (v, by) in row.as_chunks().0.iter().zip(weights.as_chunks().0) {
+            sum = _mm_add_epi32(sum, _mm_madd_epi16(load(v), load(by)));
         }
         sum
     };

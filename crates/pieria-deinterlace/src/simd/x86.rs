@@ -1,16 +1,16 @@
 //! x86-64: SSE4.1, checked for at run time.
 
 use std::arch::x86_64::{
-    __m128i, _mm_add_epi8, _mm_add_epi16, _mm_add_epi64, _mm_adds_epu8, _mm_and_si128,
-    _mm_andnot_si128, _mm_avg_epu8, _mm_cmpeq_epi8, _mm_cvtsi128_si64, _mm_loadu_si128,
-    _mm_maddubs_epi16, _mm_max_epu8, _mm_min_epu8, _mm_or_si128, _mm_packus_epi16, _mm_sad_epu8,
-    _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srai_epi16,
-    _mm_srli_epi16, _mm_srli_si128, _mm_storeu_si128, _mm_subs_epu8, _mm_testz_si128,
-    _mm_unpackhi_epi8, _mm_unpacklo_epi8,
+    __m128i, _mm_add_epi8, _mm_add_epi16, _mm_add_epi64, _mm_adds_epu8, _mm_alignr_epi8,
+    _mm_and_si128, _mm_andnot_si128, _mm_avg_epu8, _mm_cmpeq_epi8, _mm_cvtsi128_si64,
+    _mm_loadu_si128, _mm_maddubs_epi16, _mm_max_epu8, _mm_min_epu8, _mm_or_si128, _mm_packus_epi16,
+    _mm_sad_epu8, _mm_set1_epi8, _mm_set1_epi16, _mm_setzero_si128, _mm_shuffle_epi8,
+    _mm_srai_epi16, _mm_srli_epi16, _mm_srli_si128, _mm_storeu_si128, _mm_subs_epu8,
+    _mm_testz_si128, _mm_unpackhi_epi8, _mm_unpacklo_epi8,
 };
 
 use super::{blocks, blocks_mut, spans};
-use crate::plain::{self, BESIDE, NOISE, Near, STANDS, TILE, Tally};
+use crate::plain::{self, BESIDE, Counts, NOISE, Near, STANDS, TILE, Tally};
 use crate::weights::{CLASSES, Weights};
 
 mod edge;
@@ -32,18 +32,17 @@ pub(super) fn differ(a: &[u8], b: &[u8], out: &mut [u8]) {
     checked!(differ_with(a, b, out));
 }
 
-/// [`plain::steps`] and [`plain::smooth`].
-pub(super) fn moved(apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u8]) {
-    checked!(moved_with(apart, step, raw, out));
-}
-
-/// [`plain::spread`].
-pub(super) fn spread(line: &[u8], out: &mut [u8]) {
-    checked!(spread_with(line, out));
+/// [`plain::steps`] and [`plain::smooth`] of padded rows.
+pub(super) fn moved(apart: [&[u8]; 5], step: usize, out: &mut [u8]) {
+    // Where a row is short of its blocks nothing is made, which no caller has.
+    let _ = match step {
+        1 => checked!(moved_with::<15, 1>(apart, out)),
+        _ => checked!(moved_with::<14, 2>(apart, out)),
+    };
 }
 
 /// [`plain::stand`].
-pub(super) fn stand(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
+pub(super) fn stand(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: Counts<'_>) {
     checked!(stand_with(apart, woven, around, counts));
 }
 
@@ -103,112 +102,107 @@ fn distance(a: __m128i, b: __m128i) -> __m128i {
 
 #[target_feature(enable = "sse4.1")]
 fn differ_with(a: &[u8], b: &[u8], out: &mut [u8]) {
-    let (a_blocks, b_blocks) = (a.as_chunks::<16>().0, b.as_chunks::<16>().0);
-    for (n, out) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        put(distance(at(a_blocks, n), at(b_blocks, n)), out);
+    let whole = a.len() & !15;
+    let pairs = a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0);
+    for ((a, b), out) in pairs.zip(out.as_chunks_mut::<16>().0) {
+        put(distance(load(a), load(b)), out);
     }
-    plain::differ(a.len() & !15, a, b, out);
+    plain::differ(whole, a, b, out);
 }
 
+/// The samples a step before and after each are those of the block before it from `BEFORE` on, and of this one
+/// from `AFTER` on. None where a row is too short.
 #[target_feature(enable = "sse4.1")]
-fn moved_with(apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u8]) {
-    let wide = out.len();
-    let rows = apart.map(|line| line.as_chunks::<16>().0);
-    for (n, raw) in raw.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let [a, b, c, d, e] = rows.map(|row| at(row, n));
-        let around = _mm_avg_epu8(_mm_avg_epu8(b, d), _mm_avg_epu8(a, e));
-        put(_mm_avg_epu8(c, around), raw);
-    }
-    plain::steps(raw.len() & !15, apart, raw);
-    let inner = wide.saturating_sub(2 * step);
-    for (from, count) in spans(inner) {
-        let _ = smooth_blocks(raw, step, (from + step, count), out);
-    }
-    let ends = if inner < 16 {
-        [0..wide, 0..0]
-    } else {
-        [0..step, wide - step..wide]
-    };
-    for end in ends {
-        plain::smooth(end, raw, step, out);
-    }
-}
-
-/// [`plain::smooth`] of `count` blocks from sample `from` on; none where a line is too short.
-#[inline]
-#[target_feature(enable = "sse4.1")]
-fn smooth_blocks(
-    raw: &[u8],
-    step: usize,
-    (from, count): (usize, usize),
+fn moved_with<const BEFORE: i32, const AFTER: i32>(
+    apart: [&[u8]; 5],
     out: &mut [u8],
 ) -> Option<()> {
-    let left = blocks(raw, from - step, count)?;
-    let here = blocks(raw, from, count)?;
-    let right = blocks(raw, from + step, count)?;
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
-        let sides = _mm_avg_epu8(at(left, n), at(right, n));
-        put(_mm_avg_epu8(sides, at(here, n)), out);
+    let out = out.as_chunks_mut::<16>().0;
+    let count = out.len();
+    let raw = |[a, b, c, d, e]: [__m128i; 5]| {
+        _mm_avg_epu8(c, _mm_avg_epu8(_mm_avg_epu8(b, d), _mm_avg_epu8(a, e)))
+    };
+    let (mut before, mut here) = (raw(ahead(apart, 0)?), raw(ahead(apart, 1)?));
+    let [a, b, c, d, e] = apart.map(|row| blocks(row, 2 * 16, count));
+    let rows = [a?, b?, c?, d?, e?];
+    for (n, out) in (0..count).zip(out) {
+        let after = raw(rows.map(|row| at(row, n)));
+        let sides = _mm_avg_epu8(
+            _mm_alignr_epi8::<BEFORE>(here, before),
+            _mm_alignr_epi8::<AFTER>(after, here),
+        );
+        put(_mm_avg_epu8(sides, here), out);
+        (before, here) = (here, after);
     }
     Some(())
 }
 
-#[target_feature(enable = "sse4.1")]
-fn spread_with(line: &[u8], out: &mut [u8]) {
-    let wide = out.len();
-    let inner = wide.saturating_sub(2);
-    for (from, count) in spans(inner) {
-        let _ = spread_blocks(line, (from + 1, count), out);
-    }
-    let ends = if inner < 16 {
-        [0..wide, 0..0]
-    } else {
-        [0..1, wide - 1..wide]
-    };
-    for end in ends {
-        plain::spread(end, line, out);
-    }
-}
-
-/// [`plain::spread`] of `count` blocks from sample `from` on; none where a line is too short.
+/// Block `n` of each of `rows`; none where one is too short.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn spread_blocks(line: &[u8], (from, count): (usize, usize), out: &mut [u8]) -> Option<()> {
-    let left = blocks(line, from - 1, count)?;
-    let here = blocks(line, from, count)?;
-    let right = blocks(line, from + 1, count)?;
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
-        let sides = _mm_max_epu8(at(left, n), at(right, n));
-        put(_mm_max_epu8(sides, at(here, n)), out);
-    }
-    Some(())
+fn ahead<const N: usize>(rows: [&[u8]; N], n: usize) -> Option<[__m128i; N]> {
+    let enough = rows.iter().all(|row| row.len() >= 16 * (n + 1));
+    enough.then(|| rows.map(|row| at(row.as_chunks().0, n)))
 }
 
 #[target_feature(enable = "sse4.1")]
-fn stand_with(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
-    let whole = counts.len() & !15;
-    let apart_rows = apart.map(|line| line.as_chunks::<16>().0);
-    let woven_rows = woven.map(|line| line.as_chunks::<16>().0);
-    let around_rows = around.map(|line| line.as_chunks::<16>().0);
-    for (n, counts) in counts.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let [above, here, below] = apart_rows.map(|row| at(row, n));
-        let most = _mm_max_epu8(_mm_max_epu8(above, below), here);
-        let twice = _mm_adds_epu8(most, most);
-        let twice_twice = _mm_adds_epu8(twice, twice);
+fn stand_with(
+    apart: [&[u8]; 3],
+    woven: [&[u8]; 2],
+    around: [&[u8]; 2],
+    Counts { each, flags }: Counts<'_>,
+) {
+    let whole = each.len() / 16;
+    let _ = stand_blocks(
+        apart,
+        [woven, around],
+        (each.as_chunks_mut().0, &mut *flags),
+    );
+    plain::stand(16 * whole, apart, woven, around, Counts { each, flags });
+}
+
+/// [`plain::stand`] of whole blocks; none where a line is too short.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn stand_blocks(
+    apart: [&[u8]; 3],
+    [[before, after], [above, below]]: [[&[u8]; 2]; 2],
+    (each, flags): (&mut [[u8; 16]], &mut [bool]),
+) -> Option<()> {
+    let count = each.len();
+    let most = |[above, here, below]: [__m128i; 3]| _mm_max_epu8(_mm_max_epu8(above, below), here);
+    let row = |line| blocks(line, 0, count);
+    let woven_rows = [row(before)?, row(after)?];
+    let around_rows = [row(above)?, row(below)?];
+    let (mut before, mut here) = (most(ahead(apart, 0)?), most(ahead(apart, 1)?));
+    let [above, there, below] = apart.map(|row| blocks(row, 2 * 16, count));
+    let apart_rows = [above?, there?, below?];
+    let all = _mm_set1_epi8(-1);
+    for (n, (counts, flag)) in (0..count).zip(each.iter_mut().zip(flags)) {
         let [woven, around] =
             [woven_rows, around_rows].map(|[a, b]| _mm_avg_epu8(at(a, n), at(b, n)));
         let out = distance(woven, around);
-        // What is left of one less the other is nothing where it isn't more.
-        let zeros = _mm_setzero_si128();
-        let under = |a, b| _mm_cmpeq_epi8(_mm_subs_epu8(a, b), zeros);
-        let one = _mm_set1_epi8(1);
-        let more = _mm_add_epi8(one, _mm_andnot_si128(under(out, twice_twice), one));
-        put(
-            _mm_andnot_si128(under(out, most), _mm_adds_epu8(load(counts), more)),
-            counts,
+        let (left, over, right) = (before, here, most(apart_rows.map(|row| at(row, n))));
+        (before, here) = (here, right);
+        let sides = _mm_max_epu8(
+            _mm_alignr_epi8::<15>(over, left),
+            _mm_alignr_epi8::<1>(right, over),
         );
+        let over = _mm_max_epu8(over, sides);
+        // What is left of one less the other is nothing where it isn't more.
+        let left = _mm_subs_epu8(out, over);
+        let zeros = _mm_setzero_si128();
+        let twice = _mm_adds_epu8(over, over);
+        let left_plainly = _mm_subs_epu8(out, _mm_adds_epu8(twice, twice));
+        // All bits set are one less than none.
+        let more = _mm_add_epi8(_mm_set1_epi8(2), _mm_cmpeq_epi8(left_plainly, zeros));
+        let counted = _mm_adds_epu8(load(counts), more);
+        let counted = _mm_andnot_si128(_mm_cmpeq_epi8(left, zeros), counted);
+        put(counted, counts);
+        let held = _mm_subs_epu8(counted, _mm_set1_epi8(STANDS as i8 - 1));
+        *flag = _mm_testz_si128(held, all) == 0;
     }
-    plain::stand(whole, apart, woven, around, counts);
+    Some(())
 }
 
 #[target_feature(enable = "sse4.1")]
@@ -245,7 +239,7 @@ fn hold_blocks(
     let lines = above.zip(blocks_mut(below, from, count)?);
     let moved = blocks_mut(moved, from, count)?;
     let (stands, beside) = (_mm_set1_epi8(STANDS as i8), _mm_set1_epi8(BESIDE as i8));
-    for (n, ((above, below), moved)) in lines.zip(moved).enumerate() {
+    for (n, ((above, below), moved)) in (0..count).zip(lines.zip(moved)) {
         let [still_above, still, still_below] =
             counts.map(|row| _mm_cmpeq_epi8(_mm_max_epu8(at(row, n), stands), at(row, n)));
         let any = _mm_or_si128(_mm_or_si128(still_above, still_below), still);
@@ -277,13 +271,20 @@ fn table(numbers: &[i8; CLASSES]) -> __m128i {
     unsafe { _mm_loadu_si128(numbers.as_ptr().cast()) }
 }
 
-/// `a` and `b` times `by` and `and`, added up, in 16 bits: the first eight samples', and the others'.
+/// Each sample of `a` with that of `b` after it.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn times([a, b]: [__m128i; 2], [by, and]: [__m128i; 2]) -> [__m128i; 2] {
+fn pairs(a: __m128i, b: __m128i) -> [__m128i; 2] {
+    [_mm_unpacklo_epi8(a, b), _mm_unpackhi_epi8(a, b)]
+}
+
+/// Such `pairs` times those of `by`, each pair added up, in 16 bits: the first eight samples', and the others'.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn times([low, high]: [__m128i; 2], [by_low, by_high]: [__m128i; 2]) -> [__m128i; 2] {
     [
-        _mm_maddubs_epi16(_mm_unpacklo_epi8(a, b), _mm_unpacklo_epi8(by, and)),
-        _mm_maddubs_epi16(_mm_unpackhi_epi8(a, b), _mm_unpackhi_epi8(by, and)),
+        _mm_maddubs_epi16(low, by_low),
+        _mm_maddubs_epi16(high, by_high),
     ]
 }
 
@@ -319,7 +320,7 @@ fn line_with(
     near: &Near<'_, u8>,
     (moved, weights): (&[u8], &Weights),
     step: usize,
-    (edges, out): (&mut [u8], &mut [u8]),
+    (room, out): (&mut [u8], &mut [u8]),
 ) {
     let tables = Tables {
         free: _mm_set1_epi8(weights.free as i8),
@@ -335,10 +336,17 @@ fn line_with(
         plain::line(near, (moved, weights), step, out);
         return;
     }
+    let Some(edges) = room.get_mut(..wide) else {
+        return;
+    };
     let lines = [near.own[1], near.own[2]];
     let inner = wide.saturating_sub(4 * step);
     for (from, count) in spans(inner) {
-        let _ = edge_blocks(lines, moved, step, (from + 2 * step, count), edges);
+        let span = (from + 2 * step, count);
+        let _ = match step {
+            1 => edge_blocks::<1, 2>(lines, moved, span, edges),
+            _ => edge_blocks::<2, 4>(lines, moved, span, edges),
+        };
     }
     let ends = if inner < 16 {
         [0..wide, 0..0]
@@ -354,7 +362,7 @@ fn line_with(
 }
 
 /// [`plain::line`] of `count` blocks from sample `from` on; none where a line is too short.
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "sse4.1")]
 fn line_blocks(
     near: &Near<'_, u8>,
@@ -373,7 +381,7 @@ fn line_blocks(
     let (before_down, after_down) = (row(before_down, from)?, row(after_down, from)?);
     let moved = row(moved, from)?;
     let (eight, half) = (_mm_set1_epi8(8), _mm_set1_epi16(32));
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
+    for (n, out) in (0..count).zip(blocks_mut(out, from, count)?) {
         let moved = at(moved, n);
         let (before, after) = (at(before, n), at(after, n));
         let between = _mm_avg_epu8(before, after);
@@ -390,25 +398,26 @@ fn line_blocks(
         let least = _mm_min_epu8(above, below);
         let most = _mm_max_epu8(above, below);
         let median = _mm_min_epu8(_mm_max_epu8(between, least), most);
-        let outer = [
-            _mm_avg_epu8(at(far_up, n), at(far_down, n)),
-            _mm_avg_epu8(
-                _mm_avg_epu8(at(before_up, n), at(before_down, n)),
-                _mm_avg_epu8(at(after_up, n), at(after_down, n)),
-            ),
-        ];
-        let (kept, woven) = (by(tables.kept), by(tables.woven));
-        let sums = times([above, below], [kept, kept]);
-        let sums = plus(sums, times([before, after], [woven, woven]));
-        let by_both = [by(tables.edge), by(tables.median)];
-        let sums = plus(sums, times([at(edges, n), median], by_both));
-        let by_both = [by(tables.far), by(tables.around)];
-        let [low, high] = plus(plus(sums, times(outer, by_both)), [half; 2]);
+        // What is above goes with what was before, and what is below with what is after, by the same weights.
+        let by_both = pairs(by(tables.kept), by(tables.woven));
+        let sums = times(pairs(above, before), by_both);
+        let sums = plus(sums, times(pairs(below, after), by_both));
+        let by_both = pairs(by(tables.edge), by(tables.median));
+        let sums = plus(sums, times(pairs(at(edges, n), median), by_both));
+        let by_both = pairs(by(tables.far), by(tables.around));
+        let far = _mm_avg_epu8(at(far_up, n), at(far_down, n));
+        let around = _mm_avg_epu8(
+            _mm_avg_epu8(at(before_up, n), at(before_down, n)),
+            _mm_avg_epu8(at(after_up, n), at(after_down, n)),
+        );
+        let sums = plus(sums, times(pairs(far, around), by_both));
+        let [low, high] = plus(sums, [half; 2]);
         let made = _mm_packus_epi16(_mm_srai_epi16::<6>(low), _mm_srai_epi16::<6>(high));
         let (least, most) = (_mm_min_epu8(least, between), _mm_max_epu8(most, between));
-        let limited = _mm_min_epu8(_mm_max_epu8(made, least), most);
+        // What is free is held to all there is.
         let free = _mm_cmpeq_epi8(_mm_max_epu8(moved, tables.free), moved);
-        put(either(free, made, limited), out);
+        let (least, most) = (_mm_subs_epu8(least, free), _mm_adds_epu8(most, free));
+        put(_mm_min_epu8(_mm_max_epu8(made, least), most), out);
     }
     Some(())
 }

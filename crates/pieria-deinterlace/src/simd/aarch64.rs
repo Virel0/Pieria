@@ -2,15 +2,19 @@
 
 use std::arch::aarch64::{
     int8x16_t, uint8x16_t, uint16x8_t, vabdq_u8, vaddlvq_u8, vaddq_u8, vandq_u8, vbicq_u8,
-    vbslq_u8, vcgeq_u8, vcgtq_u8, vcltq_u8, vdupq_n_u8, vget_low_u8, vld1q_s8, vld1q_u8, vmaxq_u8,
-    vmaxvq_u8, vminq_u8, vmlal_high_u8, vmlal_u8, vmlsl_high_u8, vmlsl_u8, vmull_high_u8, vmull_u8,
-    vorrq_u8, vqaddq_u8, vqrshrun_high_n_s16, vqrshrun_n_s16, vqsubq_u8, vqtbl1q_u8,
-    vreinterpretq_s16_u16, vreinterpretq_u8_s8, vrhaddq_u8, vshrq_n_u8, vst1q_u8,
+    vbslq_u8, vcgeq_u8, vcgtq_u8, vcltq_u8, vdupq_n_u8, vextq_u8, vget_low_u8, vld1q_s8, vld1q_u8,
+    vmaxq_u8, vmaxvq_u8, vminq_u8, vmlal_high_u8, vmlal_u8, vmlsl_high_u8, vmlsl_u8, vmull_high_u8,
+    vmull_u8, vorrq_u8, vqaddq_u8, vqrshrun_high_n_s16, vqrshrun_n_s16, vqsubq_u8, vqtbl1q_u8,
+    vreinterpretq_s16_u16, vreinterpretq_u8_s8, vrhaddq_u8, vshrq_n_u8, vst1q_u8, vsubq_u8,
 };
 
 use super::{blocks, blocks_mut, spans};
-use crate::plain::{self, BESIDE, NOISE, Near, SLANTED, STANDS, TILE, Tally};
+use crate::plain::{self, BESIDE, Counts, NOISE, Near, STANDS, TILE, Tally};
 use crate::weights::{CLASSES, Weights};
+
+mod edge;
+
+use edge::edge_blocks;
 
 /// Calls a function compiled for NEON.
 macro_rules! checked {
@@ -27,18 +31,17 @@ pub(super) fn differ(a: &[u8], b: &[u8], out: &mut [u8]) {
     checked!(differ_with(a, b, out));
 }
 
-/// [`plain::steps`] and [`plain::smooth`].
-pub(super) fn moved(apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u8]) {
-    checked!(moved_with(apart, step, raw, out));
-}
-
-/// [`plain::spread`].
-pub(super) fn spread(line: &[u8], out: &mut [u8]) {
-    checked!(spread_with(line, out));
+/// [`plain::steps`] and [`plain::smooth`] of padded rows.
+pub(super) fn moved(apart: [&[u8]; 5], step: usize, out: &mut [u8]) {
+    // Where a row is short of its blocks nothing is made, which no caller has.
+    let _ = match step {
+        1 => checked!(moved_with::<15, 1>(apart, out)),
+        _ => checked!(moved_with::<14, 2>(apart, out)),
+    };
 }
 
 /// [`plain::stand`].
-pub(super) fn stand(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
+pub(super) fn stand(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: Counts<'_>) {
     checked!(stand_with(apart, woven, around, counts));
 }
 
@@ -91,107 +94,98 @@ fn put(samples: uint8x16_t, out: &mut [u8; 16]) {
 
 #[target_feature(enable = "neon")]
 fn differ_with(a: &[u8], b: &[u8], out: &mut [u8]) {
-    let (a_blocks, b_blocks) = (a.as_chunks::<16>().0, b.as_chunks::<16>().0);
-    for (n, out) in out.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        put(vabdq_u8(at(a_blocks, n), at(b_blocks, n)), out);
+    let whole = a.len() & !15;
+    let pairs = a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0);
+    for ((a, b), out) in pairs.zip(out.as_chunks_mut::<16>().0) {
+        put(vabdq_u8(load(a), load(b)), out);
     }
-    plain::differ(a.len() & !15, a, b, out);
+    plain::differ(whole, a, b, out);
 }
 
+/// The samples a step before and after each are those of the block before it from `BEFORE` on, and of this one
+/// from `AFTER` on. None where a row is too short.
 #[target_feature(enable = "neon")]
-fn moved_with(apart: [&[u8]; 5], step: usize, raw: &mut [u8], out: &mut [u8]) {
-    let wide = out.len();
-    let rows = apart.map(|line| line.as_chunks::<16>().0);
-    for (n, raw) in raw.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let [a, b, c, d, e] = rows.map(|row| at(row, n));
-        let around = vrhaddq_u8(vrhaddq_u8(b, d), vrhaddq_u8(a, e));
-        put(vrhaddq_u8(c, around), raw);
-    }
-    plain::steps(raw.len() & !15, apart, raw);
-    let inner = wide.saturating_sub(2 * step);
-    for (from, count) in spans(inner) {
-        let _ = smooth_blocks(raw, step, (from + step, count), out);
-    }
-    let ends = if inner < 16 {
-        [0..wide, 0..0]
-    } else {
-        [0..step, wide - step..wide]
-    };
-    for end in ends {
-        plain::smooth(end, raw, step, out);
-    }
-}
-
-/// [`plain::smooth`] of `count` blocks from sample `from` on; none where a line is too short.
-#[inline]
-#[target_feature(enable = "neon")]
-fn smooth_blocks(
-    raw: &[u8],
-    step: usize,
-    (from, count): (usize, usize),
+fn moved_with<const BEFORE: i32, const AFTER: i32>(
+    apart: [&[u8]; 5],
     out: &mut [u8],
 ) -> Option<()> {
-    let left = blocks(raw, from - step, count)?;
-    let here = blocks(raw, from, count)?;
-    let right = blocks(raw, from + step, count)?;
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
-        let sides = vrhaddq_u8(at(left, n), at(right, n));
-        put(vrhaddq_u8(sides, at(here, n)), out);
+    let out = out.as_chunks_mut::<16>().0;
+    let count = out.len();
+    let raw = |[a, b, c, d, e]: [uint8x16_t; 5]| {
+        vrhaddq_u8(c, vrhaddq_u8(vrhaddq_u8(b, d), vrhaddq_u8(a, e)))
+    };
+    let (mut before, mut here) = (raw(ahead(apart, 0)?), raw(ahead(apart, 1)?));
+    let [a, b, c, d, e] = apart.map(|row| blocks(row, 2 * 16, count));
+    let rows = [a?, b?, c?, d?, e?];
+    for (n, out) in (0..count).zip(out) {
+        let after = raw(rows.map(|row| at(row, n)));
+        let sides = vrhaddq_u8(
+            vextq_u8::<BEFORE>(before, here),
+            vextq_u8::<AFTER>(here, after),
+        );
+        put(vrhaddq_u8(sides, here), out);
+        (before, here) = (here, after);
     }
     Some(())
 }
 
-#[target_feature(enable = "neon")]
-fn spread_with(line: &[u8], out: &mut [u8]) {
-    let wide = out.len();
-    let inner = wide.saturating_sub(2);
-    for (from, count) in spans(inner) {
-        let _ = spread_blocks(line, (from + 1, count), out);
-    }
-    let ends = if inner < 16 {
-        [0..wide, 0..0]
-    } else {
-        [0..1, wide - 1..wide]
-    };
-    for end in ends {
-        plain::spread(end, line, out);
-    }
-}
-
-/// [`plain::spread`] of `count` blocks from sample `from` on; none where a line is too short.
+/// Block `n` of each of `rows`; none where one is too short.
 #[inline]
 #[target_feature(enable = "neon")]
-fn spread_blocks(line: &[u8], (from, count): (usize, usize), out: &mut [u8]) -> Option<()> {
-    let left = blocks(line, from - 1, count)?;
-    let here = blocks(line, from, count)?;
-    let right = blocks(line, from + 1, count)?;
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
-        let sides = vmaxq_u8(at(left, n), at(right, n));
-        put(vmaxq_u8(sides, at(here, n)), out);
-    }
-    Some(())
+fn ahead<const N: usize>(rows: [&[u8]; N], n: usize) -> Option<[uint8x16_t; N]> {
+    let enough = rows.iter().all(|row| row.len() >= 16 * (n + 1));
+    enough.then(|| rows.map(|row| at(row.as_chunks().0, n)))
 }
 
 #[target_feature(enable = "neon")]
-fn stand_with(apart: [&[u8]; 3], woven: [&[u8]; 2], around: [&[u8]; 2], counts: &mut [u8]) {
-    let whole = counts.len() & !15;
-    let apart_rows = apart.map(|line| line.as_chunks::<16>().0);
-    let woven_rows = woven.map(|line| line.as_chunks::<16>().0);
-    let around_rows = around.map(|line| line.as_chunks::<16>().0);
-    for (n, counts) in counts.as_chunks_mut::<16>().0.iter_mut().enumerate() {
-        let [above, here, below] = apart_rows.map(|row| at(row, n));
-        let most = vmaxq_u8(vmaxq_u8(above, below), here);
-        let twice = vqaddq_u8(most, most);
-        let twice_twice = vqaddq_u8(twice, twice);
+fn stand_with(
+    apart: [&[u8]; 3],
+    woven: [&[u8]; 2],
+    around: [&[u8]; 2],
+    Counts { each, flags }: Counts<'_>,
+) {
+    let whole = each.len() / 16;
+    let _ = stand_blocks(
+        apart,
+        [woven, around],
+        (each.as_chunks_mut().0, &mut *flags),
+    );
+    plain::stand(16 * whole, apart, woven, around, Counts { each, flags });
+}
+
+/// [`plain::stand`] of whole blocks; none where a line is too short.
+#[inline]
+#[target_feature(enable = "neon")]
+fn stand_blocks(
+    apart: [&[u8]; 3],
+    [[before, after], [above, below]]: [[&[u8]; 2]; 2],
+    (each, flags): (&mut [[u8; 16]], &mut [bool]),
+) -> Option<()> {
+    let count = each.len();
+    let most = |[above, here, below]: [uint8x16_t; 3]| vmaxq_u8(vmaxq_u8(above, below), here);
+    let row = |line| blocks(line, 0, count);
+    let woven_rows = [row(before)?, row(after)?];
+    let around_rows = [row(above)?, row(below)?];
+    let (mut before, mut here) = (most(ahead(apart, 0)?), most(ahead(apart, 1)?));
+    let [above, there, below] = apart.map(|row| blocks(row, 2 * 16, count));
+    let apart_rows = [above?, there?, below?];
+    for (n, (counts, flag)) in (0..count).zip(each.iter_mut().zip(flags)) {
         let [woven, around] =
             [woven_rows, around_rows].map(|[a, b]| vrhaddq_u8(at(a, n), at(b, n)));
         let out = vabdq_u8(woven, around);
-        let (stands, plainly) = (vcgtq_u8(out, most), vcgtq_u8(out, twice_twice));
-        let one = vdupq_n_u8(1);
-        let more = vaddq_u8(one, vandq_u8(plainly, one));
-        put(vandq_u8(vqaddq_u8(load(counts), more), stands), counts);
+        let after = most(apart_rows.map(|row| at(row, n)));
+        let sides = vmaxq_u8(vextq_u8::<15>(before, here), vextq_u8::<1>(here, after));
+        let over = vmaxq_u8(sides, here);
+        (before, here) = (here, after);
+        let twice = vqaddq_u8(over, over);
+        let (stands, plainly) = (vcgtq_u8(out, over), vcgtq_u8(out, vqaddq_u8(twice, twice)));
+        // All bits set are one less than none.
+        let more = vsubq_u8(vdupq_n_u8(1), plainly);
+        let counted = vandq_u8(vqaddq_u8(load(counts), more), stands);
+        put(counted, counts);
+        *flag = vmaxvq_u8(counted) >= STANDS;
     }
-    plain::stand(whole, apart, woven, around, counts);
+    Some(())
 }
 
 #[target_feature(enable = "neon")]
@@ -228,7 +222,7 @@ fn hold_blocks(
     let lines = above.zip(blocks_mut(below, from, count)?);
     let moved = blocks_mut(moved, from, count)?;
     let (stands, beside) = (vdupq_n_u8(STANDS), vdupq_n_u8(BESIDE as u8));
-    for (n, ((above, below), moved)) in lines.zip(moved).enumerate() {
+    for (n, ((above, below), moved)) in (0..count).zip(lines.zip(moved)) {
         let [still_above, still, still_below] = counts.map(|row| vcgeq_u8(at(row, n), stands));
         let any = vorrq_u8(vorrq_u8(still_above, still_below), still);
         if vmaxvq_u8(any) == 0 {
@@ -280,69 +274,8 @@ fn less([low, high]: [uint16x8_t; 2], samples: uint8x16_t, by: uint8x16_t) -> [u
     ]
 }
 
-/// The mean of the lines above and below along the edge, given with their neighbours on both sides.
-#[inline]
-#[target_feature(enable = "neon")]
-fn edge(
-    [a0, a1, a2, a3, a4]: [uint8x16_t; 5],
-    [b0, b1, b2, b3, b4]: [uint8x16_t; 5],
-) -> uint8x16_t {
-    let cost = |a: [uint8x16_t; 3], b: [uint8x16_t; 3]| {
-        let sides = vrhaddq_u8(vabdq_u8(a[0], b[0]), vabdq_u8(a[2], b[2]));
-        vrhaddq_u8(sides, vabdq_u8(a[1], b[1]))
-    };
-    let slanted = vdupq_n_u8(SLANTED as u8);
-    let straight = cost([a1, a2, a3], [b1, b2, b3]);
-    let down = vrhaddq_u8(a2, b2);
-    // No other costs less than this already: so it is wherever little happens.
-    if vmaxvq_u8(straight) <= SLANTED as u8 {
-        return down;
-    }
-    let right = vqaddq_u8(cost([a2, a3, a4], [b0, b1, b2]), slanted);
-    let left = vqaddq_u8(cost([a0, a1, a2], [b2, b3, b4]), slanted);
-    let taken = vcltq_u8(right, straight);
-    let mean = vbslq_u8(taken, vrhaddq_u8(a3, b1), down);
-    let taken = vcltq_u8(left, vminq_u8(straight, right));
-    vbslq_u8(taken, vrhaddq_u8(a1, b3), mean)
-}
-
 /// What the far lines' weights are moved up by, so that none is below zero.
 const UP: i8 = 32;
-
-/// [`edge`] in `count` blocks from sample `from` on, but where nothing moves; none where a line is too
-/// short. By itself, as what the samples are made of besides fills the registers.
-#[inline]
-#[target_feature(enable = "neon")]
-fn edge_blocks(
-    [above, below]: [&[u8]; 2],
-    moved: &[u8],
-    step: usize,
-    (from, count): (usize, usize),
-    out: &mut [u8],
-) -> Option<()> {
-    let row = |line, from| blocks(line, from, count);
-    let around = |line| {
-        Some([
-            row(line, from - 2 * step)?,
-            row(line, from - step)?,
-            row(line, from)?,
-            row(line, from + step)?,
-            row(line, from + 2 * step)?,
-        ])
-    };
-    let (above, below) = (around(above)?, around(below)?);
-    let moved = row(moved, from)?;
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
-        if vmaxvq_u8(at(moved, n)) == 0 {
-            continue;
-        }
-        put(
-            edge(above.map(|row| at(row, n)), below.map(|row| at(row, n))),
-            out,
-        );
-    }
-    Some(())
-}
 
 /// A plane's weights, each the sixteen numbers of its classes.
 struct Tables {
@@ -378,10 +311,17 @@ fn line_with(
         plain::line(near, (moved, weights), step, out);
         return;
     }
+    let Some(edges) = edges.get_mut(..wide) else {
+        return;
+    };
     let lines = [near.own[1], near.own[2]];
     let inner = wide.saturating_sub(4 * step);
     for (from, count) in spans(inner) {
-        let _ = edge_blocks(lines, moved, step, (from + 2 * step, count), edges);
+        let span = (from + 2 * step, count);
+        let _ = match step {
+            1 => edge_blocks::<1, 2>(lines, moved, span, edges),
+            _ => edge_blocks::<2, 4>(lines, moved, span, edges),
+        };
     }
     let ends = if inner < 16 {
         [0..wide, 0..0]
@@ -397,7 +337,7 @@ fn line_with(
 }
 
 /// [`plain::line`] of `count` blocks from sample `from` on; none where a line is too short.
-#[inline]
+#[inline(never)]
 #[target_feature(enable = "neon")]
 fn line_blocks(
     near: &Near<'_, u8>,
@@ -416,7 +356,7 @@ fn line_blocks(
     let (before_down, after_down) = (row(before_down, from)?, row(after_down, from)?);
     let moved = row(moved, from)?;
     let eight = vdupq_n_u8(8);
-    for (n, out) in blocks_mut(out, from, count)?.iter_mut().enumerate() {
+    for (n, out) in (0..count).zip(blocks_mut(out, from, count)?) {
         let moved = at(moved, n);
         let (before, after) = (at(before, n), at(after, n));
         let between = vrhaddq_u8(before, after);

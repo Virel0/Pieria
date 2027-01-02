@@ -91,6 +91,14 @@ interlaced, on the processor, before they are scaled and encoded. A crate of its
 - **Integers, with vector code** under `simd.md`'s rules for 8 bits, for SSE4.1 and NEON, held to its
   twins byte for byte by tests and the `deinterlace` fuzz target. Pictures of 10 bits have the plain
   code alone: interlaced ones are rare outside studios.
+- **A line at a time, from where the decoder has the picture** (Decided 2027-01-02): for H.264 of 8 bits
+  the decoder's picture and the one beside it are kept, not copied. The scaler asks for the rows it filters.
+  The kept field's are lent to it out of the decoder's memory, and the missing ones are made then, into
+  room for as many as an output row is made of. Each thread does both for its part of the picture, so one
+  start of threads does for two steps, and what is made is read while it is in the caches. Where parts
+  overlap, each counts for itself what stands still in its lines. A picture that isn't scaled is made whole
+  straight into the encoder's buffer. Other codecs' pictures, and those with a change of colours or 10 bits,
+  are made whole first as before, and come out the same.
 - **On two threads from four processors on** and one for every four where that is more, at most four, and
   no more than one for each 524,288 luma samples; scaling has as many where pictures are made whole
   first (`processor-scaling.md`). So a television or DVD picture is made on the thread that hands it on.
@@ -99,11 +107,12 @@ interlaced, on the processor, before they are scaled and encoded. A crate of its
 Why: old television and DVDs are interlaced, and on today's screens woven fields comb wherever
 something moves. A host's conversions of them needed ffmpeg's `bwdif` for that alone.
 
-What was measured is in `docs/benchmarks/2027-01-01-deinterlacing.md`.
+What was measured is in `docs/benchmarks/2027-01-01-deinterlacing.md`, and what reading pictures where they
+lie gained in `docs/benchmarks/2027-01-02-deinterlacing-in-place.md`.
 
 **Not within the speed rule yet** (`speed-and-memory.md`): interlaced H.264 at 1920x1080 scaled to 720
-rows takes 1.14 of ffmpeg's time on a low-power x86-64 machine, in half its memory, as decoding such
-frames takes the processor longer. Until it is within the rule, that conversion isn't taken over from
-ffmpeg, and the option being there doesn't say it is. 576i MPEG-2, and 1080i kept at its size, are within it.
+rows takes 1.04 of ffmpeg's time on a low-power x86-64 machine, in half its memory, where the rule is 1.03.
+Until it is within the rule, that conversion isn't taken over from ffmpeg, and the option being there doesn't
+say it is. 576i MPEG-2, and 1080i kept at its size, are within it.
 
 Date: 2027-01-01

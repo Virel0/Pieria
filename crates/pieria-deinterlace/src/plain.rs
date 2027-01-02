@@ -77,26 +77,25 @@ pub(crate) fn differ<S: Sample>(from: usize, a: &[S], b: &[S], out: &mut [u8]) {
     }
 }
 
-/// How much the picture moves at each sample of a line from sample `from` on, each by itself, from how
-/// far apart two pictures are two lines above it, one above, there, one below and two below: there
-/// counts as much as the four around it.
-pub(crate) fn steps(from: usize, apart: [&[u8]; 5], raw: &mut [u8]) {
-    let [a, b, c, d, e] = apart.map(|line| line.iter().skip(from));
+/// How much the picture moves at each sample of a line, each by itself, from how far apart two pictures are
+/// two lines above it, one above, there, one below and two below: there counts as much as the four around
+/// it.
+pub(crate) fn steps(apart: [&[u8]; 5], raw: &mut [u8]) {
+    let [a, b, c, d, e] = apart.map(<[u8]>::iter);
     let lines = a.zip(b).zip(c).zip(d).zip(e);
-    for (raw, ((((a, b), c), d), e)) in raw.iter_mut().skip(from).zip(lines) {
+    for (raw, ((((a, b), c), d), e)) in raw.iter_mut().zip(lines) {
         let [a, b, c, d, e] = [a, b, c, d, e].map(|&v| i32::from(v));
         *raw = mean(c, mean(mean(b, d), mean(a, e))) as u8;
     }
 }
 
-/// The same with the samples on both sides of each of `range`, `step` away.
-pub(crate) fn smooth(range: Range<usize>, raw: &[u8], step: usize, out: &mut [u8]) {
+/// The same with the samples on both sides of each, `step` away.
+pub(crate) fn smooth(raw: &[u8], step: usize, out: &mut [u8]) {
     let at = |x: isize| {
         let at = inside(x, raw.len(), step);
         i32::from(raw.get(at).copied().unwrap_or_default())
     };
-    let skipped = range.start;
-    for (x, out) in range.clone().zip(out.iter_mut().skip(skipped)) {
+    for (x, out) in (0..raw.len()).zip(out) {
         let (x, step) = (x as isize, step as isize);
         *out = mean(mean(at(x - step), at(x + step)), at(x)) as u8;
     }
@@ -109,39 +108,75 @@ pub(crate) const STANDS: u8 = 4;
 /// See [`STANDS`].
 pub(crate) const PLAINLY: i32 = 4;
 
-/// The most of each sample and those on both sides of it, for the samples `range` of a line.
-pub(crate) fn spread(range: Range<usize>, line: &[u8], out: &mut [u8]) {
-    let skipped = range.start;
-    for (x, out) in range.clone().zip(out.iter_mut().skip(skipped)) {
-        let from = x.saturating_sub(1);
-        let beside = line.iter().skip(from).take(x + 2 - from);
-        *out = beside.copied().max().unwrap_or_default();
+/// How many samples a row of how far two pictures are apart has before its line's first and after its last
+/// ([`pad`]): a block of the vector code's.
+pub(crate) const PAD: usize = 16;
+
+/// Has the first samples of a line of `wide`, `step` of them, stand for those before it, and the last ones
+/// for those after it, in a `row` that has the line from [`PAD`] on.
+pub(crate) fn pad(row: &mut [u8], wide: usize, step: usize) {
+    for at in 0..step {
+        for (to, from) in [
+            (PAD - step + at, PAD + at),
+            (PAD + wide + at, PAD + wide + at - step),
+        ] {
+            let sample = row.get(from).copied();
+            if let (Some(sample), Some(to)) = (sample, row.get_mut(to)) {
+                *to = sample;
+            }
+        }
     }
 }
 
-/// Counts one picture more for the samples of a line from sample `from` on that stand out, and none for
-/// the others: `apart` is how far two pictures are from each other around each sample on the line above,
-/// there and below ([`spread`]), `woven` the line in both, and `around` the lines above and below.
+/// The line in such a row.
+pub(crate) fn padded(row: &[u8], wide: usize) -> &[u8] {
+    row.get(PAD..PAD + wide).unwrap_or_default()
+}
+
+/// The samples of a line one of its flags tells of: a block of the vector code's.
+pub(crate) const FLAGGED: usize = 16;
+
+/// How many pictures in a row each sample of a line has stood out in, and for each [`FLAGGED`] of them
+/// whether any has in enough to be held for still.
+#[derive(Debug, Default)]
+pub(crate) struct Counts<'c> {
+    pub(crate) each: &'c mut [u8],
+    pub(crate) flags: &'c mut [bool],
+}
+
+/// Counts one picture more for the samples of a line from sample `from` on, the first of a flag's, that stand
+/// out, and none for the others: `apart` is how far two pictures are from each other on the line above,
+/// there and below, each [`pad`]ded, of which the most around a sample counts, `woven` the line in both, and
+/// `around` the lines above and below.
 pub(crate) fn stand<S: Sample>(
     from: usize,
     apart: [&[u8]; 3],
     woven: [&[S]; 2],
     around: [&[S]; 2],
-    counts: &mut [u8],
+    counts: Counts<'_>,
 ) {
-    for (x, count) in counts.iter_mut().enumerate().skip(from) {
-        let most = apart.iter().filter_map(|line| line.get(x)).max();
-        let most = most.copied().map_or(0, i32::from);
-        let [woven, around] = [woven, around].map(|pair| {
-            let [a, b] = pair.map(|line| line.get(x).copied().unwrap_or_default().int());
-            mean(a, b)
-        });
-        let out = ((woven - around).abs() >> S::FINER).min(255);
-        *count = match out {
-            out if out > (PLAINLY * most).min(255) => count.saturating_add(2),
-            out if out > most => count.saturating_add(1),
-            _ => 0,
-        };
+    let parts = counts.each.chunks_mut(FLAGGED).zip(counts.flags);
+    for (n, (part, to)) in parts.enumerate().skip(from / FLAGGED) {
+        let mut longest = 0;
+        for (x, count) in (n * FLAGGED..).zip(part) {
+            let beside = |line: &&[u8]| {
+                let beside = line.get(PAD + x - 1..PAD + x + 2).unwrap_or_default();
+                beside.iter().copied().max()
+            };
+            let most = apart.iter().filter_map(beside).max().map_or(0, i32::from);
+            let [woven, around] = [woven, around].map(|pair| {
+                let [a, b] = pair.map(|line| line.get(x).copied().unwrap_or_default().int());
+                mean(a, b)
+            });
+            let out = ((woven - around).abs() >> S::FINER).min(255);
+            *count = match out {
+                out if out > (PLAINLY * most).min(255) => count.saturating_add(2),
+                out if out > most => count.saturating_add(1),
+                _ => 0,
+            };
+            longest = longest.max(*count);
+        }
+        *to = longest >= STANDS;
     }
 }
 

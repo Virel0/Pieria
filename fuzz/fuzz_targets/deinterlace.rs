@@ -1,13 +1,14 @@
 //! Makes whole pictures of any bytes with `pieria-deinterlace`, at sizes, a depth, a first field and
 //! a picture beside it that the first bytes choose, and a few more after it in turns, which what has
 //! stood still is told from: nothing panics, the vector code gives its
-//! twins' bytes, and a picture that comes out has its first field's lines as they were.
+//! twins' bytes, a picture that comes out has its first field's lines as they were, and it is the same
+//! read where a decoder has it, its planes apart and its fields too, whole or a line at a time.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use pieria_core::Limits;
-use pieria_deinterlace::{First, Near, Shape, twins};
+use pieria_deinterlace::{Fields, First, Lying, Maker, Near, Shape, twins};
 
 fuzz_target!(|data: &[u8]| {
     let Some((&[w, h, form, apart], bytes)) = data.split_first_chunk::<4>() else {
@@ -44,6 +45,14 @@ fuzz_target!(|data: &[u8]| {
         2 => Near::After(&beside[..]),
         _ => Near::Alone,
     };
+    // The same where they lie, each field by itself or both in one buffer.
+    let lie = depth == 8 && form >> 5 != 7 && w > 0 && h > 0;
+    let gap = if form & 1 == 0 { usize::from(apart % 20) } else { 0 };
+    let planes = [&now, &beside].map(|picture| match lie {
+        true => lay([w, h], picture, gap),
+        false => Default::default(),
+    });
+    let [now_there, beside_there] = planes.each_ref().map(|planes| there(shape.size, planes, w + gap));
     let mut told = None;
     for mut deinterlacer in twins::deinterlacers(&Limits::default()) {
         let mut all = Vec::new();
@@ -60,6 +69,54 @@ fuzz_target!(|data: &[u8]| {
             }
             all.push((made, out));
         }
+        if lie {
+            let mut again = deinterlacer.clone();
+            again.restart();
+            let near = match near {
+                Near::Before(_) => Near::Before(&beside_there),
+                Near::After(_) => Near::After(&beside_there),
+                Near::Alone => Near::Alone,
+            };
+            let turns = [
+                (&now_there, near),
+                (&beside_there, Near::Before(&now_there)),
+                (&now_there, Near::Before(&beside_there)),
+                (&beside_there, Near::Before(&now_there)),
+            ];
+            for (n, ((now, near), (made, want))) in turns.into_iter().zip(&all).enumerate() {
+                let making = again.lying((now, first), near, false).unwrap();
+                assert_eq!(Ok(making.is_some()), *made);
+                let Some(making) = making else { continue };
+                let mut out = Vec::new();
+                match (n + usize::from(apart)) % 3 {
+                    0 => making.whole(false, &mut out).unwrap(),
+                    1 => {
+                        making.whole(true, &mut out).unwrap();
+                        assert!(out == planar([w, h], want));
+                        continue;
+                    }
+                    _ => {
+                        // Parts that overlap, each of whose lines are the picture's.
+                        let (a, b) = (h * usize::from(apart) / 255, h / 2);
+                        let reaches = [0..a.max(b), a.min(b)..h];
+                        let want = planar([w, h], want);
+                        for (mut maker, reach) in making.parts(&reaches).into_iter().zip(reaches) {
+                            for y in reach {
+                                check(&mut maker, (0, y), w, &want);
+                                if y % 2 == 0 {
+                                    let (wide, high) = (w.div_ceil(2), h.div_ceil(2));
+                                    let chroma = &want[w * h..];
+                                    check(&mut maker, (1, y / 2), wide, chroma);
+                                    check(&mut maker, (2, y / 2), wide, &chroma[wide * high..]);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                assert!(out == *want);
+            }
+        }
         let alike = deinterlacer.alike(shape, [&now, &beside], None);
         let repeats = deinterlacer.alike(shape, [&now, &beside], Some(&picture(1)));
         let got = (all, alike, repeats);
@@ -73,4 +130,44 @@ fn kept(was: &[u8], is: &[u8], row: usize, first: First) {
     for (was, is) in lines.skip(usize::from(first == First::Bottom)).step_by(2) {
         assert_eq!(was, is);
     }
+}
+
+/// Checks that line `y` of `plane` is the one `want` has, of lines of `wide`.
+fn check(maker: &mut Maker<'_, '_>, (plane, y): (usize, usize), wide: usize, want: &[u8]) {
+    let mut line = vec![0; wide];
+    match maker.lent(plane, y) {
+        Some(lent) => line.copy_from_slice(lent),
+        None => maker.make(plane, y, &mut line),
+    }
+    assert!(line == want[y * wide..][..wide], "{plane} {y}");
+}
+
+/// NV12's `picture` with all of Cb and then all of Cr.
+fn planar([w, h]: [usize; 2], picture: &[u8]) -> Vec<u8> {
+    let (luma, chroma) = picture.split_at(w * h);
+    let of = |channel| chroma.iter().skip(channel).step_by(2);
+    luma.iter().chain(of(0)).chain(of(1)).copied().collect()
+}
+
+/// The fields of each plane of NV12's `picture`, `gap` samples after each line.
+fn lay([w, h]: [usize; 2], picture: &[u8], gap: usize) -> [[Vec<u8>; 2]; 3] {
+    let planar = planar([w, h], picture);
+    let (luma, chroma) = planar.split_at(w * h);
+    let (cb, cr) = chroma.split_at(chroma.len() / 2);
+    [(luma, w), (cb, w.div_ceil(2)), (cr, w.div_ceil(2))].map(|(samples, wide)| {
+        // Lines of chroma are as far apart as luma's.
+        let gap = vec![7; w + gap - wide];
+        [0, 1].map(|first| {
+            let lines = samples.chunks(wide).skip(first).step_by(2);
+            lines.flat_map(|line| [line, &gap].concat()).collect()
+        })
+    })
+}
+
+fn there(size: [u32; 2], planes: &[[Vec<u8>; 2]; 3], stride: usize) -> Lying<'_> {
+    let planes = planes.each_ref().map(|fields| Fields {
+        samples: fields.each_ref().map(Vec::as_slice),
+        stride,
+    });
+    Lying { size, planes }
 }

@@ -1,9 +1,12 @@
 //! One plane of a picture, or a pair of chroma's, on its way to another grid of samples.
 
+use std::ops::Range;
+
+use crate::held::Held;
 use crate::plain;
 use crate::simd::{self, Level};
 use crate::taps::{Along, Grid, MOST, PAD, Taps};
-use crate::{Rows, Settings};
+use crate::{Making, Rows, Settings};
 
 /// A plane's way from the source's samples to the output's.
 #[derive(Debug, Clone)]
@@ -32,50 +35,13 @@ pub(crate) enum Source<'a> {
 /// put out apart have a slice each.
 pub(crate) type Band<'a> = (usize, [&'a mut [u8]; 2]);
 
-/// The rows of a [`Source::Rows`] around the one worked on, as they were given: few enough to stay
-/// in a processor's nearest caches, where a whole picture would go to memory and back.
-#[derive(Debug, Clone)]
-pub(crate) struct Held {
-    bytes: Vec<u8>,
-    /// The row in each place, if any.
-    rows: [Option<usize>; MOST],
-}
-
-impl Held {
-    fn new() -> Self {
-        Self {
-            bytes: Vec::new(),
-            rows: [None; MOST],
-        }
-    }
-
-    /// Row `y`'s place among `places`, of `bytes` each.
-    fn place(y: usize, places: usize, bytes: usize) -> (usize, std::ops::Range<usize>) {
-        let place = y % places.clamp(1, MOST);
-        (place, place * bytes..(place + 1) * bytes)
-    }
-
-    /// Has row `y` of `picture`, which is `bytes` long, in its place among `places`.
-    fn hold(&mut self, picture: &dyn Rows, chroma: bool, y: usize, [places, bytes]: [usize; 2]) {
-        let (place, within) = Self::place(y, places, bytes);
-        if self.bytes.len() < places * bytes {
-            self.bytes.resize(places * bytes, 0);
-        }
-        let (Some(held), Some(row)) = (self.rows.get_mut(place), self.bytes.get_mut(within)) else {
-            return;
-        };
-        if *held != Some(y) {
-            picture.row(chroma, y, row);
-            *held = Some(y);
-        }
-    }
-}
-
 /// The rows between the steps.
 #[derive(Debug, Clone)]
 pub(crate) struct Scratch {
     /// Rows of luma and of chroma given one at a time.
     held: [Held; 2],
+    /// Rows of luma, Cb and Cr made for it.
+    made: [Held; 3],
     /// A row filtered down.
     down: Vec<i16>,
     /// The same as filters across read it: a channel at a time, its edges repeated.
@@ -92,7 +58,8 @@ impl Scratch {
         let wide = |[wide, _]: [u32; 2]| wide.next_multiple_of(2) as usize;
         let [from, to] = [settings.input, settings.output].map(wide);
         Self {
-            held: [Held::new(), Held::new()],
+            held: [(); 2].map(|()| Held::new()),
+            made: [(); 3].map(|()| Held::new()),
             down: vec![0; from],
             padded: vec![0; from + 2 * PAD],
             across: [(); 2].map(|()| vec![0; to]),
@@ -102,8 +69,8 @@ impl Scratch {
 
     /// Forgets the rows of the picture before.
     pub(crate) fn begin(&mut self) {
-        for held in &mut self.held {
-            held.rows = [None; MOST];
+        for held in self.held.iter_mut().chain(&mut self.made) {
+            held.forget();
         }
     }
 }
@@ -201,14 +168,15 @@ impl Plane {
         let held = if chroma { of_chroma } else { of_luma };
         if let Source::Rows(picture) = source {
             for y in (first..).take(places) {
-                held.hold(picture, chroma, within(y), [places, bytes]);
+                let y = within(y);
+                held.hold(y, [places, bytes], |row| picture.row(chroma, y, row));
             }
         }
         let row = |y: i32| {
             let y = within(y);
             match source {
                 Source::Packed(source) => source.get(y * bytes..(y + 1) * bytes),
-                Source::Rows(_) => held.bytes.get(Held::place(y, places, bytes).1),
+                Source::Rows(_) => held.row(y, [places, bytes]),
             }
             .unwrap_or_default()
         };
@@ -222,29 +190,87 @@ impl Plane {
         down
     }
 
-    /// [`Plane::down`] of one `channel` alone, from rows lent by a picture of 8 bits: how many
-    /// samples `down` then has, or none if it doesn't lend them all.
+    /// [`Plane::down`] of one `channel` alone into `padded`, from rows lent by a picture of 8 bits: none
+    /// if it doesn't lend them all.
     fn down_lent(
         &self,
         y: usize,
         (source, channel): (Source<'_>, usize),
-        down: &mut [i16],
+        padded: &mut [i16],
         level: Level,
-    ) -> Option<usize> {
+    ) -> Option<()> {
         let Source::Rows(picture) = source else {
             return None;
         };
-        let [width, height] = self.size;
-        let wide = width / self.channels;
         let (first, weights) = self.rows.at(y);
         let mut rows = [&[][..]; MOST];
         for (at, y) in rows.iter_mut().zip(first..).take(weights.len()) {
-            let y = usize::try_from(y).unwrap_or(0).min(height - 1);
-            *at = picture.line(channel + self.channels - 1, y)?.get(..wide)?;
+            *at = picture.line(channel + self.channels - 1, self.within(y))?;
         }
-        let rows = rows.get(..weights.len())?;
-        simd::down(level, rows, weights, 8, down.get_mut(..wide)?);
-        Some(wide)
+        self.down_into(rows.get(..weights.len())?, weights, padded, level)
+    }
+
+    /// The same from rows that `source` lends, or makes in `held`.
+    fn down_made<'p>(
+        &self,
+        y: usize,
+        (source, channel): (&mut impl Making<'p>, usize),
+        (held, padded): (&mut Held, &mut [i16]),
+        level: Level,
+    ) -> Option<()> {
+        let plane = channel + self.channels - 1;
+        let wide = self.size[0] / self.channels;
+        let (first, weights) = self.rows.at(y);
+        let places = weights.len();
+        for y in (first..).take(places).map(|y| self.within(y)) {
+            if source.lent(plane, y).is_none() {
+                held.hold(y, [places, wide], |row| source.make(plane, y, row));
+            }
+        }
+        let mut rows = [&[][..]; MOST];
+        for (at, y) in rows.iter_mut().zip(first..).take(places) {
+            let y = self.within(y);
+            *at = match source.lent(plane, y) {
+                Some(row) => row,
+                None => held.row(y, [places, wide])?,
+            };
+        }
+        self.down_into(rows.get(..places)?, weights, padded, level)
+    }
+
+    /// The row of the source that stands for its row `y`, which may be outside of it.
+    fn within(&self, y: i32) -> usize {
+        usize::try_from(y).unwrap_or(0).min(self.size[1] - 1)
+    }
+
+    /// Filters `rows` of one channel, of 8 bits, down into `padded`.
+    fn down_into(
+        &self,
+        rows: &[&[u8]],
+        weights: &[i16],
+        padded: &mut [i16],
+        level: Level,
+    ) -> Option<()> {
+        let wide = self.size[0] / self.channels;
+        if rows.iter().any(|row| row.len() < wide) {
+            return None;
+        }
+        simd::down(level, rows, weights, 8, padded.get_mut(PAD..PAD + wide)?);
+        repeat_edges(padded, wide);
+        Some(())
+    }
+
+    /// The rows of the source that rows `range` put out are made of.
+    pub(crate) fn reach(&self, range: Range<usize>) -> Range<usize> {
+        let reach = |y: usize| {
+            let (first, weights) = self.rows.at(y);
+            let last = first + weights.len() as i32 - 1;
+            self.within(first)..self.within(last) + 1
+        };
+        let range = range.start..range.end.min(self.rows.len());
+        let all = range.map(reach);
+        all.reduce(|a, b| a.start.min(b.start)..a.end.max(b.end))
+            .unwrap_or(0..0)
     }
 
     /// Scales `source`, samples of `depth` bits, into the rows of `band`: a pair of channels in
@@ -252,13 +278,10 @@ impl Plane {
     pub(crate) fn scale(
         &self,
         source: (Source<'_>, u8),
-        ((from, [out, second]), apart): (Band<'_>, bool),
+        (band, apart): (Band<'_>, bool),
         scratch: &mut Scratch,
         level: Level,
     ) {
-        let wide = self.columns.len();
-        let within = if apart { 1 } else { self.channels };
-        let high = out.len() / (wide * within).max(1);
         let Scratch {
             held,
             down,
@@ -266,15 +289,13 @@ impl Plane {
             across,
             ..
         } = scratch;
-        for (n, y) in (from..).enumerate().take(high) {
+        self.each_row((band, apart), across, |y, channels| {
             // Whether `down` has both channels in turns.
             let mut both = false;
-            for (channel, across) in across.iter_mut().enumerate().take(self.channels) {
+            for (channel, out) in channels.into_iter().enumerate().take(self.channels) {
                 let lent = (!both && source.1 == 8)
-                    .then(|| self.down_lent(y, (source.0, channel), down, level));
-                if let Some(count) = lent.flatten() {
-                    pad(down.get(..count).unwrap_or_default(), None, padded);
-                } else {
+                    .then(|| self.down_lent(y, (source.0, channel), padded, level));
+                if lent.flatten().is_none() {
                     if !both {
                         self.down(y, source, (held, down), level);
                         both = true;
@@ -282,27 +303,70 @@ impl Plane {
                     let down = down.get(..self.size[0]).unwrap_or_default();
                     pad(down, (self.channels > 1).then_some(channel), padded);
                 }
-                let row = if apart || self.channels == 1 {
-                    let out = if channel == 0 {
-                        &mut *out
-                    } else {
-                        &mut *second
-                    };
-                    out.get_mut(n * wide..(n + 1) * wide)
-                } else {
-                    across.get_mut(..wide)
-                };
-                let row = row.unwrap_or_default();
-                simd::across(level, padded, &self.columns, self.bias, row);
+                simd::across(level, padded, &self.columns, self.bias, out);
             }
-            if apart || self.channels == 1 {
-                continue;
+        });
+    }
+
+    /// The same of 8 bits whose rows `source` lends or makes.
+    pub(crate) fn scale_made<'p>(
+        &self,
+        source: &mut impl Making<'p>,
+        (band, apart): (Band<'_>, bool),
+        scratch: &mut Scratch,
+        level: Level,
+    ) {
+        let Scratch {
+            made,
+            padded,
+            across,
+            ..
+        } = scratch;
+        let [luma, chroma @ ..] = made;
+        let made = if self.channels > 1 {
+            chroma
+        } else {
+            std::slice::from_mut(luma)
+        };
+        self.each_row((band, apart), across, |y, channels| {
+            for ((channel, out), held) in channels.into_iter().enumerate().zip(&mut *made) {
+                // A row that is missing would be a fault of the source's, which leaves the last one.
+                let _ = self.down_made(y, (source, channel), (held, padded), level);
+                simd::across(level, padded, &self.columns, self.bias, out);
             }
-            let row = out.get_mut(2 * n * wide..2 * (n + 1) * wide);
-            let (row, _) = row.unwrap_or_default().as_chunks_mut::<2>();
-            let [cb, cr] = across;
-            for ((at, &cb), &cr) in row.iter_mut().zip(cb.iter()).zip(cr.iter()) {
-                *at = [cb, cr];
+        });
+    }
+
+    /// Has `make` put each row of `band` out, given its number and where each of its channels goes: if
+    /// they aren't `apart`, two of them through `across`.
+    fn each_row(
+        &self,
+        ((from, [out, second]), apart): (Band<'_>, bool),
+        across: &mut [Vec<u8>; 2],
+        mut make: impl FnMut(usize, [&mut [u8]; 2]),
+    ) {
+        let wide = self.columns.len().max(1);
+        if self.channels == 1 {
+            for (y, out) in (from..).zip(out.chunks_exact_mut(wide)) {
+                make(y, [out, &mut []]);
+            }
+        } else if apart {
+            let rows = out
+                .chunks_exact_mut(wide)
+                .zip(second.chunks_exact_mut(wide));
+            for (y, (cb, cr)) in (from..).zip(rows) {
+                make(y, [cb, cr]);
+            }
+        } else {
+            let [cb, cr] = across
+                .each_mut()
+                .map(|row| row.get_mut(..wide).unwrap_or_default());
+            for (y, row) in (from..).zip(out.chunks_exact_mut(2 * wide)) {
+                make(y, [&mut *cb, &mut *cr]);
+                let (row, _) = row.as_chunks_mut::<2>();
+                for ((at, &cb), &cr) in row.iter_mut().zip(&*cb).zip(&*cr) {
+                    *at = [cb, cr];
+                }
             }
         }
     }
@@ -366,10 +430,7 @@ impl Plane {
 fn pad(row: &[i16], channel: Option<usize>, out: &mut [i16]) {
     let (pairs, _) = row.as_chunks::<2>();
     let count = channel.map_or(row.len(), |_| pairs.len());
-    let Some((left, rest)) = out.split_at_mut_checked(PAD) else {
-        return;
-    };
-    let Some((within, right)) = rest.split_at_mut_checked(count) else {
+    let Some(within) = out.get_mut(PAD..PAD + count) else {
         return;
     };
     match channel {
@@ -383,6 +444,18 @@ fn pad(row: &[i16], channel: Option<usize>, out: &mut [i16]) {
             .zip(pairs)
             .for_each(|(at, [_, s])| *at = *s),
     }
+    repeat_edges(out, count);
+}
+
+/// Has the first and the last of the `count` samples from [`PAD`] on stand for the [`PAD`] before and
+/// after them.
+fn repeat_edges(out: &mut [i16], count: usize) {
+    let Some((left, rest)) = out.split_at_mut_checked(PAD) else {
+        return;
+    };
+    let Some((within, right)) = rest.split_at_mut_checked(count) else {
+        return;
+    };
     left.fill(within.first().copied().unwrap_or(0));
     let last = within.last().copied().unwrap_or(0);
     right.iter_mut().take(PAD).for_each(|at| *at = last);
