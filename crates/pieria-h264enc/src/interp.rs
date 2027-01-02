@@ -82,8 +82,14 @@ fn plane(
 ) -> Plane {
     let mut out = [[0; SIDE]; SIDE];
     let mut lines = [&[0; 32]; TAKEN];
-    for (into, line) in lines.iter_mut().zip(y - 2..).take(rows + 5) {
-        let Some(line) = window.luma_line(x - 2, line).first_chunk() else {
+    // The lines found once and the end of what is taken worked out once: one comparison a line.
+    let held = window.luma_lines(x - 2, y - 2, rows + 5);
+    let held = held.and_then(|(held, at)| Some((held, at, at.checked_add(32)?)));
+    let Some((held, at, end)) = held.filter(|_| rows + 5 <= TAKEN) else {
+        return plane_at_end(window, half, (x, y), (columns, rows));
+    };
+    for (into, line) in lines.iter_mut().zip(held) {
+        let Some(line) = line.get(at..end).and_then(<[u8]>::first_chunk) else {
             return plane_at_end(window, half, (x, y), (columns, rows));
         };
         *into = line;
