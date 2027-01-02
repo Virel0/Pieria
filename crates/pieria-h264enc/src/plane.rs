@@ -113,19 +113,10 @@ impl<'s> Window<'s> {
         let plane = |of: fn(&Strip) -> &[u8], half: usize| {
             let (side, lift) = (16 / half, LIFT / half);
             let lines = top / half as isize..end / half as isize;
-            // A strip is asked for once for its lines, not for each.
-            let mut last = None;
-            let mut line = |line: isize| {
+            let line = |line: isize| {
                 let line = line.clamp(0, (rows * side) as isize - 1) as usize;
                 let row = ((line + lift) / side).min(rows - 1);
-                let strip = match last {
-                    Some((of, strip)) if of == row => strip,
-                    _ => {
-                        let strip = strip(row)?;
-                        last = Some((row, strip));
-                        strip
-                    }
-                };
+                let strip = strip(row)?;
                 let stride = strip.stride / half;
                 let start = (line + lift - row * side) * stride;
                 of(strip).get(start..start + stride)
