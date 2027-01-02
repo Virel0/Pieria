@@ -91,9 +91,10 @@ interlaced, on the processor, before they are scaled and encoded. A crate of its
 - **Integers, with vector code** under `simd.md`'s rules for 8 bits, for SSE4.1 and NEON, held to its
   twins byte for byte by tests and the `deinterlace` fuzz target. Pictures of 10 bits have the plain
   code alone: interlaced ones are rare outside studios.
-- **On as many threads as scaling has** (`processor-scaling.md`): one for every four processors, at most
-  four, and one for each 524,288 luma samples. So a television or DVD picture, and every picture on four
-  processors, is made on the thread that hands it on. Every count makes the same pictures.
+- **On two threads from four processors on** and one for every four where that is more, at most four, and
+  no more than one for each 524,288 luma samples; scaling has as many where pictures are made whole
+  first (`processor-scaling.md`). So a television or DVD picture is made on the thread that hands it on.
+  Every count makes the same pictures.
 
 Why: old television and DVDs are interlaced, and on today's screens woven fields comb wherever
 something moves. A host's conversions of them needed ffmpeg's `bwdif` for that alone.
@@ -101,7 +102,7 @@ something moves. A host's conversions of them needed ffmpeg's `bwdif` for that a
 What was measured is in `docs/benchmarks/2027-01-01-deinterlacing.md`.
 
 **Not within the speed rule yet** (`speed-and-memory.md`): interlaced H.264 at 1920x1080 scaled to 720
-rows takes 1.23 of ffmpeg's time on a low-power x86-64 machine, in half its memory, as decoding such
+rows takes 1.14 of ffmpeg's time on a low-power x86-64 machine, in half its memory, as decoding such
 frames takes the processor longer. Until it is within the rule, that conversion isn't taken over from
 ffmpeg, and the option being there doesn't say it is. 576i MPEG-2, and 1080i kept at its size, are within it.
 

@@ -90,7 +90,7 @@ impl Deinterlacing {
     /// For pictures whose fields `fields` tells of, in segments that start at `starts`.
     pub(super) fn new(fields: Fields, starts: Vec<i64>, limits: &Limits) -> Self {
         Self {
-            deinterlacer: Deinterlacer::threaded(scaling::beside_coding(), limits),
+            deinterlacer: Deinterlacer::threaded(scaling::beside_coding(true), limits),
             fields,
             starts,
             times: None,
@@ -312,6 +312,9 @@ impl Hosted<'_> {
         };
         let fields = decoder.follow_fields();
         self.deinterlacing = Some(Deinterlacing::new(fields, starts, &self.host.limits));
+        if let Some(scaling) = self.host.scaling.as_mut() {
+            scaling.after_deinterlacing = true;
+        }
         Ok(())
     }
 

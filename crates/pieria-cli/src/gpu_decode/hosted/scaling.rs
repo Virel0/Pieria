@@ -38,6 +38,8 @@ type Given<'f> = (&'f Frame<'f>, Option<&'f Held<'f>>);
 /// The scaler, and the picture it made last.
 pub(super) struct Scaling<'g> {
     limits: Limits,
+    /// Whether interlaced pictures are made whole first, by the thread that scales them.
+    pub(super) after_deinterlacing: bool,
     /// The settings it was made for.
     scaler: Option<(Scaler, Settings)>,
     scaled: Vec<u8>,
@@ -60,6 +62,7 @@ impl Scaling<'_> {
     pub(super) fn new(limits: &Limits) -> Self {
         Self {
             limits: *limits,
+            after_deinterlacing: false,
             scaler: None,
             scaled: Vec::new(),
             burned: None,
@@ -117,7 +120,11 @@ impl Scaling<'_> {
                 if settings.output.bit_depth > 8 && !encoded_here {
                     return Err(refused());
                 }
-                let scaler = scaler_for(&mut self.scaler, settings, &self.limits)?;
+                let scaler = scaler_for(
+                    &mut self.scaler,
+                    settings,
+                    (&self.limits, self.after_deinterlacing),
+                )?;
                 if scaler.set_planes(planes) {
                     chroma = Chroma::Planes;
                 }
@@ -201,7 +208,11 @@ impl Scaling<'_> {
             .map_err(crate::failure)?;
         let mut settings = *settings;
         settings.input.bit_depth = composed;
-        let scaler = scaler_for(&mut self.scaler, &settings, &self.limits)?;
+        let scaler = scaler_for(
+            &mut self.scaler,
+            &settings,
+            (&self.limits, self.after_deinterlacing),
+        )?;
         let parts = step.conversion.parts();
         let coding = pieria_scale::Coding {
             zeros: parts.offset.map(|o| o * parts.scale),
@@ -220,11 +231,11 @@ impl Scaling<'_> {
 fn scaler_for<'s>(
     held: &'s mut Option<(Scaler, Settings)>,
     settings: &Settings,
-    limits: &Limits,
+    with: (&Limits, bool),
 ) -> Result<&'s mut Scaler, Stopped> {
     let made = match held.take() {
         Some((made, s)) if s == *settings => made,
-        _ => scaler(settings, limits)?,
+        _ => scaler(settings, with)?,
     };
     Ok(&mut held.insert((made, *settings)).0)
 }
@@ -243,14 +254,27 @@ fn scaling_alone(processors: usize) -> Threads {
     Threads::new((processors / 4).clamp(1, Threads::DEFAULT_MAX))
 }
 
-/// [`scaling_alone`] for the processors there are, which making a picture whole takes too
-/// ([`super::deinterlacing`]).
-pub(super) fn beside_coding() -> Threads {
-    scaling_alone(std::thread::available_parallelism().map_or(1, NonZeroUsize::get))
+/// The same where pictures are made whole as well ([`super::deinterlacing`]), for either: two at least from
+/// four processors on. On one thread the two take longer than the decoder and encoder leave for them there.
+fn scaling_whole(processors: usize) -> Threads {
+    let least = if processors < 4 { 1 } else { 2 };
+    Threads::new(scaling_alone(processors).get().max(least))
 }
 
-/// The scaler that does what `settings` say.
-fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
+/// [`scaling_alone`] for the processors there are, or [`scaling_whole`] with `deinterlacing`.
+pub(super) fn beside_coding(deinterlacing: bool) -> Threads {
+    let processors = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
+    match deinterlacing {
+        true => scaling_whole(processors),
+        false => scaling_alone(processors),
+    }
+}
+
+/// The scaler that does what `settings` say, of pictures made whole first with `deinterlacing`.
+fn scaler(
+    settings: &Settings,
+    (limits, deinterlacing): (&Limits, bool),
+) -> Result<Scaler, Stopped> {
     let Settings {
         input,
         output,
@@ -310,7 +334,7 @@ fn scaler(settings: &Settings, limits: &Limits) -> Result<Scaler, Stopped> {
         ..*limits
     };
     let threads = match colour {
-        Colour::Keep => beside_coding(),
+        Colour::Keep => beside_coding(deinterlacing),
         _ => Threads::default(),
     };
     let made = match deep {

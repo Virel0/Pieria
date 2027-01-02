@@ -105,6 +105,9 @@ are laid over them there.
   took 0.34 s and ffmpeg 0.34 s. Four cores keep one thread: the decoder and the encoder have them
   busy 97 to 98 % of the time (`docs/benchmarks/2026-12-26-transcode-on-the-processor.md`), and four
   threads there made 30 s of H.264 take 10.25 s and not 9.91 s, with 1.3 s more processor time.
+  Pictures made whole first (Decided 2027-01-01, `deinterlacing.md`) are scaled on two threads at least from
+  four processors on, and made whole on as many: on one, the two steps were what the rest waited for
+  (`docs/benchmarks/2027-01-01-deinterlacing.md`).
 - **Burned-in subtitles** (`--subtitles`) are blended as the composite shader does (`gpu-burn-in.md`),
   by `pieria_gpu::picture::burn::Burned`. Bitmaps stay the same for seconds and cover little, so what
   all of them add to each sample and let through is worked out in floats once, when they change, and
