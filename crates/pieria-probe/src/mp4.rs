@@ -429,6 +429,7 @@ fn video_details(
                 compatibility: c.bl_signal_compatibility_id,
             }),
         interlaced: facts.interlaced.or(e.atom(b"fiel").and_then(fiel)),
+        frames_only: facts.frames_only,
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
         reorder_frames: facts.reorder_frames,
     }

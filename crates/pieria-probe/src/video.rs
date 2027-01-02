@@ -23,6 +23,7 @@ pub(crate) struct Facts {
     pub chroma: Option<Chroma>,
     pub colour: Option<Colour>,
     pub interlaced: Option<bool>,
+    pub frames_only: bool,
     pub parameter_sets_in_stream_only: bool,
     pub reorder_frames: Option<u32>,
 }
@@ -44,14 +45,15 @@ pub(crate) fn h264(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
     })
 }
 
-/// The NAL units an H.264 stream starts with: its first sequence parameter set, and whether its
-/// first picture is shown as fields, where the set leaves that open.
+/// The NAL units an H.264 stream starts with: its first sequence parameter set, whether its
+/// first picture is shown as fields, where the set leaves that open, and whether all of its sets leave it
+/// closed.
 pub(crate) fn h264_units<'a>(units: impl Iterator<Item = &'a [u8]> + Clone) -> Option<Facts> {
-    let facts = units
-        .clone()
-        .filter(|u| u.first().is_some_and(|b| b & 0x1F == 7))
-        .find_map(h264_sps)?;
+    let sets = units.clone();
+    let mut sets = sets.filter(|u| u.first().is_some_and(|b| b & 0x1F == 7));
+    let facts = sets.clone().find_map(h264_sps)?;
     Some(Facts {
+        frames_only: sets.all(|set| h264_sps(set).is_some_and(|set| set.frames_only)),
         interlaced: h264::shown_as_fields(units).or(facts.interlaced),
         ..facts
     })
@@ -76,6 +78,7 @@ fn h264_sps(nal: &[u8]) -> Option<Facts> {
         chroma: chroma(sps.chroma_format_idc),
         colour: sps.colour.map(colour),
         interlaced: Some(!sps.frames_only),
+        frames_only: sps.frames_only,
         parameter_sets_in_stream_only: false,
         reorder_frames: sps.max_num_reorder_frames,
     })
@@ -137,6 +140,7 @@ pub(crate) fn hevc_sps(nal: &[u8]) -> Option<Facts> {
         colour: sps.colour.map(colour),
         interlaced: (sps.interlaced_source || sps.progressive_source)
             .then_some(sps.interlaced_source && !sps.progressive_source),
+        frames_only: false,
         parameter_sets_in_stream_only: false,
         reorder_frames: Some(sps.max_num_reorder_pics),
     })
@@ -178,6 +182,7 @@ pub(crate) fn av1(record: &[u8], frame: Option<&[u8]>) -> Option<Facts> {
         chroma: Some(chroma),
         colour: Some(colour(s.colour)),
         interlaced: Some(false),
+        frames_only: false,
         parameter_sets_in_stream_only: in_stream_only,
         reorder_frames: None,
     })
@@ -276,6 +281,7 @@ pub(crate) fn mpeg2(data: &[u8]) -> Option<Facts> {
             full_range: None,
         }),
         interlaced: s.interlaced(),
+        frames_only: false,
         parameter_sets_in_stream_only: false,
         // Every encode observed had low delay clear, or was MPEG-1, and ffprobe's one frame held
         // back.
@@ -384,6 +390,7 @@ pub(crate) fn vc1_stream(data: &[u8]) -> Option<Facts> {
         colour: s.colour.map(vc1_colour),
         // Progressive segmented frames are shown as progressive (clause 6.1.13).
         interlaced: Some(s.interlace && !s.psf),
+        frames_only: false,
         parameter_sets_in_stream_only: false,
         reorder_frames: None,
     })
@@ -504,6 +511,29 @@ mod tests {
         }
         // Not a record: nothing to tell.
         assert_eq!(av1(&[0x01, 0, 0, 0], None), None);
+    }
+
+    /// A sequence parameter set of Main profile, level 1, 64x48, that holds `frames` alone or fields too.
+    fn sequence(frames: bool) -> Vec<u8> {
+        let fields = if frames { "1" } else { "00" };
+        let bits = format!("11011100010001 1{fields}1001").replace(' ', "");
+        let bits = format!("{bits:0<24}");
+        let bytes = bits.as_bytes().chunks(8);
+        let bytes = bytes.map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 2).unwrap());
+        [0x67, 77, 0, 10].into_iter().chain(bytes).collect()
+    }
+
+    #[test]
+    fn an_h264_stream_is_of_frames_only_where_all_its_sets_say_so() {
+        let (frames, fields) = (sequence(true), sequence(false));
+        let cut = &frames[..3];
+        let says = |units: &[&[u8]]| h264_units(units.iter().copied()).unwrap();
+        let facts = says(&[&frames]);
+        assert_eq!((facts.width, facts.height), (Some(64), Some(48)));
+        assert!(facts.frames_only && says(&[&frames, &frames]).frames_only);
+        for units in [[&fields[..], &frames], [&frames, &fields], [&frames, cut]] {
+            assert!(!says(&units).frames_only);
+        }
     }
 
     #[test]

@@ -174,6 +174,12 @@ fn progressive_vc1_has_nothing_to_be_made_whole() {
     // Of H.264 that is said of the first picture alone.
     assert!(asks(Codec::H264, &video));
     assert!(!asks(Codec::H265, &video));
+    // But no picture is interlaced where none can be.
+    let frames = pieria_probe::Video {
+        frames_only: true,
+        ..video.clone()
+    };
+    assert!(!asks(Codec::H264, &frames));
     for interlaced in [None, Some(true)] {
         video.interlaced = interlaced;
         assert!(asks(Codec::Vc1, &video));

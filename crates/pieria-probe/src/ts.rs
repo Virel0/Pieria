@@ -487,6 +487,7 @@ pub(crate) fn video_from(codec: &Codec, facts: &video::Facts, first: &[u8]) -> V
         hdr10_plus: crate::hdr10_plus::in_frame(codec, first, crate::hdr10_plus::Units::StartCodes),
         dolby_vision: None,
         interlaced: facts.interlaced,
+        frames_only: facts.frames_only,
         parameter_sets_in_stream_only: false,
         reorder_frames: facts.reorder_frames,
     }
