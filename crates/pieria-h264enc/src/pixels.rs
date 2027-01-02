@@ -25,12 +25,18 @@ pub(crate) fn mean<const W: usize, const H: usize>(
     mut a: [[u8; W]; H],
     b: &[[u8; W]; H],
 ) -> [[u8; W]; H] {
+    mean_into(&mut a, b);
+    a
+}
+
+/// [`mean`] of `a` and `b`, in `a`'s place.
+#[inline(always)]
+pub(crate) fn mean_into<const W: usize, const H: usize>(a: &mut [[u8; W]; H], b: &[[u8; W]; H]) {
     for (a, b) in a.iter_mut().zip(b) {
         for (a, &b) in a.iter_mut().zip(b) {
             *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
         }
     }
-    a
 }
 
 /// The sum of absolute differences of `source` and the block of `rows`.
