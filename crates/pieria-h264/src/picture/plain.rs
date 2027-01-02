@@ -23,27 +23,46 @@ pub(crate) enum Side {
     AboveLeft,
 }
 
+/// Every [`Side`], in the order they are kept in.
+const SIDES: [Side; 4] = [Side::Left, Side::Above, Side::AboveRight, Side::AboveLeft];
+
 impl Current {
     /// Whether macroblock `mb`'s pair lies among pairs of its own kind, and if so how many
     /// rows of the grid up the macroblock above it is: 1 among frame pairs, 2 among field
     /// pairs. The pairs to its left, above it and above to either side count, where the
     /// picture has them; one no slice has decoded yet counts as a frame pair, and is found
-    /// not to be there when asked for. Kept for the macroblock asked about last.
-    #[inline]
-    pub(crate) fn plain(&self, mb: usize) -> Option<usize> {
-        let (kept, up) = self.seen.plain.get();
-        if kept == mb {
-            return (up != 0).then_some(usize::from(up));
+    /// not to be there when asked for. A macroblock asks for its sides for every context and
+    /// prediction, so this and the macroblocks on its four sides as slice `slice` sees them
+    /// ([`Current::plain_side`]) are found at the first asking and kept for the macroblock
+    /// asked about last.
+    #[inline(always)]
+    pub(crate) fn plain(&self, mb: usize, slice: u32) -> Option<usize> {
+        let kept = &self.seen.plain;
+        if kept.key.get() != (mb, slice) {
+            self.keep_plain(mb, slice);
         }
+        let up = kept.up.get();
+        (up != 0).then_some(usize::from(up))
+    }
+
+    /// Finds and keeps what [`Current::plain`] gives for macroblock `mb` in slice `slice`.
+    #[inline(never)]
+    fn keep_plain(&self, mb: usize, slice: u32) {
+        let kept = &self.seen.plain;
         let up = self.find_plain(mb);
-        self.seen.plain.set((mb, up.unwrap_or(0) as u8));
-        up
+        kept.key.set((mb, slice));
+        kept.up.set(up.unwrap_or(0) as u8);
+        if let Some(up) = up {
+            for (side, cell) in SIDES.into_iter().zip(&kept.sides) {
+                cell.set(self.find_side(mb, up, side, slice).unwrap_or(usize::MAX));
+            }
+        }
     }
 
     /// [`Current::plain`], worked out.
     fn find_plain(&self, mb: usize) -> Option<usize> {
         let w = self.mbs_x.max(1);
-        let (column, row) = (mb % w, mb / w);
+        let (column, row) = self.column_row(mb);
         let field = self.mbs.get(mb)?.field;
         let top = (row & !1) * w + column;
         // The top macroblock of the pair `dx` pairs across and one pair row up (`up`) or in
@@ -62,12 +81,27 @@ impl Current {
     }
 
     /// The macroblock on side `side` of macroblock `mb`, whose pair lies among pairs of its
-    /// own kind with the macroblock above it `up` rows up in the grid ([`Current::plain`]): if
-    /// it is in the picture and its pair was decoded in slice `slice` (6.4.12.2, table 6-4).
-    #[inline]
-    pub(crate) fn plain_side(&self, mb: usize, up: usize, side: Side, slice: u32) -> Option<usize> {
+    /// own kind ([`Current::plain`], asked just before for `mb` and `slice`): if it is in the
+    /// picture and its pair was decoded in slice `slice` (6.4.12.2, table 6-4).
+    #[inline(always)]
+    pub(crate) fn plain_side(&self, mb: usize, side: Side, slice: u32) -> Option<usize> {
+        let kept = &self.seen.plain;
+        debug_assert_eq!(kept.key.get(), (mb, slice), "asked about after `plain`");
+        let [left, above, above_right, above_left] = &kept.sides;
+        let n = match side {
+            Side::Left => left,
+            Side::Above => above,
+            Side::AboveRight => above_right,
+            Side::AboveLeft => above_left,
+        }
+        .get();
+        (n != usize::MAX).then_some(n)
+    }
+
+    /// [`Current::plain_side`], worked out.
+    fn find_side(&self, mb: usize, up: usize, side: Side, slice: u32) -> Option<usize> {
         let w = self.mbs_x.max(1);
-        let (column, row) = (mb % w, mb / w);
+        let (column, row) = self.column_row(mb);
         // A frame pair's bottom macroblock: its own pair's top one is above it, whatever its
         // slice; above to its left is the top one of the pair to the left; and above to its
         // right there is none.
@@ -81,8 +115,13 @@ impl Current {
             Side::AboveLeft if column == 0 => return None,
             Side::AboveLeft => mb.checked_sub(up * w)? - 1,
         };
-        // A pair is there if its top macroblock was decoded in the slice.
-        let top = ((n / w) & !1) * w + n % w;
+        // A pair is there if its top macroblock was decoded in the slice: the macroblock
+        // itself, or the one above it where it is in an odd row of the grid, which follows
+        // from this macroblock's row and how far up the other is.
+        let rows_up = if side == Side::Left { 0 } else { up };
+        let odd = (row + rows_up) % 2;
+        let top = n.checked_sub(odd * w)?;
+        debug_assert_eq!(top, ((n / w) & !1) * w + n % w);
         (self.mbs.get(top)?.slice == slice).then_some(n)
     }
 
@@ -106,14 +145,15 @@ impl Current {
             (4, -1) => Side::AboveRight,
             _ => return None,
         };
-        let up = self.plain(current)?;
-        let n = self.plain_side(current, up, side, slice);
+        let up = self.plain(current, slice)?;
+        let n = self.plain_side(current, side, slice);
         Some(n.map(|n| {
             let row = if side == Side::Left {
                 y as usize
             } else {
-                self.last_row(n)
+                self.row_above(self.column_row(current).1 * 4, up)
             };
+            debug_assert!(side == Side::Left || row == self.last_row(n));
             (n, x as usize, row)
         }))
     }
@@ -123,5 +163,13 @@ impl Current {
     #[inline]
     pub(crate) fn last_row(&self, n: usize) -> usize {
         n / self.mbs_x.max(1) * 4 + 3
+    }
+
+    /// [`Current::last_row`] of the macroblock above one whose first row of blocks is `first`
+    /// in the luma grid, or above it to either side, `up` rows of macroblocks up
+    /// ([`Current::plain`]).
+    #[inline(always)]
+    pub(crate) fn row_above(&self, first: usize, up: usize) -> usize {
+        (first + 3).wrapping_sub(4 * up)
     }
 }

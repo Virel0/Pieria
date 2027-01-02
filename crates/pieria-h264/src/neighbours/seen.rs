@@ -38,10 +38,28 @@ pub(crate) struct Seen {
     generation: Cell<u32>,
     /// Each slot's generation, macroblock (`u32::MAX` for none) and two numbers.
     slots: [Cell<[u32; 4]>; SLOTS],
-    /// For one macroblock (`usize::MAX` for none), how many rows of the grid up the
-    /// macroblock above it is where its pair lies among pairs of its own kind, else 0
-    /// ([`crate::picture::Current::plain`]).
-    pub(crate) plain: Cell<(usize, u8)>,
+    /// The sides of one macroblock whose pair lies among pairs of its own kind.
+    pub(crate) plain: Plain,
+}
+
+/// For one macroblock and slice, what [`crate::picture::Current::plain`] found: each part by
+/// itself, so that asking again reads the one it asks for.
+#[derive(Debug)]
+pub(crate) struct Plain {
+    /// The macroblock (`usize::MAX` for none) and the slice.
+    pub(crate) key: Cell<(usize, u32)>,
+    /// How many rows of the grid up the macroblock above it is where its pair lies among
+    /// pairs of its own kind, else 0.
+    pub(crate) up: Cell<u8>,
+    /// The macroblocks on its four sides, `usize::MAX` where there is none.
+    pub(crate) sides: [Cell<usize>; 4],
+}
+
+impl Plain {
+    /// Nothing kept.
+    fn forget(&self) {
+        self.key.set((usize::MAX, 0));
+    }
 }
 
 impl Default for Seen {
@@ -50,7 +68,11 @@ impl Default for Seen {
             key: Cell::new((usize::MAX, 0, false)),
             generation: Cell::new(1),
             slots: std::array::from_fn(|_| Cell::new([0; 4])),
-            plain: Cell::new((usize::MAX, 0)),
+            plain: Plain {
+                key: Cell::new((usize::MAX, 0)),
+                up: Cell::new(0),
+                sides: std::array::from_fn(|_| Cell::new(usize::MAX)),
+            },
         }
     }
 }
@@ -59,7 +81,7 @@ impl Seen {
     /// Forgets every answer kept, as the macroblocks around may have changed.
     pub(crate) fn forget(&self) {
         self.key.set((usize::MAX, 0, false));
-        self.plain.set((usize::MAX, 0));
+        self.plain.forget();
     }
 
     /// What lookup `slot` of a macroblock (`key`: its grid index, slice, and whether it is a

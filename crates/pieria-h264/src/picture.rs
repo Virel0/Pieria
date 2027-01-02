@@ -284,8 +284,7 @@ impl Current {
         before: u8,
         slice: u32,
     ) -> Option<(usize, usize, usize)> {
-        let w = self.mbs_x.max(1);
-        let (gx, gy) = (current % w, current / w);
+        let (gx, gy) = self.column_row(current);
         let (rx, ry) = (x - (gx * 4) as isize, y - (gy * 4) as isize);
         if (0..4).contains(&rx) && (0..4).contains(&ry) {
             let index = crate::tables::BLOCK_INDEX
@@ -422,9 +421,9 @@ impl Current {
     /// [`Current::neighbour`] in an MBAFF frame.
     #[inline]
     fn neighbour_in_pairs(&self, mb: usize, above: bool, slice: u32) -> Option<usize> {
-        if let Some(up) = self.plain(mb) {
+        if self.plain(mb, slice).is_some() {
             let side = if above { Side::Above } else { Side::Left };
-            let found = self.plain_side(mb, up, side, slice);
+            let found = self.plain_side(mb, side, slice);
             debug_assert_eq!(found, self.neighbour_searched(mb, above, slice));
             return found;
         }
