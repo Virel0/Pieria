@@ -2,13 +2,13 @@
 
 use std::arch::x86_64::{
     __m128i, _mm_add_epi16, _mm_add_epi32, _mm_cvtepu8_epi16, _mm_madd_epi16, _mm_maddubs_epi16,
-    _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8, _mm_setzero_si128,
-    _mm_shuffle_epi8, _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32, _mm_storel_epi64,
-    _mm_sub_epi16, _mm_unpackhi_epi16, _mm_unpacklo_epi16,
+    _mm_packs_epi32, _mm_packus_epi16, _mm_set1_epi16, _mm_setr_epi8, _mm_shuffle_epi8,
+    _mm_slli_epi16, _mm_srai_epi16, _mm_srai_epi32, _mm_storel_epi64, _mm_sub_epi16,
+    _mm_unpackhi_epi16, _mm_unpacklo_epi16,
 };
 
 use super::{load_8, load_16};
-use crate::interp::{Half, Line, Plane, TAKEN};
+use crate::interp::{Half, Line, Plane};
 
 /// [`crate::simd::half`] on x86-64.
 #[inline(always)]
@@ -47,15 +47,18 @@ fn runs(
     row: impl Fn(Line<'_>) -> __m128i,
     of: impl Fn(&[__m128i; 6]) -> __m128i,
 ) {
-    let mut rows = [_mm_setzero_si128(); TAKEN];
-    for (into, line) in rows.iter_mut().zip(lines) {
-        *into = row(line);
-    }
-    let held = rows.get(..lines.len()).unwrap_or_default();
-    for (out, six) in out.iter_mut().zip(held.windows(6)) {
-        if let Some(six) = six.first_chunk::<6>() {
-            store(out, x, of(six));
-        }
+    // Six registers that move up a line at a time: each line is made once and none is stored.
+    let Some((first, rest)) = lines.split_first_chunk::<5>() else {
+        return;
+    };
+    let [a, b, c, d, e] = first.map(&row);
+    let mut six = [a, b, c, d, e, e];
+    for (out, line) in out.iter_mut().zip(rest) {
+        let [.., last] = &mut six;
+        *last = row(line);
+        store(out, x, of(&six));
+        let [_, b, c, d, e, f] = six;
+        six = [b, c, d, e, f, f];
     }
 }
 
