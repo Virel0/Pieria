@@ -19,6 +19,11 @@ use super::super::{Sink, failure as decoding};
 use super::{Buffers, hand_on};
 use crate::Failure;
 
+/// Whether `settings` leave pictures as they are.
+fn kept(settings: &Settings) -> bool {
+    settings.input == settings.output && settings.colour == Colour::Keep
+}
+
 /// The exit status and message for `e`, which is no GPU's where the processor says it.
 fn failure(e: DecodeError) -> Failure {
     match e {
@@ -69,6 +74,15 @@ impl Scaling<'_> {
         }
     }
 
+    /// Whether pictures of `settings` are handed on as they are, with nothing to lay over them.
+    pub(super) fn keeps(&self, settings: &Settings, process: &Process) -> bool {
+        #[cfg(feature = "dolby-vision-5")]
+        if self.reshaping.is_some() {
+            return false;
+        }
+        process.burn_in.is_none() && kept(settings)
+    }
+
     /// Hands `frame` to `sink` as `settings` say, `bitmaps` laid over it as `process` does, or as it
     /// is where neither changes anything. What the
     /// scaler doesn't do is refused (status 4): 10 bits put out but for the processor's encoder with
@@ -86,8 +100,7 @@ impl Scaling<'_> {
         let planes = encoded_here && bitmaps.is_empty();
         let mut chroma = Chroma::Pairs;
         if !self.reshaped((frame, held), settings)? {
-            let kept = settings.input == settings.output && settings.colour == Colour::Keep;
-            if kept {
+            if kept(settings) {
                 let shared = |held| buffers.is_some_and(|buffers| buffers.share(held));
                 match held {
                     Some(held) if bitmaps.is_empty() && shared(held) => {

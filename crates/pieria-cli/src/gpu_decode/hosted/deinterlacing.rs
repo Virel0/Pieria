@@ -15,11 +15,19 @@ use super::super::cpu::fields::Fields;
 use super::super::cpu::held::Held;
 use super::super::decoder::Decoder;
 use super::super::run::Stopped;
-use super::super::{NO_GPU_DEINTERLACES, Sink};
-use super::{Hosted, depth_of, scaling};
+use super::super::{NO_GPU_DEINTERLACES, Sink, failure};
+use super::{Chroma, Host, Hosted, depth_of, hand_on, scaling};
 
-/// Where the pictures go: as the decoder's do.
-pub(super) type To<'s> = dyn FnMut(&Frame<'_>, Option<&Held<'_>>) -> Result<(), Stopped> + 's;
+/// Where the samples of a frame handed on are.
+pub(super) enum Samples<'a> {
+    /// In the frame, or where the decoder holds them.
+    Decoded(Option<&'a Held<'a>>),
+    /// In a buffer that may be taken, with another left in its place. The frame has none.
+    Made(&'a mut Vec<u8>),
+}
+
+/// Where the pictures go.
+pub(super) type To<'s> = dyn FnMut(&Frame<'_>, Samples<'_>) -> Result<(), Stopped> + 's;
 
 /// When the picture of the units tagged so is shown, in nanoseconds, if that's known.
 pub(crate) type Times = Box<dyn Fn(Option<u64>) -> Option<i64>>;
@@ -160,8 +168,10 @@ impl Deinterlacing {
             self.before.take()
         };
         match (first, &near) {
-            (None, _) => to(frame, held)?,
-            (Some(first), Some(near)) => self.make(&now, first, Near::Before(&near.data), to)?,
+            (None, _) => to(frame, Samples::Decoded(held))?,
+            (Some(first), Some(near)) => {
+                self.make((&now, repeats), first, Near::Before(&near.data), to)?;
+            }
             (Some(first), None) => {
                 self.waiting.push((now, first));
                 return Ok(());
@@ -197,6 +207,7 @@ impl Deinterlacing {
         self.spare
             .extend(gone.into_iter().flatten().map(|gone| gone.data));
         self.repeated = 0;
+        self.deinterlacer.restart();
     }
 
     /// Makes the pictures that wait, `next` being the one after them in their segment.
@@ -219,7 +230,7 @@ impl Deinterlacing {
                 Some(Near::After(near)) => Near::After(near.data.as_slice()),
                 Some(Near::Alone) | None => Near::Alone,
             };
-            self.make(picture, *first, near, to)?;
+            self.make((picture, false), *first, near, to)?;
         }
         self.before = waiting.pop().map(|(last, _)| last);
         // Where they repeat one another, the one after them is compared with none before.
@@ -230,21 +241,58 @@ impl Deinterlacing {
         Ok(())
     }
 
-    /// Makes `picture` whole, its field `first` shown first, and hands it on.
+    /// Makes `picture` whole, its field `first` shown first, and hands it on; whether it only repeats the
+    /// one before is told with it.
     fn make(
         &mut self,
-        picture: &Kept,
+        (picture, repeats): (&Kept, bool),
         first: First,
         near: Near<&[u8]>,
         to: &mut To<'_>,
     ) -> Result<(), Stopped> {
         let given = (picture.data.as_slice(), first);
-        let made = self
-            .deinterlacer
-            .picture(picture.shape, given, near, &mut self.made)
-            .map_err(crate::failure)?;
-        let data = if made { &self.made } else { &picture.data };
-        to(&picture.frame(data), None)
+        let (deinterlacer, made) = (&mut self.deinterlacer, &mut self.made);
+        let changed = match near {
+            Near::Before(before) if repeats => {
+                deinterlacer.again(picture.shape, given, before, made)
+            }
+            near => deinterlacer.picture(picture.shape, given, near, made),
+        };
+        match changed.map_err(crate::failure)? {
+            true => to(&picture.frame(&[]), Samples::Made(made)),
+            false => to(&picture.frame(&picture.data), Samples::Decoded(None)),
+        }
+    }
+}
+
+impl Host<'_> {
+    /// [`Host::picture`] of a frame whose `samples` may be in a buffer, which is handed over where nothing
+    /// is left to do to them.
+    pub(super) fn given(
+        &mut self,
+        (frame, samples): (&Frame<'_>, Samples<'_>),
+        from: (&str, Option<u8>),
+        sink: &mut Sink<'_>,
+    ) -> Result<(), Stopped> {
+        let made = match samples {
+            Samples::Decoded(held) => return self.picture((frame, held), from, sink),
+            Samples::Made(made) => made,
+        };
+        let whole = Frame {
+            data: made.as_slice(),
+            ..*frame
+        };
+        let (process, scaling) = (self.processes.of(frame.tag), self.scaling.as_ref());
+        let keeps = process.zip(scaling).is_some_and(|(process, scaling)| {
+            let settings = process.settings(frame.size, from.1.unwrap_or_else(|| depth_of(&whole)));
+            scaling.keeps(&settings, &process)
+        });
+        if keeps && self.buffers.is_some() {
+            let to = (self.buffers.as_deref(), sink);
+            let handed = hand_on(frame, (made, Chroma::Pairs), to);
+            return handed.map_err(|e| failure(DecodeError::Write(e.kind())).into());
+        }
+        self.picture((&whole, None), from, sink)
     }
 }
 
@@ -271,7 +319,8 @@ impl Hosted<'_> {
     pub(super) fn end(&mut self, sink: &mut Sink<'_>) -> Result<(), Stopped> {
         if let Some(deinterlacing) = self.deinterlacing.as_mut() {
             let host = &mut self.host;
-            let to: &mut To<'_> = &mut |frame, held| host.picture((frame, held), ("", None), sink);
+            let to: &mut To<'_> =
+                &mut |frame, samples| host.given((frame, samples), ("", None), sink);
             deinterlacing.finish(to)?;
         }
         self.host.drain(sink)

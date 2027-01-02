@@ -102,48 +102,139 @@ pub(crate) fn smooth(range: Range<usize>, raw: &[u8], step: usize, out: &mut [u8
     }
 }
 
+/// How many pictures in a row a sample has to stand out before it is held for still, those where it
+/// stands out by more than [`PLAINLY`] times as much counting for two.
+pub(crate) const STANDS: u8 = 4;
+
+/// See [`STANDS`].
+pub(crate) const PLAINLY: i32 = 4;
+
+/// The most of each sample and those on both sides of it, for the samples `range` of a line.
+pub(crate) fn spread(range: Range<usize>, line: &[u8], out: &mut [u8]) {
+    let skipped = range.start;
+    for (x, out) in range.clone().zip(out.iter_mut().skip(skipped)) {
+        let from = x.saturating_sub(1);
+        let beside = line.iter().skip(from).take(x + 2 - from);
+        *out = beside.copied().max().unwrap_or_default();
+    }
+}
+
+/// Counts one picture more for the samples of a line from sample `from` on that stand out, and none for
+/// the others: `apart` is how far two pictures are from each other around each sample on the line above,
+/// there and below ([`spread`]), `woven` the line in both, and `around` the lines above and below.
+pub(crate) fn stand<S: Sample>(
+    from: usize,
+    apart: [&[u8]; 3],
+    woven: [&[S]; 2],
+    around: [&[S]; 2],
+    counts: &mut [u8],
+) {
+    for (x, count) in counts.iter_mut().enumerate().skip(from) {
+        let most = apart.iter().filter_map(|line| line.get(x)).max();
+        let most = most.copied().map_or(0, i32::from);
+        let [woven, around] = [woven, around].map(|pair| {
+            let [a, b] = pair.map(|line| line.get(x).copied().unwrap_or_default().int());
+            mean(a, b)
+        });
+        let out = ((woven - around).abs() >> S::FINER).min(255);
+        *count = match out {
+            out if out > (PLAINLY * most).min(255) => count.saturating_add(2),
+            out if out > most => count.saturating_add(1),
+            _ => 0,
+        };
+    }
+}
+
+/// How much nearer to a missing sample's place in the other field the line on its one side has to be than
+/// the line on the other, which stands still, to be taken for both, in steps of 8 bits.
+pub(crate) const BESIDE: i32 = 16;
+
+/// Has `moved` be none from sample `from` on where the `counts` of a missing line, the second of three,
+/// say it stands still, and where they say so of the line `above` or `below`, has it be like the other if
+/// what is `woven` there is clearly more like that one: it is of what moves beside something still.
+pub(crate) fn hold<S: Sample>(
+    from: usize,
+    counts: [&[u8]; 3],
+    woven: [&[S]; 2],
+    moved: &mut [u8],
+    [above, below]: [&mut [S]; 2],
+) {
+    let lines = above.iter_mut().zip(below).zip(moved).enumerate();
+    for (x, ((above, below), moved)) in lines.skip(from) {
+        let still = counts.map(|line| line.get(x).copied().unwrap_or_default() >= STANDS);
+        if still[1] {
+            *moved = 0;
+        }
+        let [a, b] = woven.map(|line| line.get(x).copied().unwrap_or_default().int());
+        let apart = |line: &S| (mean(a, b) - line.int()).abs() >> S::FINER;
+        let (from_above, from_below) = (apart(above), apart(below));
+        if still[0] && 2 * from_below + BESIDE <= from_above {
+            *above = *below;
+        } else if still[2] && 2 * from_above + BESIDE <= from_below {
+            *below = *above;
+        }
+    }
+}
+
 /// How much worse a slanted edge has to look than it may to be taken, in steps of 8 bits.
 pub(crate) const SLANTED: i32 = 3;
 
-/// Makes the samples `range` of the missing line `near` lies around, moving by `moved`.
+/// The mean of the lines `up` and `down`, around a missing one, along the edge at its sample `x`: straight,
+/// or up to the right, or up to the left.
+#[inline(always)]
+fn edge<S: Sample>([up, down]: [&[S]; 2], x: usize, wide: usize, step: usize) -> i32 {
+    let of = |line: &[S], x: isize| {
+        let value = line.get(inside(x, wide, step));
+        value.copied().unwrap_or_default().int()
+    };
+    let (x, step) = (x as isize, step as isize);
+    let apart = |x: isize, to: isize| (of(up, x + to) - of(down, x - to)).abs();
+    let cost = |to: isize| {
+        let around = mean(apart(x - step, to), apart(x + step, to));
+        mean(around, apart(x, to))
+    };
+    let slanted = SLANTED << S::FINER;
+    let (mut edge, mut least) = (mean(of(up, x), of(down, x)), cost(0));
+    for to in [step, -step] {
+        let cost = cost(to) + slanted;
+        if cost < least {
+            (edge, least) = (mean(of(up, x + to), of(down, x - to)), cost);
+        }
+    }
+    edge
+}
+
+/// That mean at the samples `range`.
+pub(crate) fn edges<S: Sample>(range: Range<usize>, lines: [&[S]; 2], step: usize, out: &mut [S]) {
+    let (wide, skipped) = (out.len(), range.start);
+    for (x, out) in range.clone().zip(out.iter_mut().skip(skipped)) {
+        *out = S::of(edge(lines, x, wide, step));
+    }
+}
+
+/// Makes the missing line `near` lies around, moving by `moved`.
 pub(crate) fn line<S: Sample>(
-    range: Range<usize>,
     near: &Near<'_, S>,
     (moved, weights): (&[u8], &Weights),
     step: usize,
     out: &mut [S],
 ) {
     let wide = out.len();
-    let of = |line: &[S], x: isize| {
-        let value = line.get(inside(x, wide, step));
-        value.copied().unwrap_or_default().int()
-    };
+    let of = |line: &[S], x: usize| line.get(x).copied().unwrap_or_default().int();
     let by = |weights: &[i8; 16], class: usize| weights.get(class).copied().map_or(0, i32::from);
     let [far_up, up, down, far_down] = near.own;
-    let skipped = range.start;
-    for (at, out) in range.clone().zip(out.iter_mut().skip(skipped)) {
-        let (x, step) = (at as isize, step as isize);
-        let class = class(moved.get(at).copied().unwrap_or_default());
+    for (x, out) in out.iter_mut().enumerate() {
+        let moved = moved.get(x).copied().unwrap_or_default();
+        let class = class(moved);
         let (above, below) = (of(up, x), of(down, x));
-        // The edge: straight, or up to the right, or up to the left.
-        let apart = |x: isize, to: isize| (of(up, x + to) - of(down, x - to)).abs();
-        let cost = |to: isize| {
-            let around = mean(apart(x - step, to), apart(x + step, to));
-            mean(around, apart(x, to))
-        };
-        let slanted = SLANTED << S::FINER;
-        let (mut edge, mut least) = (mean(above, below), cost(0));
-        for to in [step, -step] {
-            let cost = cost(to) + slanted;
-            if cost < least {
-                (edge, least) = (mean(of(up, x + to), of(down, x - to)), cost);
-            }
-        }
+        let edge = edge([up, down], x, wide, step);
         let [
             [before_up, before, before_down],
             [after_up, after, after_down],
         ] = [near.before, near.after].map(|lines| lines.map(|line| of(line, x)));
-        let median = mean(before, after).clamp(above.min(below), above.max(below));
+        let between = mean(before, after);
+        let (lower, upper) = (above.min(below), above.max(below));
+        let median = between.clamp(lower, upper);
         let around = mean(mean(before_up, before_down), mean(after_up, after_down));
         let sum = (above + below) * by(&weights.kept, class)
             + (before + after) * by(&weights.woven, class)
@@ -151,7 +242,12 @@ pub(crate) fn line<S: Sample>(
             + median * by(&weights.median, class)
             + mean(of(far_up, x), of(far_down, x)) * by(&weights.far, class)
             - around * by(&weights.around, class);
-        *out = S::of((sum + 32) >> 6);
+        let made = (sum + 32) >> 6;
+        *out = S::of(if moved < weights.free {
+            made.clamp(lower.min(between), upper.max(between))
+        } else {
+            made
+        });
     }
 }
 

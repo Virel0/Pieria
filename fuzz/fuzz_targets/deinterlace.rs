@@ -1,5 +1,6 @@
 //! Makes whole pictures of any bytes with `pieria-deinterlace`, at sizes, a depth, a first field and
-//! a picture beside it that the first bytes choose: nothing panics, the vector code gives its
+//! a picture beside it that the first bytes choose, and a few more after it in turns, which what has
+//! stood still is told from: nothing panics, the vector code gives its
 //! twins' bytes, and a picture that comes out has its first field's lines as they were.
 
 #![no_main]
@@ -45,18 +46,23 @@ fuzz_target!(|data: &[u8]| {
     };
     let mut told = None;
     for mut deinterlacer in twins::deinterlacers(&Limits::default()) {
-        let mut out = Vec::new();
-        let made = deinterlacer.picture(shape, (&now, first), near, &mut out);
-        if matches!(made, Ok(true)) {
-            assert_eq!(out.len(), now.len());
-            let (luma, chroma) = now.split_at(row * h);
-            let (made_luma, made_chroma) = out.split_at(row * h);
-            kept(luma, made_luma, row, first);
-            kept(chroma, made_chroma, chroma_row, first);
+        let mut all = Vec::new();
+        let turns = [(&now, near), (&beside, Near::Before(&now[..])), (&now, Near::Before(&beside))];
+        for (now, near) in turns.into_iter().chain([turns[1]]) {
+            let mut out = Vec::new();
+            let made = deinterlacer.picture(shape, (now, first), near, &mut out);
+            if matches!(made, Ok(true)) {
+                assert_eq!(out.len(), now.len());
+                let (luma, chroma) = now.split_at(row * h);
+                let (made_luma, made_chroma) = out.split_at(row * h);
+                kept(luma, made_luma, row, first);
+                kept(chroma, made_chroma, chroma_row, first);
+            }
+            all.push((made, out));
         }
         let alike = deinterlacer.alike(shape, [&now, &beside], None);
         let repeats = deinterlacer.alike(shape, [&now, &beside], Some(&picture(1)));
-        let got = (made, out, alike, repeats);
+        let got = (all, alike, repeats);
         assert!(*told.get_or_insert_with(|| got.clone()) == got);
     }
 });
