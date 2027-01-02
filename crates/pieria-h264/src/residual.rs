@@ -1,7 +1,8 @@
 //! A macroblock's residual (ITU-T H.264, 7.3.5.3): which blocks the coded block pattern says are
 //! there, read through [`Entropy`] in the order the syntax gives them, and put in raster order
 //! in [`Coeffs`]. Each block's count (CAVLC) or flag (CABAC) goes into the picture's grid for
-//! the blocks after it.
+//! the blocks after it, or is kept by the reader with those around the macroblock
+//! ([`Counts`]) and goes into the grid at the macroblock's end.
 
 use crate::error::Corrupt;
 use crate::layer::{Block, Entropy, Here, Levels};
@@ -14,6 +15,10 @@ use crate::tables::{
     ZIGZAG_8X8_PARTS, chroma_qp_at,
 };
 use crate::transform::{LevelScales, Scale};
+
+mod counts;
+
+pub(crate) use counts::Counts;
 
 /// The scans of a macroblock's blocks: 4x4, 8x8, and 8x8 as CAVLC's four parts.
 struct Scans {
@@ -44,11 +49,11 @@ fn scans(field: bool) -> Scans {
 /// and the luma grid's width, its first chroma block and a chroma grid's width. Worked out
 /// once a macroblock, as the macroblock's row and column take a division.
 #[derive(Debug, Clone, Copy)]
-struct Place {
-    luma: usize,
-    w4: usize,
-    chroma: usize,
-    w2: usize,
+pub(crate) struct Place {
+    pub(crate) luma: usize,
+    pub(crate) w4: usize,
+    pub(crate) chroma: usize,
+    pub(crate) w2: usize,
 }
 
 impl Place {
@@ -76,7 +81,7 @@ impl Place {
 }
 
 /// Sets the count of luma 4x4 block `blk` of the macroblock at `at`.
-fn set_count(pic: &mut Current, at: Place, blk: usize, n: u8) {
+pub(crate) fn set_count(pic: &mut Current, at: Place, blk: usize, n: u8) {
     let (x, y) = BLOCK_XY.get(blk).copied().unwrap_or((0, 0));
     let i = at.luma + usize::from(y) * at.w4 + usize::from(x);
     if let Some(c) = pic.counts.get_mut(i) {
@@ -85,7 +90,7 @@ fn set_count(pic: &mut Current, at: Place, blk: usize, n: u8) {
 }
 
 /// Sets the count of chroma 4x4 block `blk` of component `comp` of the macroblock at `at`.
-fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8) {
+pub(crate) fn set_chroma_count(pic: &mut Current, at: Place, comp: usize, blk: usize, n: u8) {
     let i = at.chroma + (blk / 2) * at.w2 + blk % 2;
     if let Some(c) = pic.chroma_counts.get_mut(comp).and_then(|g| g.get_mut(i)) {
         *c = n;
@@ -155,6 +160,7 @@ pub(crate) fn read<E: Entropy>(
     // Every count is 0 but those of the blocks found coded below.
     none(pic, mb);
     pic.not_bare(mb, NO_COUNTS);
+    e.begin(pic, at, place, (cbp, i16));
     let scan = scans(pic.mb(mb).field);
     let scales = scales::<<E::L as Layout>::S>(s, at.intra);
     if i16 {
@@ -192,7 +198,7 @@ pub(crate) fn read<E: Entropy>(
             };
             let n = e.residual(pic, at, block, levels, max)?;
             if n > 0 {
-                set_count(pic, place, usize::from(blk), n);
+                e.counted(pic, place, usize::from(blk), n);
                 c.coded |= 1 << blk;
             }
         }
@@ -222,7 +228,7 @@ fn luma_8x8<E: Entropy>(
         let n = e.residual(pic, at, Block::Luma8x8(b8), levels, 64)?;
         any = n > 0;
         for b4 in 0..4 {
-            set_count(pic, place, usize::from(b8 * 4 + b4), n);
+            e.counted(pic, place, usize::from(b8 * 4 + b4), n);
         }
     } else {
         for (b4, scan) in (0..4u8).zip(scan.parts) {
@@ -232,7 +238,7 @@ fn luma_8x8<E: Entropy>(
                 scale: scales.luma8,
             };
             let n = e.residual(pic, at, Block::Luma4x4(b8 * 4 + b4), levels, 16)?;
-            set_count(pic, place, usize::from(b8 * 4 + b4), n);
+            e.counted(pic, place, usize::from(b8 * 4 + b4), n);
             any |= n > 0;
         }
     }
@@ -278,7 +284,7 @@ fn chroma<E: Entropy>(
             };
             let n = e.residual(pic, at, Block::ChromaAc(comp, blk), levels, 15)?;
             if n > 0 {
-                set_chroma_count(pic, place, usize::from(comp), usize::from(blk), n);
+                e.chroma_counted(pic, place, (usize::from(comp), usize::from(blk)), n);
                 if let Some(coded) = c.chroma_coded.get_mut(usize::from(comp)) {
                     *coded |= 1 << blk;
                 }
