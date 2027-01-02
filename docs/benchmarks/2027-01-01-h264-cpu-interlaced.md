@@ -2,8 +2,8 @@
 
 A whole 1080i job took a fifth longer than ffmpeg's on a four-core x86-64 machine without AVX,
 and the decoder was why: an MBAFF stream took it 1.56 times ffmpeg's wall time, where the same
-pictures coded progressively took 1.10. Two changes take MBAFF to 1.33 and the job from 1.20 to
-1.11. Field pictures were never behind. Every byte written is the same. The speed rule
+pictures coded progressively took 1.10. Four changes take MBAFF to 1.31 and the job from 1.20 to
+1.09. Field pictures were never behind. Every byte written is the same. The speed rule
 (`docs/decisions/speed-and-memory.md`) isn't met for MBAFF frames; what is left is below.
 
 ## Method
@@ -115,19 +115,51 @@ the same as before on 1, 3 and 5 threads for 3,238 streams: 1,084 whole ones, th
 field-picture streams of the H.264 conformance set among them, and 2,154 copies with bits
 flipped or bytes cut out, 398 of them of interlaced streams.
 
+## By kind of pair
+
+After the two changes above, cycles a macroblock on one thread by the kind of its pair and of the
+pairs to its left and above, with those of the progressive stream's macroblocks (reading with
+its vectors, reconstruction, the filter; a build that reads the processor's count around each):
+
+| | Share | Reading | Reconstruction | Filter |
+|---|---:|---:|---:|---:|
+| Frame pair among its kind, coded | 33.7 % | 3,752 | 1,892 | 662 |
+| Frame pair among its kind, skipped | 20.8 % | 1,003 | 832 | 245 |
+| Field pair among its kind, coded | 36.0 % | 3,450 | 2,174 | 922 |
+| Field pair among its kind, skipped | 5.3 % | 1,086 | 1,261 | 534 |
+| Beside a pair of the other kind | 4.2 % | 4,784 | 2,387 | 2,160 |
+| All | | 2,973 | 1,760 | 725 |
+| Progressive stream, all | | 2,222 | 1,495 | 420 |
+
+Pairs beside the other kind are 4 % of the macroblocks, so what they cost matters little; the
+96 % among their own kind cost more than a frame's macroblocks in every part. Two more changes
+followed from that:
+
+- **Neighbours by a fixed step** (`picture/plain.rs`). Among pairs of its own kind a
+  macroblock's neighbours are one case each of table 6-4: the macroblock to the left, and the
+  one above a row up in the grid among frame pairs and two among field pairs, with none above
+  to the right of a frame pair's bottom macroblock. Nothing is searched for or kept there.
+- **A field macroblock's top edge under its own parity** filtered as a frame's, its strengths
+  from the one pass.
+
+With those the decoder alone takes 4.11 s at default threads (4.20 before them) and 13.84 s on
+one thread (14.05), with 72.6 G instructions (75.9). The command takes 4.13 s, 1.31 of ffmpeg's
+3.16, and the job 9.66 s, 1.09 of ffmpeg's 8.84. A build with its assertions on, which compares
+every fixed step with the search, decodes 623 interlaced and conformance streams and the 1080i
+stream without one failing, and the frames are the same as before for the 3,238 streams.
+
 ## What is left
 
-MBAFF takes 1.33 times ffmpeg's wall time and the 1080i job 1.11 times. On one thread it is
-1.66 times ffmpeg's cycles where every other stream measured is 1.34 to 1.45 times (two
+MBAFF takes 1.31 times ffmpeg's wall time and the 1080i job 1.09 times. On one thread it is
+1.61 times ffmpeg's cycles where every other stream measured is 1.34 to 1.45 times (two
 progressive films, the progressive stream here, field pictures), so two things are left:
 
-- **What MBAFF alone costs,** 3.9 s of 14.3 on one thread over the same pictures coded
-  progressively, where ffmpeg pays 1.0 s: finding neighbours between pairs 1.1 s, kept for a
-  macroblock but asked for block by block; vectors and direct prediction 1.0 s more; the filter
-  0.7 s more, on the edges between frame and field macroblocks; macroblock syntax and inter
-  prediction's setup 0.4 s more each. None is one function. A table of a macroblock's
-  neighbours made once a macroblock, in place of answers kept one by one, is the next thing to
-  try.
+- **What MBAFF alone costs,** 3.4 s of 13.8 on one thread over the same pictures coded
+  progressively, where ffmpeg pays 1.0 s: vectors, references and direct prediction 1.0 s more,
+  the filter 0.6 s more, macroblock syntax and inter prediction's setup 0.4 s more each, and 0.4
+  s still in finding neighbours. Part of it is the stream's own: a field macroblock has twice
+  the references to choose from, and reads an index where a frame macroblock reads none. None
+  of the rest is one function.
 - **What every stream costs,** about 1.4 times ffmpeg's cycles. Were MBAFF no dearer than
   progressive, it would still take about 1.1 times ffmpeg's wall time, as the progressive stream
   does at this rate.
