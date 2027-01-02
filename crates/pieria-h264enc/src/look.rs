@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use crate::even;
 use crate::mb::Vector;
-use crate::pixels::{mean, sad, sad_plane, squares};
+use crate::pixels::{halved, mean, sad, sad_plane, squares};
 use crate::source::Source;
 
 /// Samples a block's side has at half size.
@@ -87,19 +87,6 @@ struct Found {
 
 /// Stands for what is left of a macroblock that the samples beside it predict better.
 pub(crate) const NOTHING: u32 = u32::MAX;
-
-/// The rounded means of the pairs of `above` and those of `below` under them, as far as `out` and
-/// both go. A function of its own and each pair taken as one number of 16 bits, so that the
-/// compiler knows `out` apart from the lines and makes sixteen means at a time: in its place in
-/// [`Look::new`] it made them one by one on x86-64.
-#[inline(never)]
-fn halved(out: &mut [u8], above: &[[u8; 2]], below: &[[u8; 2]]) {
-    for ((out, &above), &below) in out.iter_mut().zip(above).zip(below) {
-        let (above, below) = (u16::from_le_bytes(above), u16::from_le_bytes(below));
-        let sum = (above & 0xFF) + (above >> 8) + (below & 0xFF) + (below >> 8);
-        *out = ((sum + 2) >> 2) as u8;
-    }
-}
 
 /// What is told of a picture by all its samples.
 #[derive(Debug)]

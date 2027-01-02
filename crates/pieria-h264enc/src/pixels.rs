@@ -39,6 +39,19 @@ pub(crate) fn mean_into<const W: usize, const H: usize>(a: &mut [[u8; W]; H], b:
     }
 }
 
+/// The rounded means of the pairs of `above` and those of `below` under them, as far as `out` and
+/// both go. A function of its own and each pair taken as one number of 16 bits, so that the
+/// compiler knows `out` apart from the lines and makes sixteen means at a time: in its place in
+/// the look ahead's loop over a picture it made them one by one on x86-64.
+#[inline(never)]
+pub(crate) fn halved(out: &mut [u8], above: &[[u8; 2]], below: &[[u8; 2]]) {
+    for ((out, &above), &below) in out.iter_mut().zip(above).zip(below) {
+        let (above, below) = (u16::from_le_bytes(above), u16::from_le_bytes(below));
+        let sum = (above & 0xFF) + (above >> 8) + (below & 0xFF) + (below >> 8);
+        *out = ((sum + 2) >> 2) as u8;
+    }
+}
+
 /// The sum of absolute differences of `source` and the block of `rows`.
 #[inline(always)]
 pub(crate) fn sad<const W: usize, const H: usize>(
