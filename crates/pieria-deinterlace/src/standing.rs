@@ -45,8 +45,13 @@ impl Standing {
         self.lines == *lines && self.counts.len() == (lines.len() + 2) * wide
     }
 
-    /// The counts of `lines` lines of `wide` samples: those in `before`, or none yet.
-    pub(crate) fn of(lines: Range<usize>, wide: usize, before: &[Self]) -> Self {
+    /// The counts of `lines` lines of `wide` samples, `missing` being the first one missing of the picture:
+    /// those in `before`, or none yet.
+    pub(crate) fn of(
+        lines: Range<usize>,
+        (wide, missing): (usize, usize),
+        before: &[Self],
+    ) -> Self {
         let mut of = Self {
             counts: vec![0; (lines.len() + 2) * wide],
             flags: vec![false; (lines.len() + 2) * wide.div_ceil(FLAGGED)],
@@ -54,13 +59,16 @@ impl Standing {
         };
         let first = of.lines.start as isize - 1;
         for y in (first..).take(of.lines.len() + 2) {
-            // A share has its own lines' counts, and of those on either side what it needs itself.
-            let own = |of: &&Self| usize::try_from(y).is_ok_and(|y| of.lines.contains(&y));
-            let held = before.iter().filter(own).chain(before);
-            let held = held.filter(|held| !held.lines.is_empty());
-            let was = held.map(|held| held.line(y, wide));
+            // A share counts the lines it makes and those beside them: one it only has room for, as at the
+            // end of a share of a single line, says nothing.
+            let made = |of: &Self, y| y % 2 == missing && of.lines.contains(&y);
+            let counted = |of: &&Self| {
+                let mut near = (y - 1..=y + 1).filter_map(|y| usize::try_from(y).ok());
+                near.any(|y| made(of, y))
+            };
+            let was = before.iter().filter(counted).map(|held| held.line(y, wide));
             if let (Some((each, flags)), Some(to)) = (
-                was.into_iter().find(|(each, _)| !each.is_empty()),
+                was.into_iter().find(|(each, _)| each.len() == wide),
                 of.line_mut(y, wide),
             ) {
                 to.each.copy_from_slice(each);

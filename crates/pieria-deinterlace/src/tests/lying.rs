@@ -169,6 +169,48 @@ fn each_way((size, first): ([usize; 2], First), pictures: &[Vec<u8>], apart: &[A
 }
 
 #[test]
+fn what_stands_still_is_told_the_same_whatever_the_parts() {
+    let size @ [_, h] = [48, 11];
+    // Each picture's parts after the last one's: of a single line, fewer than before, and more again.
+    let parts = |n: usize| match n % 7 {
+        0 => vec![0..1, 0..h],
+        1 | 4 => std::iter::once(0..h).collect(),
+        2 => (0..h).map(|y| y..y + 1).collect(),
+        3 | 5 => vec![0..h, h / 2..h],
+        _ => vec![0..4, 3..4, 4..h],
+    };
+    for scene in scenes() {
+        for first in [First::Top, First::Bottom] {
+            let count = if cfg!(miri) { 4 } else { 21 };
+            let pictures: Vec<_> = (0..count)
+                .map(|n| woven(size, fields(first, 2 * n), &scene))
+                .collect();
+            let apart: Vec<_> = pictures.iter().map(|p| Apart::new(size, p, 0)).collect();
+            let limits = Limits::default();
+            let mut copies = Deinterlacer::new(&limits);
+            let mut lying = Deinterlacer::new(&limits);
+            for n in 1..count {
+                let (now, near) = (
+                    (&pictures[n][..], first),
+                    Near::Before(&pictures[n - 1][..]),
+                );
+                let mut want = Vec::new();
+                copies
+                    .picture(shape(size, 8), now, near, &mut want)
+                    .unwrap();
+                let (now, before) = (apart[n].lying(), apart[n - 1].lying());
+                let making = lying.lying((&now, first), Near::Before(&before), false);
+                let Some(making) = making.unwrap() else {
+                    continue;
+                };
+                let out = in_parts(making, size, &parts(n));
+                assert!(out == planar(size, &want), "{first:?} {n}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_picture_that_lacks_samples_where_it_lies_is_refused() {
     let (size, scene) = ([33, 12], waves(3));
     let whole = Apart::new(size, &woven(size, [0, 1], &scene), 0);

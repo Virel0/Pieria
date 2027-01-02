@@ -207,10 +207,13 @@ fn share_out<'h, S>(
             .map(|h| std::mem::take(&mut h.standing))
             .collect();
         for (hand, range) in hands.iter_mut().zip(ranges) {
-            hand.standing = Standing::of(range.clone(), luma.wide, &before);
+            hand.standing = Standing::of(range.clone(), (luma.wide, work.missing), &before);
         }
     }
-    hands.get_mut(..ranges.len()).unwrap_or_default()
+    let (hands, rest) = hands.split_at_mut(ranges.len());
+    // What this picture doesn't go through falls behind.
+    rest.iter_mut().for_each(Hand::restart);
+    hands
 }
 
 impl Hand {
