@@ -358,6 +358,14 @@ fn close<const N: usize>(row: &[i16], four: &Four) -> __m128i {
     sum
 }
 
+/// Eight values.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn load(values: &[i16; 8]) -> __m128i {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { _mm_loadu_si128(values.as_ptr().cast()) }
+}
+
 /// The sums of the next four samples of `each`.
 #[inline]
 #[target_feature(enable = "sse4.1")]
@@ -365,11 +373,10 @@ fn four<'t>(row: &[i16], each: &mut impl Iterator<Item = (usize, &'t [i16])>) ->
     let mut one = || {
         let (first, weights) = each.next().unwrap_or_default();
         let mut sum = _mm_setzero_si128();
-        for n in (0..weights.len()).step_by(8) {
-            sum = _mm_add_epi32(
-                sum,
-                _mm_madd_epi16(eight(row, first + n), eight(weights, n)),
-            );
+        // Cut to the taps once, neither has to be looked at again for each eight.
+        let row = row.get(first..first + weights.len()).unwrap_or_default();
+        for (v, by) in row.as_chunks().0.iter().zip(weights.as_chunks().0) {
+            sum = _mm_add_epi32(sum, _mm_madd_epi16(load(v), load(by)));
         }
         sum
     };

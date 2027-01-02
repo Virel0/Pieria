@@ -280,6 +280,14 @@ fn close<const N: usize>(row: &[i16], four: &Four) -> int32x4_t {
     vpaddq_s32(low, high)
 }
 
+/// Eight values.
+#[inline]
+#[target_feature(enable = "neon")]
+fn load(values: &[i16; 8]) -> int16x8_t {
+    // SAFETY: the array holds the 16 bytes read.
+    unsafe { vld1q_s16(values.as_ptr()) }
+}
+
 /// The sums of the next four samples of `each`.
 #[inline]
 #[target_feature(enable = "neon")]
@@ -287,8 +295,10 @@ fn four<'t>(row: &[i16], each: &mut impl Iterator<Item = (usize, &'t [i16])>) ->
     let mut one = || {
         let (first, weights) = each.next().unwrap_or_default();
         let mut sum = vdupq_n_s32(0);
-        for n in (0..weights.len()).step_by(8) {
-            let (v, by) = (eight(row, first + n), eight(weights, n));
+        // Cut to the taps once, neither has to be looked at again for each eight.
+        let row = row.get(first..first + weights.len()).unwrap_or_default();
+        for (v, by) in row.as_chunks().0.iter().zip(weights.as_chunks().0) {
+            let (v, by) = (load(v), load(by));
             sum = vmlal_s16(sum, vget_low_s16(v), vget_low_s16(by));
             sum = vmlal_high_s16(sum, v, by);
         }
