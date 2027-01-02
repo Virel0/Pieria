@@ -2,6 +2,7 @@
 //! from the highest frequency down (9.3.2.3 and 9.3.3.1.3).
 
 use super::{Cabac, State};
+use crate::blocks::last_level;
 
 /// `ctxIdxInc` of `significant_coeff_flag` in a frame 8x8 block by `levelListIdx` (table 9-43).
 const SIG_8X8: [u8; 63] = [
@@ -52,7 +53,7 @@ impl Cabac {
     /// Codes the significance map and levels of a block whose `coded_block_flag` is 1 or
     /// inferred: `levels` in scan order, one of them at least not 0.
     pub(super) fn residual_block(&mut self, category: Category, levels: &[i16]) {
-        let Some(last) = levels.iter().rposition(|&l| l != 0) else {
+        let Some(last) = last_level(levels) else {
             debug_assert!(false, "a block coded without a level");
             return;
         };

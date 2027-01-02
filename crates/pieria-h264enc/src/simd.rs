@@ -9,6 +9,8 @@
 //!
 //! - **Sums of absolute differences** ([`sad`]) of a block, 16 samples at once.
 //! - **Sums of samples and of their squares** ([`sums`]) in 8x8 blocks, two at once.
+//! - **Sums of squared differences** ([`squares`]) on x86-64, eight samples at once in 16-bit
+//!   lanes; for aarch64 the compiler makes as much of the twin.
 //! - **Sums of transformed differences** ([`satd`], [`satd_4x4`], [`satd_8x8`]): the Hadamard
 //!   transforms' sums and differences in 16-bit lanes, two 4x4 blocks or a line of an 8x8 one
 //!   to a register; the last step is taken as the larger magnitude, as the twins take it.
@@ -120,6 +122,20 @@ pub(crate) fn sad_plane<const W: usize, const H: usize>(
         Kind::Scalar => pixels::sad_plane_twin(source, plane, start, stride),
         #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
         Kind::Vector => vector::sad_plane(source, plane, start, stride),
+    }
+}
+
+/// [`pixels::squares`] with the instructions of `at`.
+#[inline(always)]
+pub(crate) fn squares<const W: usize, const H: usize>(
+    at: Level,
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
+    match at.0 {
+        Kind::Scalar => pixels::squares_twin(a, b),
+        #[cfg(any(target_arch = "aarch64", target_arch = "x86_64"))]
+        Kind::Vector => vector::squares(a, b),
     }
 }
 

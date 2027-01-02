@@ -25,12 +25,31 @@ pub(crate) fn mean<const W: usize, const H: usize>(
     mut a: [[u8; W]; H],
     b: &[[u8; W]; H],
 ) -> [[u8; W]; H] {
+    mean_into(&mut a, b);
+    a
+}
+
+/// [`mean`] of `a` and `b`, in `a`'s place.
+#[inline(always)]
+pub(crate) fn mean_into<const W: usize, const H: usize>(a: &mut [[u8; W]; H], b: &[[u8; W]; H]) {
     for (a, b) in a.iter_mut().zip(b) {
         for (a, &b) in a.iter_mut().zip(b) {
             *a = ((u16::from(*a) + u16::from(b) + 1) >> 1) as u8;
         }
     }
-    a
+}
+
+/// The rounded means of the pairs of `above` and those of `below` under them, as far as `out` and
+/// both go. A function of its own and each pair taken as one number of 16 bits, so that the
+/// compiler knows `out` apart from the lines and makes sixteen means at a time: in its place in
+/// the look ahead's loop over a picture it made them one by one on x86-64.
+#[inline(never)]
+pub(crate) fn halved(out: &mut [u8], above: &[[u8; 2]], below: &[[u8; 2]]) {
+    for ((out, &above), &below) in out.iter_mut().zip(above).zip(below) {
+        let (above, below) = (u16::from_le_bytes(above), u16::from_le_bytes(below));
+        let sum = (above & 0xFF) + (above >> 8) + (below & 0xFF) + (below >> 8);
+        *out = ((sum + 2) >> 2) as u8;
+    }
 }
 
 /// The sum of absolute differences of `source` and the block of `rows`.
@@ -144,9 +163,18 @@ pub(crate) fn sums_twin(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
     out
 }
 
-/// The sum of squared differences of two blocks.
+/// The sum of squared differences of two blocks whose width is a multiple of 8.
 #[inline(always)]
 pub(crate) fn squares<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    simd::squares(simd::level(), a, b)
+}
+
+/// [`squares`] in plain Rust.
+#[inline(always)]
+pub(crate) fn squares_twin<const W: usize, const H: usize>(
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
     let mut sum = 0;
     for (a, b) in a.iter().zip(b) {
         for (&a, &b) in a.iter().zip(b) {

@@ -202,28 +202,28 @@ impl<'a> Search<'a> {
                 (&own, (0, 0))
             }
         };
-        let measure = |[dx, dy]: Vector| {
-            let prediction = halves.at(at, [dx, dy]);
+        // Two blocks by turns: a prediction is made in the one that doesn't hold the best so far.
+        let mut blocks = [[[0; W]; H]; 2];
+        let [first, second] = &mut blocks;
+        let (mut held, mut spare) = (first, second);
+        let measure = |[dx, dy]: Vector, prediction: &mut [[u8; W]; H]| {
+            halves.put(at, [dx, dy], prediction);
             let mv = [4 * ax + dx, 4 * ay + dy];
-            let apart = satd(block, &prediction);
-            Found {
-                mv,
-                apart,
-                cost: apart + self.lambda.vector(mv, from),
-                prediction,
-            }
+            let apart = satd(block, prediction);
+            (mv, apart, apart + self.lambda.vector(mv, from))
         };
-        let (mut centre, mut best) = ([0; 2], measure([0; 2]));
+        let (mut centre, mut best) = ([0; 2], measure([0; 2], held));
         for by in [2, 1] {
             let [cx, cy] = centre;
             for [dx, dy] in [[0, by], [by, 0]] {
                 // Where one side is better the other hardly ever is.
                 for side in [-1, 1] {
                     let d = [cx + side * dx, cy + side * dy];
-                    let found = measure(d);
+                    let found = measure(d, spare);
                     // The limits are the whole vector's, so a fraction past them is left out.
-                    if found.cost < best.cost && self.reaches(found.mv) {
+                    if found.2 < best.2 && self.reaches(found.0) {
                         (centre, best) = (d, found);
+                        std::mem::swap(&mut held, &mut spare);
                         break;
                     }
                 }
@@ -233,7 +233,13 @@ impl<'a> Search<'a> {
                 break;
             }
         }
-        best
+        let (mv, apart, cost) = best;
+        Found {
+            mv,
+            apart,
+            cost,
+            prediction: *held,
+        }
     }
 }
 

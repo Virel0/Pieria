@@ -36,6 +36,11 @@ pub fn sad_within<const W: usize, const H: usize>(
     simd::sad_within(at.0, a, &lines, x, limit)
 }
 
+/// The sum of squared differences of two blocks.
+pub fn squares<const W: usize, const H: usize>(at: Set, a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    simd::squares(at.0, a, b)
+}
+
 /// Of each 8x8 block of a macroblock, the sum of its samples and that of their squares.
 pub fn sums(at: Set, y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {
     simd::sums(at.0, y)

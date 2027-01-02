@@ -62,7 +62,7 @@ struct Bench<'a> {
     /// The lists there are: list 0 alone in a P picture.
     lists: Lists,
     /// Direct prediction, if there is any and it reaches no further than vectors may.
-    direct: Option<Moves>,
+    direct: Option<&'a Moves>,
 }
 
 impl Bench<'_> {
@@ -97,12 +97,12 @@ impl Analyst {
             return coded;
         }
         let skip = unsaid.map_or([[0; 2]; 2], |m| m.mv.map(|[first, ..]| first));
-        bench.direct = unsaid.filter(|_| bench.b());
+        bench.direct = unsaid.as_ref().filter(|_| bench.b());
         let usual = usual(near.direct);
         if let Some(direct) = bench.direct.filter(|direct| direct.cost <= usual) {
             return Coded {
                 direct: None,
-                ..self.moved(&bench, &direct, true, out)
+                ..self.moved(&bench, direct, true, out)
             };
         }
         let (mut moves, whole) = self.whole(&bench, skip);
@@ -253,7 +253,7 @@ impl Analyst {
         };
         best.take(0, Split::Whole, whole.lists, whole.mv, expected);
         if let Some(direct) = bench.direct.filter(|d| d.cost <= best.cost) {
-            best = direct;
+            best = *direct;
         }
         let whole_does = if bench.b() { TRY_B_PARTS } else { TRY_P_PARTS };
         let parts = best.cost > self.lambda.of(whole_does) && uneven(&bench.source.y, &best.y);
@@ -338,7 +338,7 @@ impl Analyst {
         let starts = [std::slice::from_ref(past), std::slice::from_ref(ahead)];
         let found = self.part::<W, H>(bench, to.at, to.expected, starts, to.tries);
         let (split, _) = to.tries;
-        if let Some(direct) = bench.direct.as_ref().filter(|_| split == Split::Quarters) {
+        if let Some(direct) = bench.direct.filter(|_| split == Split::Quarters) {
             let y: [[u8; W]; H] = part(&direct.y, to.at);
             let source: [[u8; W]; H] = part(&bench.source.y, to.at);
             let apart = satd(&source, &y);

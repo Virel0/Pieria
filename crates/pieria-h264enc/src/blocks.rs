@@ -177,6 +177,20 @@ pub(crate) fn level_bits_and_bins(levels: &[i16], long: usize) -> (u32, u32) {
     tally::<true>(levels, 16, long)
 }
 
+/// Where the last level of `block` is that isn't 0. Most blocks end in many zeros, those of 64
+/// levels above all, so it looks at them eight at a time before one by one.
+#[inline(always)]
+pub(crate) fn last_level(block: &[i16]) -> Option<usize> {
+    let within = |levels: &[i16]| levels.iter().rposition(|&l| l != 0);
+    let (eights, rest) = block.as_chunks::<8>();
+    if let Some(at) = within(rest) {
+        return Some(8 * eights.len() + at);
+    }
+    let any = |eight: &[i16; 8]| eight.iter().fold(0, |any, level| any | level) != 0;
+    let eight = eights.iter().rposition(any)?;
+    within(eights.get(eight)?).map(|at| 8 * eight + at)
+}
+
 /// The bits of `levels`, and if `BINS` says so their bins.
 #[inline(always)]
 fn tally<const BINS: bool>(levels: &[i16], size: usize, long: usize) -> (u32, u32) {
@@ -191,7 +205,7 @@ fn tally<const BINS: bool>(levels: &[i16], size: usize, long: usize) -> (u32, u3
             empty = 0;
         }
         let count = block.iter().map(|&l| u16::from(l != 0)).sum::<u16>();
-        let Some(last) = block.iter().rposition(|&l| l != 0) else {
+        let Some(last) = last_level(block) else {
             empty += 16;
             continue;
         };

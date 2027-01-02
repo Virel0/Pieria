@@ -218,7 +218,10 @@ hottest loops. Finer choices follow, and the host apps keep ffmpeg until it pass
   look ahead. Left in plain Rust, as each takes under 3 % of the time, or the compiler already uses
   vector instructions for it: the intra predictors, the 4x4 inverse transform and the sums of
   squares. AVX2 waits for a machine that has it to be measured on. The numbers are in
-  `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`.
+  `docs/benchmarks/2026-12-25-h264-cpu-encoder-simd.md`. Decided 2027-01-02: the sums of squares
+  have an SSE4.1 kernel on x86-64, where the compiler widened each sample to 32 bits before
+  subtracting and the loop took 2.2 G of a conversion's 211 G instructions
+  (`docs/benchmarks/2027-01-02-h264-cpu-encoder-cycles.md`). aarch64 keeps the plain loop.
 - **Trials are left out where they seldom win,** each choice measured by bits and time, slow-moving
   video first (`docs/benchmarks/2026-12-25-h264-cpu-encoder-trials.md`):
   - *Direct prediction goes without a search* where it costs at most an eighth more than it does

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use crate::even;
 use crate::mb::Vector;
-use crate::pixels::{mean, sad, sad_plane, squares};
+use crate::pixels::{halved, mean, sad, sad_plane, squares};
 use crate::source::Source;
 
 /// Samples a block's side has at half size.
@@ -120,10 +120,7 @@ impl Look {
         for (n, out) in y.chunks_exact_mut(stride.max(1)).enumerate() {
             let above = luma.line(2 * n).as_chunks::<2>().0;
             let below = luma.line(2 * n + 1).as_chunks::<2>().0;
-            for ((out, &[a, b]), &[c, d]) in out.iter_mut().zip(above).zip(below) {
-                let sum = u16::from(a) + u16::from(b) + u16::from(c) + u16::from(d);
-                *out = ((sum + 2) >> 2) as u8;
-            }
+            halved(out, above, below);
             let (inside, past) = out.split_at_mut(above.len().min(stride));
             past.fill(inside.last().copied().unwrap_or(0));
         }
@@ -150,7 +147,9 @@ impl Look {
     fn whole(&self) -> &Whole {
         self.whole.get_or_init(|| {
             let stride = SIDE * self.columns;
-            let mut tones = [0; 64];
+            // Counted in four tables by turns, so that neighbours of one tone don't wait for
+            // each other's count.
+            let mut tones = [[0u32; 64]; 4];
             let mut sums = [vec![0; stride], Vec::with_capacity(SIDE * self.rows)];
             let [across, down] = &mut sums;
             let every = self.every();
@@ -159,12 +158,21 @@ impl Look {
                     *sum += u32::from(s);
                 }
                 let counted = if n.is_multiple_of(every) { line } else { &[] };
-                for &s in counted {
-                    if let Some(count) = tones.get_mut(usize::from(s / 4)) {
-                        *count += 1;
+                let (fours, rest) = counted.as_chunks::<4>();
+                for four in fours.iter().map(<[u8; 4]>::as_slice).chain([rest]) {
+                    for (tones, &s) in tones.iter_mut().zip(four) {
+                        if let Some(count) = tones.get_mut(usize::from(s / 4)) {
+                            *count += 1;
+                        }
                     }
                 }
                 down.push(line.iter().map(|&s| u32::from(s)).sum());
+            }
+            let [mut tones, others @ ..] = tones;
+            for other in others {
+                for (count, more) in tones.iter_mut().zip(other) {
+                    *count += more;
+                }
             }
             Whole { tones, sums }
         })

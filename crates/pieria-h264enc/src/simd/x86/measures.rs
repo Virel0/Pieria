@@ -67,6 +67,32 @@ pub(in crate::simd) fn satd_8x8<const W: usize, const H: usize>(
     checked!(satd_8x8_sse41(a, b))
 }
 
+/// [`crate::pixels::squares`] on x86-64.
+#[inline(always)]
+pub(in crate::simd) fn squares<const W: usize, const H: usize>(
+    a: &[[u8; W]; H],
+    b: &[[u8; W]; H],
+) -> u32 {
+    checked!(squares_sse41(a, b))
+}
+
+/// Eight samples at a time: their differences in 16-bit lanes, and a 32-bit lane for the squares
+/// of each two, which holds those of a macroblock many times over.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn squares_sse41<const W: usize, const H: usize>(a: &[[u8; W]; H], b: &[[u8; W]; H]) -> u32 {
+    const { assert!(W.is_multiple_of(8)) };
+    let mut sum = _mm_setzero_si128();
+    for (a, b) in a.iter().zip(b) {
+        for x in (0..W).step_by(8) {
+            let (a, b) = (load_8(a, x), load_8(b, x));
+            let apart = _mm_sub_epi16(_mm_cvtepu8_epi16(a), _mm_cvtepu8_epi16(b));
+            sum = _mm_add_epi32(sum, _mm_madd_epi16(apart, apart));
+        }
+    }
+    both_halves(_mm_add_epi32(sum, _mm_shuffle_epi32::<0b10_11_00_01>(sum)))
+}
+
 /// [`crate::pixels::sums`] on x86-64.
 #[inline(always)]
 pub(in crate::simd) fn sums(y: &[[u8; 16]; 16]) -> [[u32; 2]; 4] {

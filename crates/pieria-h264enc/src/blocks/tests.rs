@@ -98,3 +98,22 @@ fn no_level_costs_less_than_the_least() {
     }
     assert_eq!(least, LEAST_BITS);
 }
+
+#[test]
+fn the_last_level_is_found_in_blocks_of_any_length() {
+    for length in [0, 1, 4, 7, 8, 15, 16, 17, 63, 64] {
+        assert_eq!(last_level(&vec![0; length]), None);
+        for last in 0..length {
+            // One level, and others before it or none.
+            for before in [0, 1, 3] {
+                let mut block = vec![0i16; length];
+                block[last] = -1;
+                (0..last)
+                    .step_by(5 - before)
+                    .filter(|_| before > 0)
+                    .for_each(|at| block[at] = 2);
+                assert_eq!(last_level(&block), Some(last), "{block:?}");
+            }
+        }
+    }
+}

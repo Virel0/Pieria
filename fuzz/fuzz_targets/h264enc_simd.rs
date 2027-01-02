@@ -1,6 +1,6 @@
 //! Runs pieria-h264enc's vector code and its twins in plain Rust on any samples and checks they
-//! agree, bit for bit: the sums of samples and of their squares, those of absolute and of
-//! transformed differences of every size of block, the samples at half places around one, both
+//! agree, bit for bit: the sums of samples and of their squares, those of absolute, of squared and
+//! of transformed differences of every size of block, the samples at half places around one, both
 //! forward transforms, the 8x8 inverse one, the levels of any coefficients, and the deblocking
 //! filter on an edge.
 
@@ -19,6 +19,7 @@ fn same<T: PartialEq + std::fmt::Debug>(of: impl Fn(Set) -> T) {
 fn measures<const W: usize, const H: usize>(how: u8, mut sample: impl FnMut() -> u8) {
     let [a, b]: [[[u8; W]; H]; 2] = [(); 2].map(|_| [(); H].map(|_| [(); W].map(|_| sample())));
     same(|at| twins::sad(at, &a, &b));
+    same(|at| twins::squares(at, &a, &b));
     same(|at| twins::satd(at, &a, &b));
     same(|at| twins::satd_8x8(at, &a, &b));
     let lines = [(); H].map(|_| [(); 32].map(|_| sample()));

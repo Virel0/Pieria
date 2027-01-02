@@ -29,32 +29,68 @@ fn half_sse41(half: Half, lines: &[Line<'_>], columns: usize, out: &mut Plane) {
             }
             Half::Down => {
                 let row = |line: Line<'_>| _mm_cvtepu8_epi16(load_8(line, x + 2));
-                runs(lines, out, x, row, |six| rounded(down(six)));
+                slid(lines, out, x, row, |six| rounded(down(six)));
             }
-            Half::Centre => runs(lines, out, x, |line| sums(line, x), |six| centre(six)),
+            Half::Centre => kept(lines, out, x),
         }
     }
 }
 
 /// Stores in each line of `out` from column `x` on what `of` makes of the six registers `row`
-/// makes of its lines.
+/// makes of its lines: six registers that move up a line at a time, so that each line is made
+/// once and none is stored.
 #[inline]
 #[target_feature(enable = "sse4.1")]
-fn runs(
+fn slid(
     lines: &[Line<'_>],
     out: &mut Plane,
     x: usize,
     row: impl Fn(Line<'_>) -> __m128i,
     of: impl Fn(&[__m128i; 6]) -> __m128i,
 ) {
-    let mut rows = [_mm_setzero_si128(); TAKEN];
-    for (into, line) in rows.iter_mut().zip(lines) {
-        *into = row(line);
+    let Some((first, rest)) = lines.split_first_chunk::<5>() else {
+        return;
+    };
+    let [a, b, c, d, e] = first.map(&row);
+    let mut six = [a, b, c, d, e, e];
+    for (out, line) in out.iter_mut().zip(rest) {
+        let [.., last] = &mut six;
+        *last = row(line);
+        store(out, x, of(&six));
+        let [_, b, c, d, e, f] = six;
+        six = [b, c, d, e, f, f];
     }
-    let held = rows.get(..lines.len()).unwrap_or_default();
-    for (out, six) in out.iter_mut().zip(held.windows(6)) {
+}
+
+/// Stores in each line of `out` from column `x` on the samples half a sample both ways from
+/// those of `lines`. The sums across are all made first and kept: they and the sums down them
+/// take more registers than there are, so the two aren't done line by line as [`slid`] does.
+#[inline]
+#[target_feature(enable = "sse4.1")]
+fn kept(lines: &[Line<'_>], out: &mut Plane, x: usize) {
+    // A macroblock's lines and a partition's are turned into an array of their own length, which
+    // clears nothing first.
+    let zero = _mm_setzero_si128();
+    let (whole, part, other);
+    let rows: &[__m128i] = if let Ok(lines) = <&[Line<'_>; TAKEN]>::try_from(lines) {
+        whole = std::array::from_fn::<_, TAKEN, _>(|n| lines.get(n).map_or(zero, |l| sums(l, x)));
+        &whole
+    } else if let Ok(lines) = <&[Line<'_>; TAKEN - 8]>::try_from(lines) {
+        part = std::array::from_fn::<_, { TAKEN - 8 }, _>(|n| {
+            lines.get(n).map_or(zero, |l| sums(l, x))
+        });
+        &part
+    } else {
+        let mut rows = [zero; TAKEN];
+        for (into, line) in rows.iter_mut().zip(lines) {
+            *into = sums(line, x);
+        }
+        other = rows;
+        other.get(..lines.len()).unwrap_or_default()
+    };
+    for (out, six) in out.iter_mut().zip(rows.windows(6)) {
         if let Some(six) = six.first_chunk::<6>() {
-            store(out, x, of(six));
+            store(out, x, centre(six));
         }
     }
 }

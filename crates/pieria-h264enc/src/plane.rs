@@ -148,6 +148,20 @@ impl<'s> Window<'s> {
         tail(&self.y, x + PAD as isize, y - self.top)
     }
 
+    /// `count` luma lines from the picture's line `y` on, and where its column `x` is in each;
+    /// `None` unless all of them are held.
+    #[inline(always)]
+    pub(crate) fn luma_lines(
+        &self,
+        x: isize,
+        y: isize,
+        count: usize,
+    ) -> Option<(&[&'s [u8]], usize)> {
+        let x = usize::try_from(x + PAD as isize).ok()?;
+        let y = usize::try_from(y - self.top).ok()?;
+        Some((self.y.get(y..y.checked_add(count)?)?, x))
+    }
+
     /// The sum of absolute differences of `block` and the picture's samples from (`x`, `y`) on, or
     /// `limit` or more where it is no less; `u32::MAX` for a place not held.
     #[inline(always)]
@@ -192,9 +206,11 @@ fn block<'s, const W: usize, const H: usize>(
 ) -> Option<[&'s [u8; W]; H]> {
     let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
     let lines = lines.get(y..)?.first_chunk::<H>()?;
+    // The end worked out once, so that each line's length is compared once.
+    let end = x.checked_add(W)?;
     let mut out = [&[0; W]; H];
     for (out, line) in out.iter_mut().zip(lines) {
-        *out = line.get(x..)?.first_chunk()?;
+        *out = line.get(x..end)?.first_chunk()?;
     }
     Some(out)
 }
