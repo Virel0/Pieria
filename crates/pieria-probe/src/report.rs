@@ -233,6 +233,12 @@ pub struct Video {
     pub hdr10_plus: bool,
     /// Whether the stream is interlaced, if it or the file says.
     pub interlaced: Option<bool>,
+    /// Whether every sequence parameter set in an H.264 stream's configuration record and first frame has
+    /// `frame_mbs_only_flag` set, and so codes nothing but whole frames: [`Video::interlaced`] says
+    /// how its first picture is shown, and later ones may be otherwise only where this is false. Also false
+    /// where none was read, and for the other codecs.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub frames_only: bool,
     /// Whether the configuration record carries no parameter sets, leaving them to the stream:
     /// some players won't start such a stream.
     pub parameter_sets_in_stream_only: bool,

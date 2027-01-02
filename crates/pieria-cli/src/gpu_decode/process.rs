@@ -47,10 +47,12 @@ impl Wanted {
     /// The same of a stream of `codec` the probe says `details` of: nothing is to be made whole where
     /// no picture is marked as interlaced. H.265 has fields too, but each is a picture of its own, and
     /// the others have none. What the probe says of VC-1 is its whole sequence's; of H.264 it is the
-    /// first picture's, which later ones needn't be like, so H.264 may always have some.
+    /// first picture's, which later ones needn't be like, so H.264 may always have some but where its
+    /// parameter sets leave room for none.
     pub(crate) fn of(self, codec: Codec, details: &pieria_probe::Video) -> Self {
         let interlaces = match codec {
-            Codec::H264 | Codec::Mpeg2 | Codec::Mpeg4 => true,
+            Codec::H264 => !details.frames_only,
+            Codec::Mpeg2 | Codec::Mpeg4 => true,
             Codec::Vc1 => details.interlaced != Some(false),
             _ => false,
         };

@@ -271,6 +271,7 @@ fn video_details(codec: &Codec, s: &AsfStream, b: &BitmapInfo, start: &Start) ->
         hdr10_plus: frame.is_some_and(|f| hdr10_plus::in_frame(codec, f, units)),
         dolby_vision: None,
         interlaced: facts.interlaced,
+        frames_only: facts.frames_only,
         parameter_sets_in_stream_only: facts.parameter_sets_in_stream_only,
         reorder_frames: facts.reorder_frames,
     }

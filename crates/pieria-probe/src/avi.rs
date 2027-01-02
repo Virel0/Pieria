@@ -272,6 +272,7 @@ fn video_details(codec: &Codec, s: &AviStream, b: &BitmapInfo, frame: Option<&[u
                 2 => Some(true),
                 _ => None,
             })),
+        frames_only: facts.frames_only,
         parameter_sets_in_stream_only: false,
         reorder_frames: facts.reorder_frames,
     }
