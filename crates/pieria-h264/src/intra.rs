@@ -51,19 +51,11 @@ impl At {
             .map_or(S::GREY, |&v| v.int())
     }
 
-    /// Writes the NxN block's `rows`: each line taken a stride on from the one before, out
-    /// of what is left of the plane, so a line costs one check. A line the plane doesn't hold
-    /// whole ends the block, which none of a picture's blocks meets.
-    fn write<S: Sample, const N: usize>(self, plane: &mut [S], rows: &[[S; N]; N]) {
-        let mut rest = plane.get_mut(self.offset..).unwrap_or_default();
-        for row in rows {
-            let from = std::mem::take(&mut rest);
-            let Some(line) = from.first_chunk_mut::<N>() else {
-                return;
-            };
-            *line = *row;
-            rest = from.get_mut(self.stride..).unwrap_or_default();
-        }
+    /// Writes the NxN block's `rows`, checked once to lie in the plane; where they don't all,
+    /// those that do, which none of a picture's blocks meets.
+    #[inline(always)]
+    pub(crate) fn write<S: Sample, const N: usize>(self, plane: &mut [S], rows: &[[S; N]; N]) {
+        crate::simd::put_of::<S, N, N>(plane, self.offset, self.stride, rows.as_flattened());
     }
 }
 
@@ -93,8 +85,26 @@ impl<const T: usize, const L: usize> Around<T, L> {
             .offset
             .checked_sub(at.stride)
             .and_then(|i| plane.get(i..));
+        // Nearly every block's: the samples above as an array of a size the compiler knows,
+        // those past the block its last one's where the ones above and right aren't there.
+        let all = above.and_then(|row| row.first_chunk::<T>());
+        let near = above.and_then(|row| row.first_chunk::<L>());
         let whole = above.and_then(|row| row.get(..if edges.top_right { T } else { L.min(T) }));
         match whole {
+            _ if !edges.top => {}
+            _ if (edges.top_right || L >= T) && all.is_some() => {
+                if let Some(row) = all {
+                    top = row.map(|v| v.int());
+                }
+            }
+            _ if !edges.top_right && L < T && near.is_some() => {
+                if let Some(row) = near {
+                    top = [row.last().map_or(S::GREY, |&v| v.int()); T];
+                    if let Some(first) = top.first_chunk_mut::<L>() {
+                        *first = row.map(|v| v.int());
+                    }
+                }
+            }
             Some(row) if edges.top && !row.is_empty() => {
                 let last = row.last().map_or(S::GREY, |&v| v.int());
                 for (x, t) in top.iter_mut().enumerate() {
@@ -114,12 +124,13 @@ impl<const T: usize, const L: usize> Around<T, L> {
             _ => {}
         }
         let mut left = [S::GREY; L];
-        if edges.left {
-            let from = at.offset.checked_sub(1).and_then(|i| plane.get(i..));
-            let mut rest = from.unwrap_or_default();
-            for l in &mut left {
-                *l = rest.first().map_or(S::GREY, |&v| v.int());
-                rest = rest.get(at.stride..).unwrap_or_default();
+        if edges.left
+            && let Some(first) = at.offset.checked_sub(1)
+        {
+            for (y, l) in left.iter_mut().enumerate() {
+                *l = plane
+                    .get(first + y * at.stride)
+                    .map_or(S::GREY, |&v| v.int());
             }
         }
         let corner = if edges.top_left {
@@ -230,43 +241,54 @@ fn dc_of<S: Sample>(top: &[i32], left: &[i32], edges: Edges) -> i32 {
     }
 }
 
-/// Predicts the NxN block at `at` from the samples `p` around it with 4x4 or 8x8 prediction's
-/// `mode`, `edges` saying which of them are there: the vertical, horizontal and DC modes each
-/// formed in a loop of their own and written a row at a time, the directional ones' rows copied
-/// off their lines ([`directional_rows`]).
+/// The NxN block predicted from the samples `p` around it with 4x4 or 8x8 prediction's `mode`,
+/// `edges` saying which of them are there: the vertical, horizontal and DC modes each a row
+/// repeated or a sample spread, the directional ones' rows copied off their lines
+/// ([`directional_rows`]).
 #[inline(always)]
 fn predict<S: Sample, const T: usize, const N: usize>(
-    plane: &mut [S],
-    at: At,
     p: &Around<T, N>,
     (mode, edges): (u8, Edges),
-) {
+) -> [[S; N]; N] {
     match mode {
-        0 => at.write(plane, &block::<S, N>(|x, _| p.t(x as isize))),
-        1 => at.write(plane, &block::<S, N>(|_, y| p.l(y as isize))),
+        0 => [std::array::from_fn(|x| S::clip(p.t(x as isize))); N],
+        1 => p.left.map(|l| [S::clip(l); N]),
         2 => {
             let dc = dc_of::<S>(p.top.get(..N).unwrap_or_default(), &p.left, edges);
-            at.write(plane, &block::<S, N>(|_, _| dc));
+            [[S::clip(dc); N]; N]
         }
-        _ => directional_rows(plane, at, p, mode),
+        _ => directional_rows(p, mode),
     }
 }
 
-/// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` (8.3.1.2).
+/// The 4x4 luma block at `at` predicted with `Intra4x4PredMode` `mode` (8.3.1.2), for its
+/// residual to be added to before it is written.
 #[inline(always)]
-pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
+pub(crate) fn predicted_4x4<S: Sample>(plane: &[S], at: At, mode: u8, edges: Edges) -> [[S; 4]; 4] {
     let p = Around::<8, 4>::read(plane, at, edges.of_mode(mode));
-    predict(plane, at, &p, (mode, edges));
+    predict(&p, (mode, edges))
 }
 
-/// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` (8.3.2.2), after
+/// The 8x8 luma block at `at` predicted with `Intra8x8PredMode` `mode` (8.3.2.2), after
 /// filtering the samples it predicts from (8.3.2.2.1).
 #[inline(always)]
-pub(crate) fn predict_8x8<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
+pub(crate) fn predicted_8x8<S: Sample>(plane: &[S], at: At, mode: u8, edges: Edges) -> [[S; 8]; 8] {
     let edges = edges.of_mode(mode);
     let raw = Around::<16, 8>::read(plane, at, edges);
     let p = filtered(&raw, edges);
-    predict(plane, at, &p, (mode, edges));
+    predict(&p, (mode, edges))
+}
+
+/// Predicts the 4x4 luma block at `at` with `Intra4x4PredMode` `mode` in its place.
+#[cfg(test)]
+pub(crate) fn predict_4x4<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
+    at.write(plane, &predicted_4x4(plane, at, mode, edges));
+}
+
+/// Predicts the 8x8 luma block at `at` with `Intra8x8PredMode` `mode` in its place.
+#[cfg(test)]
+pub(crate) fn predict_8x8<S: Sample>(plane: &mut [S], at: At, mode: u8, edges: Edges) {
+    at.write(plane, &predicted_8x8(plane, at, mode, edges));
 }
 
 /// The reference sample filtering of 8x8 prediction (8.3.2.2.1).
@@ -277,12 +299,16 @@ fn filtered(p: &Around<16, 8>, edges: Edges) -> Around<16, 8> {
         corner: p.corner,
     };
     let three = |a: i32, b: i32, c: i32| (a + 2 * b + c + 2) >> 2;
-    // Every sample between two others with both, then the first and the last.
+    // Every sample between two others with both, then the first and the last: the three
+    // samples of each taken from the line at three places, a sample apart.
     let between = |to: &mut [i32], from: &[i32]| {
-        for (v, w) in to.iter_mut().skip(1).zip(from.windows(3)) {
-            if let [a, b, c] = *w {
-                *v = three(a, b, c);
-            }
+        let (before, at, after) = (from, from.get(1..), from.get(2..));
+        let (Some(at), Some(after)) = (at, after) else {
+            return;
+        };
+        let within = to.iter_mut().skip(1).zip(before).zip(at).zip(after);
+        for (((v, &a), &b), &c) in within {
+            *v = three(a, b, c);
         }
     };
     let first = |a: i32, b: i32| three(if edges.top_left { p.corner } else { a }, a, b);
@@ -335,11 +361,11 @@ fn square<S: Sample, const N: usize>(plane: &mut [S], at: At, mode: u8, edges: E
         _ => mode,
     };
     match mode {
-        0 => fill::<S, N>(plane, at, |x, _| p.top.get(x).copied().unwrap_or(S::GREY)),
-        1 => fill::<S, N>(plane, at, |_, y| p.left.get(y).copied().unwrap_or(S::GREY)),
+        0 => at.write(plane, &[p.top.map(S::clip); N]),
+        1 => at.write(plane, &p.left.map(|l| [S::clip(l); N])),
         2 if N == 16 => {
             let v = dc_of::<S>(&p.top, &p.left, edges);
-            fill::<S, N>(plane, at, |_, _| v);
+            at.write(plane, &[[S::clip(v); N]; N]);
         }
         2 => chroma_dc(plane, at, (&p.top, &p.left), edges, [edges.left; 2]),
         _ => plane_mode(plane, at, &p),

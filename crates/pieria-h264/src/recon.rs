@@ -5,7 +5,7 @@ use crate::inter;
 use crate::intra::{self, At, Edges};
 use crate::mbtype::{MbType, Shape};
 use crate::picture::{Current, Layout, within};
-use crate::sample::{Kept, Sample};
+use crate::sample::{Kept, Kernels, Sample};
 use crate::slice::Slice;
 use crate::tables::{BLOCK_XY, chroma_qp_at};
 use crate::transform::{add_4x4, add_8x8, add_dc_4x4, chroma_dc_of, luma_dc_of};
@@ -217,12 +217,15 @@ fn intra_4x4<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
             .copied()
             .unwrap_or(2);
         let at = luma_at(origin, bx, by);
-        intra::predict_4x4(luma_of::<L>(pic), at, mode, edges);
+        // The prediction and its residual are put together before either is written.
+        let luma = luma_of::<L>(pic);
+        let mut rows = intra::predicted_4x4(luma, at, mode, edges);
         if c.coded & (1 << blk) != 0
             && let Some(block) = c.luma.get(blk)
         {
-            add_4x4(block, luma_of::<L>(pic), at.offset, at.stride);
+            rows = L::S::idct4_add(block, &rows);
         }
+        at.write(luma, &rows);
     }
 }
 
@@ -240,12 +243,14 @@ fn intra_8x8<L: Layout>(s: &Slice<'_>, pic: &mut Current, mb: usize, c: &mut Coe
             .copied()
             .unwrap_or(2);
         let at = luma_at(origin, bx, by);
-        intra::predict_8x8(luma_of::<L>(pic), at, mode, edges);
+        let luma = luma_of::<L>(pic);
+        let mut rows = intra::predicted_8x8(luma, at, mode, edges);
         if c.coded & (0xF << (4 * b8)) != 0
             && let Some(block) = c.luma8.get(b8)
         {
-            add_8x8(block, luma_of::<L>(pic), at.offset, at.stride);
+            rows = L::S::idct8_add(block, &rows);
         }
+        at.write(luma, &rows);
     }
 }
 

@@ -1,35 +1,27 @@
 //! The directional modes of 4x4 and 8x8 intra prediction, 3 to 8 (8.3.1.2.4 to 8.3.1.2.9 and
 //! 8.3.2.2.5 to 8.3.2.2.10).
 
-use super::{Around, At};
+use super::Around;
 use crate::sample::Sample;
 
-impl At {
-    /// Writes the NxN block whose even rows are copied off `lines[0]` and odd ones off
-    /// `lines[1]`, the first of each from place `first` and each after `step` places on: as
-    /// [`At::write`] does.
-    #[inline(always)]
-    fn write_off<S: Sample, const N: usize>(
-        self,
-        plane: &mut [S],
-        lines: [&[S; LINE]; 2],
-        first: [usize; 2],
-        step: isize,
-    ) {
-        let mut rest = plane.get_mut(self.offset..).unwrap_or_default();
-        let ([even, odd], [mut k, mut next]) = (lines, first);
-        for y in 0..N {
-            let from = std::mem::take(&mut rest);
-            let line = if y % 2 == 0 { even } else { odd };
-            let row = line.get(k..).and_then(|l| l.first_chunk::<N>());
-            let (Some(to), Some(row)) = (from.first_chunk_mut::<N>(), row) else {
-                return;
-            };
+/// The NxN block whose even rows are copied off `lines[0]` and odd ones off `lines[1]`, the
+/// first of each from place `first` and each after `step` places on.
+#[inline(always)]
+fn rows_off<S: Sample, const N: usize>(
+    lines: [&[S; LINE]; 2],
+    first: [usize; 2],
+    step: isize,
+) -> [[S; N]; N] {
+    let ([even, odd], [mut k, mut next]) = (lines, first);
+    let mut rows = [[S::default(); N]; N];
+    for (y, to) in rows.iter_mut().enumerate() {
+        let line = if y % 2 == 0 { even } else { odd };
+        if let Some(row) = line.get(k..).and_then(|l| l.first_chunk::<N>()) {
             *to = *row;
-            (k, next) = (next, k.wrapping_add_signed(step));
-            rest = from.get_mut(self.stride..).unwrap_or_default();
         }
+        (k, next) = (next, k.wrapping_add_signed(step));
     }
+    rows
 }
 
 /// The longest line of samples a directional mode reads its block off: 3N + 2 for N = 8.
@@ -71,19 +63,17 @@ pub(super) fn turns<S: Copy>(to: &mut [S], a: &[S], b: &[S]) {
     }
 }
 
-/// Predicts the NxN block at `at` with directional mode `mode`, 3 to 8, from the samples `p`
-/// around it, each row copied whole off a line of samples: along one of these the clauses'
+/// The NxN block predicted with directional mode `mode`, 3 to 8, from the samples `p` around
+/// it, each row copied whole off a line of samples: along one of these the clauses'
 /// formulas (8.3.1.2.4 to 8.3.1.2.9, 8.3.2.2.5 to 8.3.2.2.10) go by one sum of x and y, `x + y`
 /// going down and left, `x − y` down and right, `2x − y` for vertical-right, `2y − x` for
 /// horizontal-down, `2x + y` for vertical-left and `x + 2y` for horizontal-up. The even rows
 /// and the odd ones each have their line and their first row's place in it, and each row after
 /// starts the same number of samples on from the last of its kind.
 pub(super) fn directional_rows<S: Sample, const T: usize, const N: usize>(
-    plane: &mut [S],
-    at: At,
     p: &Around<T, N>,
     mode: u8,
-) {
+) -> [[S; N]; N] {
     if mode > 7 {
         // Down the left side: p[−1, y], its last sample again past the block.
         let left = |y: usize| p.left.get(y.min(N - 1)).copied().unwrap_or(0);
@@ -92,13 +82,13 @@ pub(super) fn directional_rows<S: Sample, const T: usize, const N: usize>(
             let [a, b, c] = [left(i), left(i + 1), left(i + 2)];
             *pair = [S::of((a + b + 1) >> 1), S::of((a + 2 * b + c + 2) >> 2)];
         }
-        return at.write_off::<S, N>(plane, [&line; 2], [0, 2], 4);
+        return rows_off::<S, N>([&line; 2], [0, 2], 4);
     }
     let (f2, f3) = filters::<S, T, N>(p);
     let (two, three) = (f2.split_at(N).1, f3.split_at(N).1);
     match mode {
-        3 => at.write_off::<S, N>(plane, [&f3; 2], [N + 2, N + 3], 2),
-        4 => at.write_off::<S, N>(plane, [&f3; 2], [N, N - 1], -2),
+        3 => rows_off::<S, N>([&f3; 2], [N + 2, N + 3], 2),
+        4 => rows_off::<S, N>([&f3; 2], [N, N - 1], -2),
         5 => {
             // Where 2x − y is below −1 the samples are those down the left side, every other.
             let first = N / 2 - 1;
@@ -115,7 +105,7 @@ pub(super) fn directional_rows<S: Sample, const T: usize, const N: usize>(
                 }
             }
             let [even, odd] = &lines;
-            at.write_off::<S, N>(plane, [even, odd], [first; 2], -1);
+            rows_off::<S, N>([even, odd], [first; 2], -1)
         }
         6 => {
             // From the lowest row's first sample up the left side and on along the top.
@@ -125,8 +115,8 @@ pub(super) fn directional_rows<S: Sample, const T: usize, const N: usize>(
             for (v, &f) in top.iter_mut().zip(three.iter().skip(1)) {
                 *v = f;
             }
-            at.write_off::<S, N>(plane, [&line; 2], [2 * N - 2, 2 * N - 4], -4);
+            rows_off::<S, N>([&line; 2], [2 * N - 2, 2 * N - 4], -4)
         }
-        _ => at.write_off::<S, N>(plane, [&f2, &f3], [N + 1, N + 2], 1),
+        _ => rows_off::<S, N>([&f2, &f3], [N + 1, N + 2], 1),
     }
 }
