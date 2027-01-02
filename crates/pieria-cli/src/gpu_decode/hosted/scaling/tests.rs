@@ -322,3 +322,10 @@ fn scaling_alone_takes_threads_only_where_processors_are_many() {
     assert_eq!([0, 1, 4, 7].map(of), [1; 4]);
     assert_eq!([8, 12, 16, 128].map(of), [2, 3, 4, 4]);
 }
+
+#[test]
+fn scaling_pictures_made_whole_takes_two_threads_from_four_processors_on() {
+    let of = |processors| scaling_whole(processors).get();
+    assert_eq!([0, 1, 3].map(of), [1; 3]);
+    assert_eq!([4, 7, 8, 12, 16, 128].map(of), [2, 2, 2, 3, 4, 4]);
+}

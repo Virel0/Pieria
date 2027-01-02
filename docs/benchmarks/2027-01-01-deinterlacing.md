@@ -141,3 +141,30 @@ Every picture came out, whole, and the kernel's log stayed clean.
 
 **Progressive H.264** keeps the GPU's decoder with the option given: 24 s of 1920x1080 to 720 rows came
 out byte for byte as without it, decoded and encoded through VA-API, in 2.38 s either way.
+
+## Two threads for each step, and the H.264 decoder since
+
+The same 1080i jobs on the low-power x86-64 machine, once the decoder read MBAFF's macroblocks ahead and
+wrote intra blocks once (`2027-01-01-h264-cpu-interlaced.md`, `2027-01-01-h264-cpu-features.md`).
+Medians of five runs in turns with ffmpeg's:
+
+| Job | ffmpeg | Pieria | Of ffmpeg's time |
+|---|---|---|---|
+| 1080i to 720 rows | 9.81 s, 302 MiB | 11.23 s, 158 MiB | 1.14 |
+| 1080i | 16.22 s, 451 MiB | 15.98 s, 226 MiB | 0.99 |
+| 1080i to 720 rows, left woven | 8.82 s, 297 MiB | 9.71 s, 145 MiB | 1.10 |
+
+With that decoder, a picture was still made whole and scaled on one thread on four processors, and the
+job to 720 rows kept 3.6 of them busy. Other counts, medians of three, ffmpeg at 9.80 s:
+
+| Threads to make whole, to scale | To 720 rows | Processor time | At its size |
+|---|---|---|---|
+| 1, 1 | 11.76 s | 42.27 s | 15.99 s |
+| 2, 1 | 11.42 s | 42.68 s | 16.00 s |
+| 3, 1 | 11.38 s | 42.97 s | 16.03 s |
+| 2, 2 | 11.28 s | 42.98 s | 16.04 s |
+| 3, 2 | 11.23 s | 43.23 s | 16.02 s |
+
+Two each is what `transcode` takes now; a third gave no more than runs differ by. Without `--deinterlace`, two
+threads to scale on made the jobs to 720 rows slower (9.87 s for 9.79, and 8.74 for 8.71), so those keep one.
+Both 1080i jobs put out the same bytes as before.
